@@ -1943,7 +1943,7 @@
   "info": {
     "description": "Android automated testing tool backend (adb / uiautomator2 / scrcpy)",
     "title": "AutoTest",
-    "version": "0.2.6"
+    "version": "0.2.7"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -4407,6 +4407,58 @@
           }
         },
         "summary": "Create Run Endpoint",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/api/runs/active": {
+      "get": {
+        "description": "当前活跃运行（queued/running/paused/stopping）；刷新控制台时恢复监控用。",
+        "operationId": "get_active_run_api_runs_active_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "serial",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Serial"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Active Run Api Runs Active Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Active Run",
         "tags": [
           "runs"
         ]
