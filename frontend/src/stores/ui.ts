@@ -13,6 +13,11 @@ export const useUiStore = defineStore('ui', {
     manualTab: 'video' as ManualTab,
     /** 脚本页/编辑器点「运行」后带到控制台预选的脚本 id。 */
     pendingRunScriptId: null as string | null,
+    /** 当前控制台监控的运行；跨路由切换（如暂停后去脚本页再回来）需要恢复。 */
+    activeRunId: null as number | null,
+    activeRunScriptId: null as string | null,
+    activeRunStatus: '',
+    monitorVisible: false,
   }),
   actions: {
     setSelectedSerial(serial: string | null) {
@@ -32,6 +37,17 @@ export const useUiStore = defineStore('ui', {
     },
     setPendingRunScriptId(id: string | null) {
       this.pendingRunScriptId = id
+    },
+    setActiveRun(id: number | null, scriptId: string | null, status: string) {
+      this.activeRunId = id
+      this.activeRunScriptId = scriptId
+      this.activeRunStatus = status
+    },
+    setActiveRunStatus(status: string) {
+      this.activeRunStatus = status
+    },
+    setMonitorVisible(value: boolean) {
+      this.monitorVisible = value
     },
   },
 })

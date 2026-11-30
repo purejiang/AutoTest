@@ -137,7 +137,7 @@ sh scripts/release.sh 0.2.0 --rebuild   # 顺带重建前端产物
 版本号同步范围：`backend/pyproject.toml`、`backend/app/__init__.py`、`frontend/package.json`、
 `frontend/package-lock.json`。**release 只同步 `frontend/`**；`frontend-react/` 是冻结回滚备份，
 不参与发版。发版前要求工作区干净；tag 先打在**本地**，推送后 GitHub 会自动给出该 tag 的源码 zip
-（`https://github.com/purejiang/AutoTest/archive/refs/tags/v0.2.6.zip`），**不需要建 Release**。打完后：
+（`https://github.com/purejiang/AutoTest/archive/refs/tags/v0.2.7.zip`），**不需要建 Release**。打完后：
 
 ```bash
 git push origin main             # 推源码
@@ -287,7 +287,7 @@ git log --oneline --graph        # 历史
 git diff                         # 未提交的改动
 git diff HEAD~1 --stat           # 上一次提交改了什么
 git checkout <hash> -- <file>    # 把某文件恢复到某个版本
-git tag -l                       # 版本标签（当前 v0.2.6）
+git tag -l                       # 版本标签（当前 v0.2.7）
 ```
 
 ## 开发

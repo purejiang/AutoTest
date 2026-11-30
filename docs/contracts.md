@@ -150,6 +150,9 @@ goto 目标、sub_script 存在性 warning）用 `schemas.validate_script()`。
   前端编辑器对上述可插值字段提供「{{ }}」变量选择器（插入到光标处），并在节点用到未声明变量时提示。
 - 存储位置：脚本 JSON（含 steps）是**文件**，`<scripts_dir>/<id>.json`；DB 只存运行记录和
   `runs.script_snapshot`（运行时的脚本快照，改脚本不影响历史记录）。
+- 子脚本内部节点的 `step_results.output.sub_script` 带 `{parent_step_id, depth, script_id, script_name}`；
+  `sub_script_started` 事件带子脚本完整步骤计划，前端据此展开未执行节点。运行进度只统计非
+  `sub_script` 的叶子节点（含子脚本内部节点），不把容器节点算入分母。
 - 节点公共字段：id/name/type/description/enabled/when/timeout_ms/delay_before_ms/delay_after_ms/
   retry/on_fail/screenshot_on_fail/rerun_safety/tags/params。
 - 节点停顿 `delay_before_ms` / `delay_after_ms`：动作之外的节奏停顿，不计入节点超时。
@@ -220,8 +223,9 @@ goto 目标、sub_script 存在性 warning）用 `schemas.validate_script()`。
 | run_state | {status, step_index?} |
 | when_started | {step_id, mode, timeout_ms, poll_interval_ms, condition_summary} |
 | when_result | {step_id, mode, met, waited_ms, condition_summary} |
-| step_started | {step_id, name, type, index, attempt} |
-| step_finished | {step_id, status, duration_ms, attempts, error?, output?, when?} |
+| step_started | {step_id, name, type, index, attempt, sub_script?} |
+| step_finished | {step_id, status, duration_ms, attempts, error?, output?, when?, sub_script?} |
+| sub_script_started | {step_id, script_id, script_name, steps: [{id,name,type}]}（进入子脚本时先广播完整计划，前端展开未执行节点） |
 | step_skipped | {step_id, reason: when_not_met\|disabled\|after_fail, when?} |
 | step_retry | {step_id, attempt, error} |
 | assert_result | {step_id, kind, passed, detail} |
@@ -314,8 +318,12 @@ POST /api/devices/{serial}/mirror/diag：浏览器每 5s 上报一条诊断采�
 ### 7.2 脚本（be-core）
 GET /api/scripts?query=&limit=&offset=；POST /api/scripts；GET/PUT/DELETE /api/scripts/{id}；
 POST /api/scripts/{id}/duplicate；POST /api/scripts/validate {data}；
+DELETE 脚本时若仍被其他脚本的启用/禁用 `sub_script` 节点引用 → 409 CONFLICT，details.references 列出
+引用方；批量删除时引用方也在同一批里则不阻塞。
 GET /api/scripts/{id}/export（json 附件）；POST /api/scripts/import（multipart 或 {data}）；
 POST /api/scripts/{id}/run {serial,...}（快捷=POST /api/runs）。
+创建运行前会递归预检所有 `sub_script` 引用；缺失（含子脚本里的嵌套引用）→ 400 VALIDATION_ERROR，
+details.missing_sub_scripts 列出引用节点，不创建 Run。
 - 脚本资源带 `source`（四值，见 §2.1）与 `origin_recording_id`（nullable）。
 - 脚本资源新增 **additive** 字段 `last_run`：当前脚本最新一条 Run 的摘要
   `{id,status,started_at,ended_at,created_at,device_serial,error,summary}` 或 `null`；

@@ -284,6 +284,38 @@ def test_validate_warns_missing_sub_script(core_client) -> None:
     assert "sub_script_missing" in codes
 
 
+def test_delete_script_blocked_when_referenced_as_sub_script(core_client) -> None:
+    child = _create(core_client, name="被引用子脚本")
+    parent_data = json.loads(json.dumps(THREE_STEPS))
+    parent_data["name"] = "父脚本"
+    parent_data["steps"] = [
+        {
+            "id": "s1",
+            "name": "调用子脚本",
+            "type": "sub_script",
+            "params": {"script_id": child["id"]},
+        }
+    ]
+    parent = core_client.post("/api/scripts", json={"name": "父脚本", "data": parent_data})
+    assert parent.status_code == 200, parent.text
+    parent_id = parent.json()["id"]
+
+    blocked = core_client.delete(f"/api/scripts/{child['id']}")
+    assert blocked.status_code == 409, blocked.text
+    error = blocked.json()["error"]
+    assert error["code"] == "CONFLICT"
+    assert error["details"]["references"][0]["script_id"] == parent_id
+    assert core_client.get(f"/api/scripts/{child['id']}").status_code == 200
+
+    # 批量删除同一批里的父+子：引用方也在删除集合里，不应互相阻塞。
+    bulk = core_client.post(
+        "/api/scripts/bulk-delete", json={"ids": [child["id"], parent_id]}
+    )
+    assert bulk.status_code == 200, bulk.text
+    assert bulk.json() == {"deleted": 2, "failed": []}
+    assert core_client.get(f"/api/scripts/{child['id']}").status_code == 404
+
+
 def test_delete_script(core_client) -> None:
     script = _create(core_client)
     deleted = core_client.delete(f"/api/scripts/{script['id']}")

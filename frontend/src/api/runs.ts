@@ -87,6 +87,24 @@ export function useRuns(
   })
 }
 
+export function useActiveRun(
+  serial: MaybeRefOrGetter<string | null | undefined>,
+  options: { enabled?: MaybeRefOrGetter<boolean> } = {},
+) {
+  const resolvedSerial = computed(() => toValue(serial) ?? '')
+  const enabled = computed(() => Boolean(resolvedSerial.value) && toValue(options.enabled ?? true))
+  return useQuery({
+    queryKey: computed(() => [...runKeys.all, 'active', resolvedSerial.value] as const),
+    queryFn: ({ signal }) =>
+      get<{ run: Run | null }>('/runs/active', {
+        signal,
+        query: { serial: resolvedSerial.value || undefined },
+      }),
+    enabled,
+    staleTime: 0,
+  })
+}
+
 export function useRun(id: MaybeRefOrGetter<number | undefined>) {
   const resolved = computed(() => toValue(id))
   const enabled = computed(() => typeof resolved.value === 'number' && Number.isFinite(resolved.value))

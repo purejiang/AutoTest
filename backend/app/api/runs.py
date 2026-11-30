@@ -25,7 +25,7 @@ from ..db import session_scope
 from ..errors import ApiError
 from ..events import RunEventBus
 from ..logs import logger
-from ..models import Artifact, Run, RunEvent, StepResult
+from ..models import Artifact, Run, RunEvent, StepResult, now_iso
 from ..runner import controls, engine
 from ..runner.engine import TERMINAL_STATUSES
 from ..schemas import validate_script
@@ -53,6 +53,18 @@ def create_run(
             "VALIDATION_ERROR",
             f"script validation failed: {script_id}",
             {"errors": validation.get("errors", [])},
+        )
+    missing_sub_scripts = script_service.missing_sub_script_references(script_id)
+    if missing_sub_scripts:
+        detail = "、".join(
+            f"{item['script_name']}（节点 {item['step_id']} → {item['missing_script_id']}）"
+            for item in missing_sub_scripts[:5]
+        )
+        more = f" 等 {len(missing_sub_scripts)} 处" if len(missing_sub_scripts) > 5 else ""
+        raise ApiError(
+            "VALIDATION_ERROR",
+            f"子脚本不存在，无法启动运行：{detail}{more}",
+            {"missing_sub_scripts": missing_sub_scripts},
         )
     resolved_serial = _resolve_serial(serial)
     if _is_recording(resolved_serial):
@@ -125,6 +137,22 @@ def list_runs(
         rows = session.execute(stmt).scalars().all()
         total = session.execute(count_stmt).scalar() or 0
         return {"items": [_run_dict(row) for row in rows], "total": int(total)}
+
+
+@router.get("/active")
+def get_active_run(serial: str | None = None) -> dict[str, Any]:
+    """当前活跃运行（queued/running/paused/stopping）；刷新控制台时恢复监控用。"""
+    with session_scope() as session:
+        stmt = (
+            select(Run)
+            .where(Run.status.in_(("queued", "running", "paused", "stopping")))
+            .order_by(Run.id.desc())
+            .limit(1)
+        )
+        if serial:
+            stmt = stmt.where(Run.device_serial == str(serial))
+        run = session.execute(stmt).scalars().first()
+        return {"run": _run_dict(run) if run is not None else None}
 
 
 @router.get("/{run_id}", response_model=RunDetailOut)
@@ -300,12 +328,38 @@ def resume_run(run_id: int, payload: dict[str, Any] | None = Body(default=None))
     }
 
 
+def _finalize_orphan_run(run_id: int, status: str = "stopped") -> dict[str, Any] | None:
+    """没有内存控制块但 DB 仍是活跃状态的僵尸运行：直接落终态。
+
+    典型场景：后端热重载/重启后，paused 运行还在 DB，但引擎线程和 controls 已经没了，
+    stop/resume 都找不到控制块；这里允许 stop 把它收尾，避免用户卡住。
+    """
+    with session_scope() as session:
+        run = session.get(Run, int(run_id))
+        if run is None:
+            return None
+        run.status = status
+        run.ended_at = now_iso()
+        run.error = {
+            "code": "BACKEND_RESTARTED",
+            "message": "后端重启，运行已中断；已按停止处理。",
+        }
+        return {"run_id": int(run_id), "status": status}
+
+
 @router.post("/{run_id}/stop")
 def stop_run(run_id: int) -> dict[str, Any]:
-    _get_run_or_404(run_id)
+    run = _get_run_or_404(run_id)
     state = controls.request_stop(run_id)
     if state is None:
-        raise ApiError("CONFLICT", "run is not active", {"run_id": int(run_id)})
+        # queued 尚无控制块是正常启动窗口，仍走冲突；只有已经进入 paused/running/stopping
+        # 却没有控制块的僵尸运行才允许 stop 直接收尾。
+        if run["status"] not in ("paused", "running", "stopping"):
+            raise ApiError("CONFLICT", "run is not active", {"run_id": int(run_id)})
+        finalized = _finalize_orphan_run(run_id)
+        if finalized is None:
+            raise ApiError("NOT_FOUND", f"run not found: {run_id}", {"run_id": int(run_id)})
+        return finalized
     _set_status(run_id, "stopping")
     return {**state, "run_id": int(run_id), "status": "stopping"}
 

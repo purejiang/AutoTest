@@ -159,6 +159,72 @@ def test_create_run_auto_resolves_serial(api_client, runner_env, monkeypatch):
     assert response.json()["device_serial"] == "fake-test"
 
 
+def test_create_run_missing_sub_script_is_rejected_before_start(api_client, runner_env, monkeypatch):
+    script = make_script(
+        [make_step("s1", "sub_script", {"script_id": "missing-child"})],
+        name="父脚本",
+    )
+    script_id = insert_script(script)
+    started: list[int] = []
+    monkeypatch.setattr(engine, "start_run", started.append)
+
+    response = api_client.post(
+        "/api/runs", json={"script_id": script_id, "serial": "fake-test"}
+    )
+
+    error = _assert_error(response, "VALIDATION_ERROR")
+    assert "子脚本不存在" in error["message"]
+    assert error["details"]["missing_sub_scripts"][0]["missing_script_id"] == "missing-child"
+    assert started == []
+    with db.session_scope() as session:
+        assert session.query(models.Run).count() == 0
+
+
+def test_recover_interrupted_runs_marks_orphans(api_client):
+    script = make_script([click_step("s1")], name="孤儿运行")
+    run_id = insert_run(script, serial="fake-test", status="paused")
+
+    assert engine.recover_interrupted_runs() >= 1
+
+    recovered = get_run(run_id)
+    assert recovered is not None
+    assert recovered["status"] == "interrupted"
+    assert recovered["error"]["code"] == "BACKEND_RESTARTED"
+    assert recovered["ended_at"] is not None
+
+
+def test_stop_orphan_active_run_finalizes(api_client):
+    script = make_script([click_step("s1")], name="僵尸暂停")
+    run_id = insert_run(script, serial="fake-test", status="paused")
+
+    response = api_client.post(f"/api/runs/{run_id}/stop")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "stopped"
+    stopped = get_run(run_id)
+    assert stopped is not None
+    assert stopped["status"] == "stopped"
+    assert stopped["error"]["code"] == "BACKEND_RESTARTED"
+
+
+def test_active_run_endpoint_supports_refresh_restore(api_client):
+    script = make_script([click_step("s1")], name="暂停恢复")
+    paused_id = insert_run(script, serial="fake-test", status="paused")
+    insert_run(script, serial="fake-test", status="succeeded")
+
+    response = api_client.get("/api/runs/active", params={"serial": "fake-test"})
+    assert response.status_code == 200, response.text
+    assert response.json()["run"]["id"] == paused_id
+    assert response.json()["run"]["status"] == "paused"
+
+    other = api_client.get("/api/runs/active", params={"serial": "other-device"})
+    assert other.status_code == 200
+    assert other.json()["run"] is None
+
+    set_run_fields(paused_id, status="succeeded")
+    assert api_client.get("/api/runs/active").json()["run"] is None
+
+
 def test_create_run_script_not_found(api_client):
     response = api_client.post("/api/runs", json={"script_id": "missing"})
     _assert_error(response, "NOT_FOUND")

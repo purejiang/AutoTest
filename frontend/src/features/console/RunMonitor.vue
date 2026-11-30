@@ -8,13 +8,17 @@ import { useRouter } from 'vue-router'
 import { runKeys, usePauseRun, useResumeRun, useRun, useStopRun } from '@/api/runs'
 import { useScript } from '@/api/scripts'
 import { useRunEventsWs } from '@/api/useRunEventsWs'
-import { buildLiveStepRows, type LiveStepRow } from './lib/runSteps'
+import {
+  buildLiveStepRows,
+  leafProgress,
+  subScriptPlansFromEvents,
+  type LiveStepRow,
+} from '@/lib/runSteps'
 import type { StepResult } from '@/types/api'
 import {
   formatDuration,
   isTerminalRunStatus,
   runDurationMs,
-  runProgress,
   runStatusMeta,
   stepStatusMeta,
   stepSubScriptContext,
@@ -105,15 +109,39 @@ watch(
   },
 )
 
+const subScriptPlans = computed(() => subScriptPlansFromEvents(ws.events.value))
 const stepRows = computed<LiveStepRow[]>(() => {
   const data = run.value
   if (!data) return []
-  return buildLiveStepRows(scriptQuery.data.value?.data?.steps ?? [], data.steps ?? [])
+  return buildLiveStepRows(
+    scriptQuery.data.value?.data?.steps ?? [],
+    data.steps ?? [],
+    subScriptPlans.value,
+  )
 })
 
-// 运行中节点列表自动跟随当前节点；子脚本内部节点完成后会追加，也要滚到可见区域。
+/** 子节点 result 要等结束后才有；当前执行中的子节点靠最近一次 step_started 高亮。 */
+const currentStepKey = computed(() => {
+  for (let index = ws.events.value.length - 1; index >= 0; index -= 1) {
+    const event = ws.events.value[index]
+    if (event.type === 'step_started') {
+      const payload = event.payload ?? {}
+      const stepId = String(payload.step_id ?? '')
+      const meta = payload.sub_script
+      if (meta && typeof meta === 'object') {
+        const parent = String((meta as Record<string, unknown>).parent_step_id ?? '')
+        if (parent) return `${parent}\u0000${stepId}`
+      }
+      return stepId
+    }
+    if (event.type === 'step_finished') return ''
+  }
+  return run.value?.current_step_id ?? ''
+})
+
+// 运行中节点列表自动跟随当前节点；子脚本计划展开/结果追加时也会滚到可见区域。
 watch(
-  () => [run.value?.current_step_id, stepRows.value.length] as const,
+  () => [currentStepKey.value, stepRows.value.length] as const,
   async () => {
     await nextTick()
     nodeListRef.value
@@ -123,22 +151,18 @@ watch(
   { flush: 'post' },
 )
 
-const totalSteps = computed(() => run.value?.total_steps || stepRows.value.length || 0)
-const progress = computed(() =>
-  runProgress({
-    status: liveStatus.value,
-    step_index: run.value?.step_index,
-    total_steps: totalSteps.value,
-  }),
-)
+const progress = computed(() => leafProgress(stepRows.value, liveStatus.value))
+const totalSteps = computed(() => progress.value.total || run.value?.total_steps || 0)
 const currentIndex = computed(() => progress.value.current)
 const percent = computed(() => progress.value.percent)
 
 const counts = computed(() => {
-  // 进度条按父脚本节点计；子脚本内部节点单独缩进展示，不能把子节点算进主进度。
-  const results = (run.value?.steps ?? []).filter((step) => !stepSubScriptContext(step))
-  const passed = results.filter((step) => step.status === 'passed').length
-  const failed = results.filter((step) => step.status === 'failed' || step.status === 'error').length
+  // 进度按“可执行叶子节点”统计（子脚本容器不计）；计数与进度保持一致。
+  const leaves = stepRows.value.filter((row) => row.type !== 'sub_script')
+  const passed = leaves.filter((row) => row.result?.status === 'passed').length
+  const failed = leaves.filter(
+    (row) => row.result?.status === 'failed' || row.result?.status === 'error',
+  ).length
   return { passed, failed }
 })
 
@@ -174,7 +198,7 @@ function stepStatus(row: LiveStepRow): { label: string; tone: 'gray' | 'blue' | 
     const meta = stepStatusMeta(row.result.status)
     return { label: meta.label, tone: meta.tone as 'gray' | 'blue' | 'green' | 'red' | 'amber' }
   }
-  if (active.value && row.id === run.value?.current_step_id) return { label: '运行中', tone: 'blue' }
+  if (active.value && row.matchKey === currentStepKey.value) return { label: '运行中', tone: 'blue' }
   return { label: '等待', tone: 'gray' }
 }
 
@@ -289,7 +313,7 @@ function openDetail(): void {
         :key="row.key"
         :class="[
           'console-node',
-          { current: row.id === run.current_step_id && active, 'sub-node': row.depth > 0 },
+          { current: row.matchKey === currentStepKey && active, 'sub-node': row.depth > 0 },
         ]"
       >
         <span class="node-index">{{ row.depth > 0 ? '↳' : row.index + 1 }}</span>

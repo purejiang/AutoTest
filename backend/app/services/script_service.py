@@ -413,8 +413,98 @@ def update_script(
     return _record_to_dict(record, _last_runs(session, [str(record["id"])]).get(str(record["id"])))
 
 
-def delete_script(session: Session, script_id: str) -> None:
+def sub_script_references(
+    script_id: str,
+    *,
+    ignore_script_ids: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """找出哪些脚本节点引用了指定子脚本；ignore 用于批量删除时忽略同批脚本。"""
+    target = str(script_id)
+    ignore = {str(item) for item in (ignore_script_ids or set())}
+    refs: list[dict[str, Any]] = []
+    for record in _records():
+        owner_id = str(record.get("id") or "")
+        if not owner_id or owner_id == target or owner_id in ignore:
+            continue
+        data = record.get("data")
+        steps = data.get("steps") if isinstance(data, dict) else None
+        if not isinstance(steps, list):
+            continue
+        for step in steps:
+            if not isinstance(step, dict) or step.get("type") != "sub_script":
+                continue
+            params = step.get("params")
+            if isinstance(params, dict) and str(params.get("script_id") or "") == target:
+                refs.append(
+                    {
+                        "script_id": owner_id,
+                        "script_name": str(record.get("name") or owner_id),
+                        "step_id": str(step.get("id") or ""),
+                        "step_name": str(step.get("name") or step.get("id") or ""),
+                    }
+                )
+    return refs
+
+
+def missing_sub_script_references(script_id: str) -> list[dict[str, Any]]:
+    """递归检查脚本依赖树里所有启用的 sub_script 引用是否存在（用于 run 启动前预检）。"""
+    records = {str(record["id"]): record for record in _records() if record.get("id")}
+    missing: list[dict[str, Any]] = []
+    visited: set[str] = set()
+    stack: list[tuple[str, dict[str, Any] | None]] = [(str(script_id), None)]
+    while stack:
+        current_id, owner = stack.pop()
+        if current_id in visited:
+            continue
+        visited.add(current_id)
+        record = records.get(current_id)
+        if record is None:
+            if owner is not None:
+                missing.append(owner)
+            continue
+        data = record.get("data")
+        steps = data.get("steps") if isinstance(data, dict) else None
+        if not isinstance(steps, list):
+            continue
+        for step in steps:
+            if not isinstance(step, dict) or step.get("type") != "sub_script":
+                continue
+            if step.get("enabled") is False:
+                continue
+            params = step.get("params")
+            child_id = str((params or {}).get("script_id") or "") if isinstance(params, dict) else ""
+            if not child_id:
+                continue
+            meta = {
+                "script_id": current_id,
+                "script_name": str(record.get("name") or current_id),
+                "step_id": str(step.get("id") or ""),
+                "step_name": str(step.get("name") or step.get("id") or ""),
+                "missing_script_id": child_id,
+            }
+            if child_id not in records:
+                missing.append(meta)
+                continue
+            stack.append((child_id, meta))
+    return missing
+
+
+def delete_script(
+    session: Session,
+    script_id: str,
+    *,
+    ignore_references: set[str] | None = None,
+) -> None:
     record = read_record(script_id)
+    refs = sub_script_references(str(record["id"]), ignore_script_ids=ignore_references)
+    if refs:
+        names = "、".join(f"{item['script_name']}（节点 {item['step_id']}）" for item in refs[:5])
+        more = f" 等 {len(refs)} 处" if len(refs) > 5 else ""
+        raise ApiError(
+            "CONFLICT",
+            f"脚本被其他脚本引用，不能删除：{names}{more}",
+            {"references": refs},
+        )
     _script_path(str(record["id"])).unlink(missing_ok=True)
     # 录制只是软关联：删除脚本清空指向它的 recording.script_id，保留录制与事件本身
     session.execute(

@@ -7,7 +7,7 @@ import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { describeApiError, get } from '@/api/client'
-import { isActiveRun, runKeys, useStartRun } from '@/api/runs'
+import { isActiveRun, runKeys, useActiveRun, useStartRun } from '@/api/runs'
 import { useScripts } from '@/api/scripts'
 import type { Device, Script } from '@/types/api'
 import { runStatusMeta, safeParseJson } from '@/lib/format'
@@ -140,16 +140,49 @@ const startingId = ref<string | null>(null)
 const startingPending = ref(false)
 const pendingWarnedId = ref<string | null>(null)
 
-const runId = ref<number | null>(null)
-const runScriptId = ref<string | null>(null)
-const runStatus = ref('')
-const monitorVisible = ref(false)
+const runId = ref<number | null>(ui.activeRunId)
+const runScriptId = ref<string | null>(ui.activeRunScriptId)
+const runStatus = ref(ui.activeRunStatus)
+const monitorVisible = ref(ui.activeRunId !== null && ui.monitorVisible)
 
 const runMeta = computed(() => runStatusMeta(runStatus.value))
+
+// 刷新页面后 Pinia 会重置，但后端运行还在；重新挂载时按当前设备找回活跃运行并恢复监控。
+const activeRunQuery = useActiveRun(computed(() => props.serial), {
+  enabled: computed(() => !isActiveRun(runStatus.value)),
+})
+watch(
+  () => activeRunQuery.data.value?.run ?? null,
+  (active) => {
+    if (!active || runId.value === active.id) return
+    if (runId.value !== null && isActiveRun(runStatus.value)) return
+    runId.value = active.id
+    runScriptId.value = active.script_id
+    runStatus.value = active.status
+    monitorVisible.value = true
+    emitRunningState(runStatus.value)
+  },
+  { immediate: true },
+)
 
 function emitRunningState(status: string): void {
   emit('running-change', isActiveRun(status), status === 'paused')
 }
+
+// 暂停/运行中切到别的页面再回来，控制台组件会重新挂载；把当前 run 和监控可见性写进
+// Pinia，重新挂载时恢复，避免运行还在但监控入口消失。
+watch(
+  [runId, runScriptId, runStatus] as const,
+  ([id, scriptId, status]) => {
+    if (id === null) {
+      ui.setActiveRun(null, null, '')
+      return
+    }
+    ui.setActiveRun(id, scriptId, status)
+  },
+  { immediate: true },
+)
+watch(monitorVisible, (value) => ui.setMonitorVisible(value), { immediate: true })
 
 function refreshRunData(): void {
   void scriptsQuery.refetch()

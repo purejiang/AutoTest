@@ -510,6 +510,12 @@ def test_sub_script_executes_nested_steps(runner_env, monkeypatch):
     assert steps[0]["status"] == "passed"
     assert len(runner_env.driver.calls_of("click")) == 1
 
+    plan = next(event for event in get_events(run_id) if event["type"] == "sub_script_started")
+    assert plan["payload"]["step_id"] == "sub"
+    assert plan["payload"]["script_id"] == child_id
+    assert plan["payload"]["script_name"] == "子脚本"
+    assert plan["payload"]["steps"] == [{"id": "c1", "name": "子点击", "type": "click"}]
+
 
 def test_sub_script_overrides_variables(runner_env, monkeypatch):
     install_selectors(monkeypatch)

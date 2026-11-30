@@ -20,6 +20,8 @@ import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any
 
+from sqlalchemy import select
+
 from .. import config
 from ..capture import logcat, network
 from ..db import session_scope
@@ -95,6 +97,25 @@ def is_active(run_id: int) -> bool:
     with _ACTIVE_LOCK:
         future = _ACTIVE.get(int(run_id))
         return future is not None and not future.done()
+
+
+def recover_interrupted_runs() -> int:
+    """进程启动时把上一个进程遗留的活跃 Run 标记为 interrupted。
+
+    controls / 引擎线程都在内存里；后端重启（含开发热重载）后这些运行已经不可能继续
+    resume/stop，若不清理会留下“看起来 paused、实际没有控制块”的僵尸运行。
+    """
+    active = ("queued", "running", "paused", "stopping")
+    with session_scope() as session:
+        rows = list(session.scalars(select(Run).where(Run.status.in_(active))).all())
+        for run in rows:
+            run.status = "interrupted"
+            run.ended_at = now_iso()
+            run.error = {
+                "code": "BACKEND_RESTARTED",
+                "message": "后端重启，运行已中断，无法继续 resume；请重新创建运行。",
+            }
+        return len(rows)
 
 
 def active_run_ids() -> list[int]:

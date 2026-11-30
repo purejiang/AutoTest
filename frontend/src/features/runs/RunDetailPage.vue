@@ -13,7 +13,6 @@ import {
   formatDuration,
   isTerminalRunStatus,
   runDurationMs,
-  runProgress,
   runStatusMeta,
 } from '@/lib/format'
 import { useUiStore } from '@/stores/ui'
@@ -27,6 +26,7 @@ import RunArtifactsCard from './RunArtifactsCard.vue'
 import RunControls from './RunControls.vue'
 import RunEventsPanel from './RunEventsPanel.vue'
 import RunReportsCard from './RunReportsCard.vue'
+import { buildLiveStepRows, leafProgress, subScriptPlansFromEvents } from '@/lib/runSteps'
 import RunStepsTable from './RunStepsTable.vue'
 import './runs.css'
 import Notice from '@/components/Notice.vue'
@@ -92,14 +92,15 @@ function setRunTab(key: string): void {
 }
 
 
-const totalSteps = computed(() => run.value?.total_steps || run.value?.steps?.length || 0)
-const progress = computed(() =>
-  runProgress({
-    status: liveStatus.value,
-    step_index: run.value?.step_index,
-    total_steps: totalSteps.value,
-  }),
+const progressRows = computed(() =>
+  buildLiveStepRows(
+    scriptQuery.data.value?.data?.steps ?? [],
+    run.value?.steps ?? [],
+    subScriptPlansFromEvents(ws.events.value),
+  ),
 )
+const progress = computed(() => leafProgress(progressRows.value, liveStatus.value))
+const totalSteps = computed(() => progress.value.total || run.value?.total_steps || 0)
 const currentIndex = computed(() => progress.value.current)
 const percent = computed(() => progress.value.percent)
 const progressTone = computed(() => {

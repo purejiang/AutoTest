@@ -94,7 +94,7 @@ def bulk_delete_scripts(payload: ScriptBulkDeleteRequest) -> dict[str, Any]:
     for script_id in ids:
         try:
             with session_scope() as session:
-                script_service.delete_script(session, script_id)
+                script_service.delete_script(session, script_id, ignore_references=set(ids))
         except ApiError as exc:
             failed.append({"id": script_id, "code": exc.code, "message": exc.message})
         except Exception as exc:  # noqa: BLE001 - 单条失败不能中断整批

@@ -558,6 +558,19 @@ def execute_sub_script(ctx: RunContext, step: Any) -> dict[str, Any]:
     except Exception as exc:  # 子脚本快照非法：确定性错误，不重试
         raise NonRetryableError(f"invalid sub script {script_id}: {exc}") from exc
 
+    # 进入子脚本时先广播完整计划，前端才能把未执行的子节点也展开出来。
+    ctx.emit(
+        "sub_script_started",
+        {
+            "step_id": step.id,
+            "script_id": script_id,
+            "script_name": snapshot.name,
+            "steps": [
+                {"id": child_step.id, "name": child_step.name or child_step.id, "type": child_step.type}
+                for child_step in snapshot.steps
+            ],
+        },
+    )
     variables = {
         str(key): ctx.interpolate(value)
         for key, value in (getattr(params, "variables", None) or {}).items()
