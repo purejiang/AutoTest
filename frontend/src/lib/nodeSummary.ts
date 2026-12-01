@@ -1,5 +1,5 @@
 // 节点参数摘要：把 StepNode.params 压成节点列表里的一行可读文本。
-import type { StepNode, Target } from '@/types/api'
+import type { StepNode, StepResult, Target } from '@/types/api'
 
 type Params = Record<string, unknown>
 
@@ -65,6 +65,25 @@ function describePoint(value: unknown): string {
 function durationSuffix(params: Params): string {
   const duration = asNumber(params.duration_ms)
   return duration === null ? '' : `${duration} ms`
+}
+
+function outputPoint(value: unknown): { x: number; y: number } | null {
+  const record = asRecord(value)
+  if (!record) return null
+  const x = asNumber(record.x)
+  const y = asNumber(record.y)
+  return x === null || y === null ? null : { x, y }
+}
+
+/** 运行结果里的落点摘要：click/input 的 (x,y)，swipe/drag 的 from→to。 */
+export function describeRunStepOutput(result: StepResult | null | undefined): string {
+  const output = asRecord(result?.output)
+  if (!output) return ''
+  const from = outputPoint(output.from)
+  const to = outputPoint(output.to)
+  if (from && to) return `(${from.x}, ${from.y}) → (${to.x}, ${to.y})`
+  const point = outputPoint(output)
+  return point ? `(${point.x}, ${point.y})` : ''
 }
 
 /** 节点列表参数行（不含标题/类型标签）。 */

@@ -2,18 +2,13 @@
 import { ArrowLeft, CaretRight, CircleClose, Refresh, VideoPause } from '@element-plus/icons-vue'
 import { useQueryClient } from '@tanstack/vue-query'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { runKeys, usePauseRun, useResumeRun, useRun, useStopRun } from '@/api/runs'
 import { useScript } from '@/api/scripts'
 import { useRunEventsWs } from '@/api/useRunEventsWs'
-import {
-  buildLiveStepRows,
-  leafProgress,
-  subScriptPlansFromEvents,
-  type LiveStepRow,
-} from '@/lib/runSteps'
+import { buildLiveStepRows, leafProgress, subScriptPlansFromEvents, type LiveStepRow } from '@/lib/runSteps'
 import type { StepResult } from '@/types/api'
 import {
   formatDuration,
@@ -25,6 +20,9 @@ import {
 } from '@/lib/format'
 import StatusTag from '@/components/StatusTag.vue'
 import Notice from '@/components/Notice.vue'
+import { useElapsedClock } from '@/composables/useElapsedClock'
+import { describeNodeParams, describeRunStepOutput } from '@/lib/nodeSummary'
+import RunStepRow from './RunStepRow.vue'
 
 const props = defineProps<{
   runId: number
@@ -43,6 +41,10 @@ const queryClient = useQueryClient()
 const runQuery = useRun(computed(() => props.runId))
 const run = computed(() => runQuery.data.value ?? null)
 const nodeListRef = ref<HTMLElement | null>(null)
+/** 手动滚动后到恢复跟随之间的静默期；期间不打扰用户阅读。 */
+const FOLLOW_IDLE_MS = 8000
+const followPaused = ref(false)
+let lastUserScrollAt = 0
 
 /** 本次运行的变量覆盖（只显示覆盖项，完整生效值在运行详情）。 */
 const runVariableOverrides = computed<Array<[string, string]>>(() =>
@@ -63,17 +65,6 @@ const statusMeta = computed(() => runStatusMeta(liveStatus.value))
 const active = computed(() => ['queued', 'running', 'paused', 'stopping'].includes(liveStatus.value))
 const isPaused = computed(() => liveStatus.value === 'paused')
 const isRunning = computed(() => liveStatus.value === 'running' || liveStatus.value === 'queued')
-
-const now = ref(Date.now())
-let ticker: ReturnType<typeof setInterval> | null = null
-onMounted(() => {
-  ticker = setInterval(() => {
-    now.value = Date.now()
-  }, 1000)
-})
-onBeforeUnmount(() => {
-  if (ticker !== null) clearInterval(ticker)
-})
 
 watch(
   liveStatus,
@@ -113,12 +104,36 @@ const subScriptPlans = computed(() => subScriptPlansFromEvents(ws.events.value))
 const stepRows = computed<LiveStepRow[]>(() => {
   const data = run.value
   if (!data) return []
-  return buildLiveStepRows(
-    scriptQuery.data.value?.data?.steps ?? [],
-    data.steps ?? [],
-    subScriptPlans.value,
-  )
+  return buildLiveStepRows(scriptQuery.data.value?.data?.steps ?? [], data.steps ?? [], subScriptPlans.value)
 })
+
+const scriptStepById = computed(() => {
+  const map = new Map((scriptQuery.data.value?.data?.steps ?? []).map((step) => [step.id, step] as const))
+  return map
+})
+
+function withDuration(text: string, row: LiveStepRow): string {
+  const duration = row.result?.duration_ms
+  return [text, duration ? formatDuration(duration) : ''].filter(Boolean).join(' · ')
+}
+
+/** 名称下的位置/其他信息：顶层用脚本参数，子节点用运行结果坐标；已结束追加实测耗时。 */
+function stepInfo(row: LiveStepRow): string {
+  if (row.depth === 0) {
+    const step = scriptStepById.value.get(row.id)
+    if (row.type === 'sub_script') {
+      const plan = subScriptPlans.value.get(row.id)
+      const base = plan?.scriptName
+        ? `子脚本 · ${plan.scriptName}`
+        : step
+          ? describeNodeParams(step)
+          : describeRunStepOutput(row.result)
+      return withDuration(base, row)
+    }
+    return withDuration(step ? describeNodeParams(step) : describeRunStepOutput(row.result), row)
+  }
+  return withDuration(describeRunStepOutput(row.result), row)
+}
 
 /** 子节点 result 要等结束后才有；当前执行中的子节点靠最近一次 step_started 高亮。 */
 const currentStepKey = computed(() => {
@@ -139,17 +154,59 @@ const currentStepKey = computed(() => {
   return run.value?.current_step_id ?? ''
 })
 
+/** 最近一次 step_started 的时间，用于逐节点实时耗时；没有事件时不伪造。 */
+const currentStepStartedAt = computed(() => {
+  for (let index = ws.events.value.length - 1; index >= 0; index -= 1) {
+    const event = ws.events.value[index]
+    if (event.type === 'step_started') return event.created_at
+    if (event.type === 'step_finished') return null
+  }
+  return null
+})
+
+function markUserScroll(): void {
+  if (!active.value) return
+  followPaused.value = true
+  lastUserScrollAt = Date.now()
+}
+
+function onNodeListPointerDown(event: PointerEvent): void {
+  // 只有点在滚动条/空白区域（容器本身）才算用户滚动；点节点行不算。
+  if (event.target === nodeListRef.value) markUserScroll()
+}
+
+async function scrollToCurrent(force = false): Promise<void> {
+  await nextTick()
+  if (!active.value) return
+  // 手动滚动后 8 秒内不抢滚动；8 秒后等到下一次节点变化再恢复跟随，避免阅读中被定时器拽走。
+  if (!force && followPaused.value && Date.now() - lastUserScrollAt < FOLLOW_IDLE_MS) return
+  followPaused.value = false
+  nodeListRef.value
+    ?.querySelector<HTMLElement>('.run-step-row.current')
+    ?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+}
+
+function resumeFollow(): void {
+  void scrollToCurrent(true)
+}
+
 // 运行中节点列表自动跟随当前节点；子脚本计划展开/结果追加时也会滚到可见区域。
 watch(
   () => [currentStepKey.value, stepRows.value.length] as const,
-  async () => {
-    await nextTick()
-    nodeListRef.value
-      ?.querySelector<HTMLElement>('.console-node.current')
-      ?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  () => {
+    void scrollToCurrent()
   },
   { flush: 'post' },
 )
+
+watch(active, (value) => {
+  if (!value) followPaused.value = false
+})
+
+onMounted(() => {
+  // 页面/标签切回监控时数据和 DOM 已就绪，先滚到当前节点，避免首次打开时看不到运行位置。
+  void scrollToCurrent(true)
+})
 
 const progress = computed(() => leafProgress(stepRows.value, liveStatus.value))
 const totalSteps = computed(() => progress.value.total || run.value?.total_steps || 0)
@@ -166,15 +223,12 @@ const counts = computed(() => {
   return { passed, failed }
 })
 
-const elapsed = computed(() => {
-  const data = run.value
-  if (!data) return null
-  const fixed = runDurationMs(data)
-  if (fixed !== null) return fixed
-  if (!data.started_at) return null
-  const start = Date.parse(data.started_at)
-  return Number.isFinite(start) ? Math.max(0, now.value - start) : null
+const elapsed = useElapsedClock({
+  startedAt: computed(() => run.value?.started_at ?? null),
+  running: computed(() => liveStatus.value === 'running' || liveStatus.value === 'queued'),
+  fixedMs: computed(() => (run.value ? runDurationMs(run.value) : null)),
 })
+const elapsedText = computed(() => (run.value ? elapsed.text.value : '—'))
 
 const terminalTitle = computed(() => {
   switch (liveStatus.value) {
@@ -198,9 +252,23 @@ function stepStatus(row: LiveStepRow): { label: string; tone: 'gray' | 'blue' | 
     const meta = stepStatusMeta(row.result.status)
     return { label: meta.label, tone: meta.tone as 'gray' | 'blue' | 'green' | 'red' | 'amber' }
   }
-  if (active.value && row.matchKey === currentStepKey.value) return { label: '运行中', tone: 'blue' }
+  if (active.value && row.matchKey === currentStepKey.value) {
+    return liveStatus.value === 'paused'
+      ? { label: '已暂停', tone: 'amber' }
+      : { label: '运行中', tone: 'blue' }
+  }
   return { label: '等待', tone: 'gray' }
 }
+
+function isRowRunning(row: LiveStepRow): boolean {
+  return liveStatus.value === 'running' && row.matchKey === currentStepKey.value
+}
+
+const currentStepClock = useElapsedClock({
+  startedAt: currentStepStartedAt,
+  running: computed(() => liveStatus.value === 'running' && Boolean(currentStepKey.value)),
+})
+const currentStepElapsedText = computed(() => currentStepClock.text.value)
 
 function pause(): void {
   pauseMutation.mutate(undefined, { onSuccess: () => ElMessage.success('已请求暂停') })
@@ -246,7 +314,7 @@ function openDetail(): void {
           run.script_name || run.script_id || '—'
         }}</strong>
         <span class="spacer" />
-        <span class="mono small muted">{{ elapsed !== null ? formatDuration(elapsed) : '—' }}</span>
+        <span class="mono small muted">{{ elapsedText }}</span>
       </div>
       <div class="progress" :class="{ green: liveStatus === 'succeeded', red: liveStatus === 'failed' }">
         <span :style="{ width: `${percent}%` }" />
@@ -264,9 +332,6 @@ function openDetail(): void {
         >
         <span
           >失败 <b>{{ counts.failed }}</b></span
-        >
-        <span
-          >耗时 <b>{{ elapsed !== null ? formatDuration(elapsed) : '—' }}</b></span
         >
       </div>
     </div>
@@ -304,34 +369,33 @@ function openDetail(): void {
       <el-button size="small" :icon="Refresh" :loading="runQuery.isFetching.value" @click="runQuery.refetch()"
         >刷新</el-button
       >
+      <el-button
+        v-if="followPaused && active"
+        size="small"
+        @click="resumeFollow"
+        title="手动滚动后已暂停自动跟随，点击回到当前执行节点"
+        >回到当前</el-button
+      >
       <el-button size="small" @click="openDetail">详情</el-button>
     </div>
 
-    <div ref="nodeListRef" class="run-nodes">
-      <div
+    <div
+      ref="nodeListRef"
+      class="run-nodes"
+      @wheel.passive="markUserScroll"
+      @touchstart.passive="markUserScroll"
+      @pointerdown="onNodeListPointerDown"
+    >
+      <RunStepRow
         v-for="row in stepRows"
         :key="row.key"
-        :class="[
-          'console-node',
-          { current: row.matchKey === currentStepKey && active, 'sub-node': row.depth > 0 },
-        ]"
-      >
-        <span class="node-index">{{ row.depth > 0 ? '↳' : row.index + 1 }}</span>
-        <span class="node-body">
-          <span class="node-name">
-            {{ row.name }}
-            <span v-if="row.depth" class="sub-script-name">{{ row.subScriptName || '子脚本' }}</span>
-          </span>
-          <span class="node-sub">
-            <span class="mono">{{ row.type }}</span>
-            <span v-if="row.result?.duration_ms" class="mono">{{
-              formatDuration(row.result.duration_ms)
-            }}</span>
-          </span>
-          <span v-if="row.result?.error?.message" class="inline-error node-error">{{ row.result.error.message }}</span>
-        </span>
-        <StatusTag class="node-status" :tone="stepStatus(row).tone">{{ stepStatus(row).label }}</StatusTag>
-      </div>
+        :row="row"
+        :info="stepInfo(row)"
+        :status="stepStatus(row)"
+        :current="Boolean(active && row.matchKey === currentStepKey)"
+        :running="isRowRunning(row)"
+        :elapsed-text="currentStepElapsedText"
+      />
       <el-empty v-if="stepRows.length === 0" description="等待步骤数据…" :image-size="48" />
     </div>
 
@@ -345,7 +409,7 @@ function openDetail(): void {
           >失败 <b>{{ counts.failed }}</b></span
         >
         <span
-          >耗时 <b>{{ elapsed !== null ? formatDuration(elapsed) : '—' }}</b></span
+          >耗时 <b>{{ elapsedText }}</b></span
         >
       </div>
       <div class="hint" style="margin-top: 4px">
@@ -468,90 +532,6 @@ function openDetail(): void {
   margin: 0 -4px;
   padding: 0 4px;
   overflow-y: auto;
-}
-
-.console-node {
-  display: flex;
-  align-items: flex-start;
-  gap: 7px;
-  padding: 7px 5px;
-  border-bottom: 1px solid var(--line-soft);
-}
-
-.console-node:last-child {
-  border-bottom: 0;
-}
-
-.console-node.current {
-  border-radius: 5px;
-  background: var(--accent-soft);
-}
-
-.console-node.sub-node {
-  padding-left: 20px;
-  border-left: 2px solid var(--line-soft);
-  margin-left: 6px;
-}
-
-.sub-script-name {
-  margin-left: 4px;
-  padding: 0 5px;
-  border-radius: 4px;
-  background: var(--surface-2);
-  color: var(--muted);
-  font-size: 10px;
-  font-weight: 500;
-}
-
-.node-index {
-  flex: none;
-  width: 18px;
-  padding-top: 2px;
-  color: var(--muted-2);
-  font-family: var(--mono);
-  font-size: 9.5px;
-  text-align: right;
-}
-
-.node-body {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.node-name {
-  overflow: hidden;
-  color: var(--ink);
-  font-size: 11.5px;
-  font-weight: 550;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.node-sub {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 1px;
-  color: var(--muted-2);
-  font-size: 9.5px;
-}
-
-.node-sub .mono {
-  font-size: 9.5px;
-}
-
-.node-status {
-  flex: none;
-  margin-top: 1px;
-}
-
-.node-error {
-  margin-top: 2px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .run-terminal {

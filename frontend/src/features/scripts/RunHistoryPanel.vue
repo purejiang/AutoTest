@@ -82,8 +82,13 @@ function onSearchInput(value: string): void {
   void updateSearch(value)
 }
 
+function canDeleteRun(run: Run): boolean {
+  // stopping 可能是后端重启/线程丢失留下的僵尸；允许强制删除，运行中/暂停中仍禁止。
+  return !['queued', 'running', 'paused'].includes(run.status)
+}
+
 function isSelectableRun(run: Run): boolean {
-  return !isActiveRunStatus(run.status)
+  return canDeleteRun(run)
 }
 
 function handleSelectionChange(rows: Run[]): void {
@@ -148,10 +153,13 @@ function onRowClick(row: Run, column?: { type?: string }): void {
 
 async function removeRun(run: Run): Promise<void> {
   try {
+    const stopping = run.status === 'stopping'
     await ElMessageBox.confirm(
-      `删除运行 #${run.id}？运行记录、步骤、事件与产物记录会被删除。`,
-      '删除运行',
-      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
+      stopping
+        ? `运行 #${run.id} 停在「停止中」，控制线程可能已丢失。强制删除运行记录、步骤、事件与产物？`
+        : `删除运行 #${run.id}？运行记录、步骤、事件与产物记录会被删除。`,
+      stopping ? '强制删除停止中的运行' : '删除运行',
+      { type: 'warning', confirmButtonText: stopping ? '强制删除' : '删除', cancelButtonText: '取消' },
     )
   } catch {
     return
@@ -267,8 +275,8 @@ function handleStatusChange(): void {
                 link
                 type="danger"
                 :icon="Delete"
-                :disabled="isActiveRunStatus(row.status)"
-                title="删除运行"
+                :disabled="!canDeleteRun(row)"
+                :title="row.status === 'stopping' ? '强制删除停止中的运行' : '删除运行'"
                 @click="removeRun(row)"
               />
             </div>
@@ -289,7 +297,7 @@ function handleStatusChange(): void {
           :page-size="PAGE_SIZE"
           :total="paginationTotal"
           layout="prev, pager, next"
-          small
+          size="small"
           background
         />
       </div>

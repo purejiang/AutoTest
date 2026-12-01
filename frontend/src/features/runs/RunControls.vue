@@ -1,17 +1,16 @@
 <script setup lang="ts">
-import { CaretRight, CircleClose, RefreshLeft, VideoPause } from '@element-plus/icons-vue'
+import { CaretRight, CircleClose, VideoPause } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { computed, ref } from 'vue'
 
 import { useDebugRun, usePauseRun, useResumeCheck, useResumeRun, useStopRun, type ResumeCheckResult } from '@/api/runs'
-import type { RunDetail, Script } from '@/types/api'
+import type { RunDetail } from '@/types/api'
 import { prettyJson, runStatusMeta } from '@/lib/format'
 import Notice from '@/components/Notice.vue'
 
 const props = defineProps<{
   run: RunDetail
   liveStatus: string
-  script?: Script
 }>()
 
 const pauseMutation = usePauseRun(computed(() => props.run.id))
@@ -19,31 +18,14 @@ const resumeCheckMutation = useResumeCheck(computed(() => props.run.id))
 const resumeMutation = useResumeRun(computed(() => props.run.id))
 const stopMutation = useStopRun(computed(() => props.run.id))
 const debugMutation = useDebugRun(computed(() => props.run.id))
+// v0.2.8 暂时隐藏「从节点重跑」入口；后端 run_from 能力与 API 保留，需要时再开。
 
 const checkOpen = ref(false)
 const checkResult = ref<ResumeCheckResult | null>(null)
-const runFromStepId = ref<string | undefined>(
-  props.run.steps.find((step) => step.status === 'failed')?.step_id,
-)
 
-const RUN_FROM_STATUSES = ['failed', 'stopped', 'interrupted', 'aborted', 'paused']
 const status = computed(() => props.liveStatus || props.run.status)
 const isPaused = computed(() => status.value === 'paused')
 const isRunning = computed(() => status.value === 'running')
-
-function safetyOf(stepId: string): string {
-  return props.script?.data?.steps?.find((step) => step.id === stepId)?.rerun_safety ?? 'safe'
-}
-
-const stepOptions = computed(() =>
-  props.run.steps.map((step, index) => ({
-    value: step.step_id,
-    label: `#${index + 1} ${step.step_name || step.step_id}（${step.step_type}${safetyOf(step.step_id) === 'destructive' ? ' · destructive' : ''}）`,
-    disabled: safetyOf(step.step_id) === 'destructive',
-  })),
-)
-
-const canRunFrom = computed(() => RUN_FROM_STATUSES.includes(status.value) && stepOptions.value.length > 0)
 
 function pause(): void {
   pauseMutation.mutate(undefined, {
@@ -90,17 +72,6 @@ async function confirmResume(): Promise<void> {
   } catch {
     // 全局错误提示
   }
-}
-
-function runFrom(): void {
-  if (!runFromStepId.value) {
-    ElMessage.warning('请选择要重跑的节点')
-    return
-  }
-  debugMutation.mutate(
-    { action: 'run_from', step_id: runFromStepId.value },
-    { onSuccess: () => ElMessage.success(`已请求从节点 ${runFromStepId.value} 重跑`) },
-  )
 }
 
 const warnings = computed(() => {
@@ -168,34 +139,8 @@ const warnings = computed(() => {
         title="运行已暂停（干预模式）"
         style="margin-top: 10px"
       >
-        点击「恢复（先检查）」会请求 resume-check，确认无 warning 后 hot resume；也可以选择从某个节点重跑。
+        点击「恢复（先检查）」会请求 resume-check，确认无 warning 后 hot resume。
       </Notice>
-
-      <div v-if="canRunFrom" style="margin-top: 10px">
-        <div class="row wrap">
-          <strong class="small">从节点重跑</strong>
-          <el-select
-            v-model="runFromStepId"
-            filterable
-            placeholder="选择起始节点（destructive 节点禁用）"
-            style="min-width: 320px"
-          >
-            <el-option
-              v-for="option in stepOptions"
-              :key="option.value"
-              :value="option.value"
-              :label="option.label"
-              :disabled="option.disabled"
-            />
-          </el-select>
-          <el-button :icon="RefreshLeft" :loading="debugMutation.isPending.value" @click="runFrom">
-            从该节点重跑
-          </el-button>
-        </div>
-        <div class="hint" style="margin-top: 4px">
-          run_from 会从指定节点继续执行；rerun_safety=destructive 的节点不允许作为重跑起点。
-        </div>
-      </div>
 
       <el-dialog v-model="checkOpen" title="恢复前检查（resume-check）" width="640px" append-to-body>
         <template v-if="checkResult">

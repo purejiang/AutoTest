@@ -1,18 +1,21 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 
 import type { Artifact, StepResult } from '@/types/api'
+import { buildResultStepRows, type ResultStepRow } from '@/lib/runSteps'
 import {
   artifactHref,
   artifactKindMeta,
   formatDuration,
   prettyJson,
   stepConditionOutcome,
+  stepFailureOwnedByChild,
   stepStatusMeta,
-  stepSubScriptContext,
   stepWaitMs,
 } from '@/lib/format'
+import ImageViewer from '@/components/ImageViewer.vue'
 import StatusTag from '@/components/StatusTag.vue'
+import TreeGuides from '@/components/TreeGuides.vue'
 
 const props = defineProps<{
   steps: StepResult[]
@@ -20,50 +23,14 @@ const props = defineProps<{
   artifacts?: Artifact[]
 }>()
 
-interface StepRow extends StepResult {
-  depth: number
-  subScriptName?: string
-}
-
 /** 父脚本节点在前、子脚本内部节点紧跟父节点缩进展示；旧运行没有 sub_script 元数据时保持平铺。 */
-const rows = computed<StepRow[]>(() => {
-  const byParent = new Map<string, StepResult[]>()
-  const roots: StepResult[] = []
-  for (const step of props.steps) {
-    const ctx = stepSubScriptContext(step)
-    if (ctx) {
-      const list = byParent.get(ctx.parentStepId) ?? []
-      list.push(step)
-      byParent.set(ctx.parentStepId, list)
-    } else {
-      roots.push(step)
-    }
-  }
-  const out: StepRow[] = []
-  const seen = new Set<number>()
-  function visit(step: StepResult, depth: number, subScriptName?: string): void {
-    if (seen.has(step.id)) return
-    seen.add(step.id)
-    out.push({ ...step, depth, subScriptName })
-    const ctx = stepSubScriptContext(step)
-    for (const child of byParent.get(step.step_id) ?? []) {
-      visit(child, depth + 1, stepSubScriptContext(child)?.scriptName ?? ctx?.scriptName)
-    }
-  }
-  for (const root of roots) visit(root, 0)
-  for (const step of props.steps) {
-    if (!seen.has(step.id)) visit(step, 1, stepSubScriptContext(step)?.scriptName)
-  }
-  return out
-})
+const rows = computed<ResultStepRow[]>(() => buildResultStepRows(props.steps))
 
 const outcomeMap = computed(
   () => new Map(props.steps.map((step) => [step.id, stepConditionOutcome(step)] as const)),
 )
 
-const waitMap = computed(
-  () => new Map(props.steps.map((step) => [step.id, stepWaitMs(step)] as const)),
-)
+const waitMap = computed(() => new Map(props.steps.map((step) => [step.id, stepWaitMs(step)] as const)))
 
 // 节点证据：失败 logcat / 域名抓包 / 截图都按 step_result_id 关联到节点。
 const artifactsByStep = computed(() => {
@@ -89,6 +56,25 @@ function nameOf(artifact: Artifact): string {
   return artifact.name || artifact.path.split(/[\\/]/).pop() || String(artifact.id)
 }
 
+// 截图类证据在当前页用蒙版查看（其余日志/域名文件仍是新标签打开）。
+const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i
+
+function isImageArtifact(artifact: Artifact): boolean {
+  const href = hrefOf(artifact)
+  return artifact.kind === 'screenshot' || Boolean(href && IMAGE_EXT_RE.test(href))
+}
+
+const evidencePreview = ref<{ urls: string[]; index: number } | null>(null)
+
+function openEvidenceImage(step: StepResult, artifact: Artifact): void {
+  const images = evidenceFor(step)
+    .filter(isImageArtifact)
+    .map((item) => ({ artifact: item, href: hrefOf(item) }))
+    .filter((item): item is { artifact: Artifact; href: string } => Boolean(item.href))
+  const index = images.findIndex((item) => item.artifact.id === artifact.id)
+  if (index >= 0) evidencePreview.value = { urls: images.map((item) => item.href), index }
+}
+
 function outcomeFor(step: StepResult) {
   return outcomeMap.value.get(step.id) ?? null
 }
@@ -97,7 +83,7 @@ function waitFor(step: StepResult): number | null {
   return waitMap.value.get(step.id) ?? null
 }
 
-function rowClassName({ row }: { row: StepRow }): string {
+function rowClassName({ row }: { row: ResultStepRow }): string {
   if (row.status === 'failed' || row.status === 'error') return 'step-row-failed'
   if (row.step_id === props.currentStepId) return 'step-row-current'
   return ''
@@ -110,17 +96,30 @@ function rowClassName({ row }: { row: StepRow }): string {
     row-key="id"
     class="steps-table"
     :row-class-name="rowClassName"
+    max-height="460"
     scrollbar-always-on
   >
-    <el-table-column type="expand">
+    <el-table-column type="expand" width="36">
       <template #default="{ row }">
         <div style="padding: 4px 12px 10px">
           <template v-if="evidenceFor(row).length">
             <div class="hint" style="margin-bottom: 4px">节点证据</div>
             <div class="step-evidence">
               <template v-for="artifact in evidenceFor(row)" :key="artifact.id">
+                <button
+                  v-if="isImageArtifact(artifact) && hrefOf(artifact)"
+                  type="button"
+                  class="step-evidence-item step-evidence-button"
+                  :title="`查看大图：${nameOf(artifact)}`"
+                  @click="openEvidenceImage(row, artifact)"
+                >
+                  <StatusTag :tone="artifactKindMeta(artifact.kind).tone">
+                    {{ artifactKindMeta(artifact.kind).label }}
+                  </StatusTag>
+                  <span>{{ nameOf(artifact) }}</span>
+                </button>
                 <a
-                  v-if="hrefOf(artifact)"
+                  v-else-if="hrefOf(artifact)"
                   class="step-evidence-item"
                   :href="hrefOf(artifact) ?? undefined"
                   target="_blank"
@@ -146,67 +145,145 @@ function rowClassName({ row }: { row: StepRow }): string {
         </div>
       </template>
     </el-table-column>
-    <el-table-column label="#" width="50">
+    <el-table-column label="#" width="40">
       <template #default="{ $index }">{{ $index + 1 }}</template>
     </el-table-column>
-    <el-table-column label="节点" min-width="200">
+    <el-table-column label="节点" min-width="190">
       <template #default="{ row }">
         <div class="cell-main" :style="{ paddingLeft: `${row.depth * 16}px` }">
-          <span v-if="row.depth" class="sub-script-branch" aria-hidden="true">↳</span>
+          <TreeGuides :depth="row.depth" :extend="20" />
           {{ row.step_name || row.step_id }}
           <StatusTag v-if="row.depth" tone="blue" style="margin-left: 4px">
             {{ row.subScriptName || '子脚本' }}
           </StatusTag>
-          <StatusTag v-if="row.step_id === currentStepId" tone="blue" style="margin-left: 4px">当前</StatusTag>
+          <StatusTag v-if="row.step_id === currentStepId" tone="blue" style="margin-left: 4px"
+            >当前</StatusTag
+          >
         </div>
         <div class="cell-sub" :style="{ paddingLeft: `${row.depth * 16}px` }">
           {{ row.step_id }} · {{ row.step_type }}
         </div>
       </template>
     </el-table-column>
-    <el-table-column label="状态" width="88">
+    <el-table-column label="状态" width="76">
       <template #default="{ row }">
         <StatusTag :tone="stepStatusMeta(row.status).tone">{{ stepStatusMeta(row.status).label }}</StatusTag>
       </template>
     </el-table-column>
-    <el-table-column label="条件 / 等待" width="200">
+    <el-table-column label="条件 / 等待" width="124">
       <template #default="{ row }">
-        <template v-if="outcomeFor(row)">
+        <div v-if="outcomeFor(row)" class="cond-cell">
           <el-tooltip :content="outcomeFor(row)?.detail || outcomeFor(row)?.label">
             <StatusTag :tone="outcomeFor(row)?.tone ?? 'gray'">{{ outcomeFor(row)?.label }}</StatusTag>
           </el-tooltip>
-          <div v-if="outcomeFor(row)?.detail" class="cell-sub" style="max-width: 180px">
-            {{ outcomeFor(row)?.detail }}
-          </div>
-          <div v-if="waitFor(row) !== null" class="cell-sub">动作等待 {{ formatDuration(waitFor(row)) }}</div>
-        </template>
-        <StatusTag v-else-if="waitFor(row) !== null" tone="cyan">
-          等待 {{ formatDuration(waitFor(row)) }}
-        </StatusTag>
+          <span v-if="waitFor(row) !== null" class="wait-text">
+            等待 {{ formatDuration(waitFor(row)) }}
+          </span>
+        </div>
+        <span v-else-if="waitFor(row) !== null" class="wait-text"
+          >等待 {{ formatDuration(waitFor(row)) }}</span
+        >
         <span v-else class="muted small">—</span>
       </template>
     </el-table-column>
-    <el-table-column label="尝试" width="56">
-      <template #default="{ row }">{{ row.attempts ?? 1 }}</template>
+    <el-table-column label="尝试" width="76">
+      <template #default="{ row }">
+        <span
+          v-if="(row.attempts ?? 1) > 1"
+          class="retry-chip"
+          :title="`共执行 ${row.attempts} 次（首轮 + 重试 ${row.attempts - 1} 次）`"
+        >
+          重试 {{ row.attempts - 1 }} 次
+        </span>
+        <span v-else class="muted small">{{ row.attempts ?? 1 }} 次</span>
+      </template>
     </el-table-column>
-    <el-table-column label="耗时" width="82">
-      <template #default="{ row }"><span class="small">{{ formatDuration(row.duration_ms) }}</span></template>
+    <el-table-column label="耗时" width="72">
+      <template #default="{ row }"
+        ><span class="small">{{ formatDuration(row.duration_ms) }}</span></template
+      >
     </el-table-column>
     <el-table-column label="错误" min-width="150">
       <template #default="{ row }">
         <el-tooltip v-if="row.error?.message" :content="`${row.error.code ?? ''} ${row.error.message}`">
-          <span class="small" style="color: var(--red)">{{ row.error.message }}</span>
+          <span v-if="stepFailureOwnedByChild(row)" class="muted small">见内部节点</span>
+          <span v-else class="small error-text" style="color: var(--red)">{{ row.error.message }}</span>
         </el-tooltip>
         <span v-else class="muted small">—</span>
       </template>
     </el-table-column>
     <template #empty><el-empty description="暂无步骤结果" :image-size="56" /></template>
   </el-table>
+
+  <ImageViewer
+    v-if="evidencePreview"
+    :urls="evidencePreview.urls"
+    :initial-index="evidencePreview.index"
+    @close="evidencePreview = null"
+  />
 </template>
 
 <style scoped>
-.sub-script-branch {
-  margin-right: 4px;
-  color: var(--muted-2);
+.cell-main {
+  position: relative;
+}
+
+.step-evidence {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.step-evidence-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.step-evidence-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: zoom-in;
+}
+
+.cond-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.error-text {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wait-text {
+  color: var(--cyan, var(--muted));
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.steps-table :deep(.el-table__cell) {
+  padding: 6px 0;
+}
+
+.steps-table :deep(.el-table__cell .cell) {
+  padding: 0 8px;
+}
+
+.retry-chip {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--amber-soft);
+  color: var(--amber);
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
 }
 </style>

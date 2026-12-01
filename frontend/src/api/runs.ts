@@ -1,5 +1,5 @@
 // 运行 / 步骤 / 事件 / 控制 hooks（契约 §7.3）
-import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
 import { computed, toValue, type MaybeRefOrGetter } from 'vue'
 
 import type { BulkDeleteResult, Run, RunDetail, RunEvent } from '@/types/api'
@@ -82,6 +82,8 @@ export function useRuns(
       })
       return { items: itemsOf(raw), total: totalOf(raw) }
     },
+    // 翻页时保留上一页 data/total，避免 total 瞬时为 0 让 el-pagination 把页码夹回 1。
+    placeholderData: keepPreviousData,
     refetchInterval: options.refetchInterval ?? 5000,
     staleTime: 2000,
   })

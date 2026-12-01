@@ -225,7 +225,7 @@ export interface ScriptData {
   steps: StepNode[]
 }
 
-export type ScriptSource = 'manual' | 'mirror' | 'physical' | 'imported'
+export type ScriptSource = 'manual' | 'mirror' | 'physical' | 'imported' | 'restored'
 
 /** 脚本列表/详情附带的“最近一次运行”摘要（后端 additive 字段）。 */
 export interface ScriptLastRun {
@@ -372,6 +372,8 @@ export interface StepResult {
 export interface RunDetail extends Run {
   steps: StepResult[]
   artifacts: Artifact[]
+  /** 快照对应的脚本文件已丢失；可从运行快照恢复。 */
+  script_missing?: boolean
 }
 
 export interface RunEvent {
@@ -432,6 +434,47 @@ export interface Recording {
   script_name: string | null
   meta: Record<string, unknown> | null
   created_at: string
+}
+
+export type RecordingVideoStatus =
+  | 'starting'
+  | 'recording'
+  | 'paused'
+  | 'completed'
+  | 'partial'
+  | 'failed'
+  | 'skipped'
+  | 'disabled'
+  | 'disk_full'
+  | 'capped'
+  | 'deleted'
+
+export interface RecordingVideoSegment {
+  index: number
+  path: string
+  url?: string | null
+  size: number
+  capture_started_at_ms: number
+  capture_ended_at_ms: number
+  duration_ms: number
+  media_start_ms: number
+  gap_before_ms: number
+  screen?: number[] | null
+  rotation?: number | null
+}
+
+export interface RecordingVideoMeta {
+  enabled: boolean
+  status: RecordingVideoStatus
+  error: string | null
+  started_at_ms: number
+  segment_seconds: number
+  max_minutes: number
+  min_free_mb: number
+  total_bytes: number
+  segments: RecordingVideoSegment[]
+  deleted_files?: number
+  updated_at_ms?: number
 }
 
 export interface RecordingEvent {

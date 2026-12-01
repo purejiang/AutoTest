@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   formatBytes,
   formatDuration,
+  formatElapsedClock,
   formatShortDateTime,
   isActiveRunStatus,
   isTerminalRunStatus,
@@ -34,6 +35,23 @@ describe('formatDuration', () => {
     expect(formatDuration(65_000)).toBe('1m 05s')
     expect(formatDuration(3_661_000)).toBe('1h 01m')
     expect(formatDuration(-5)).toBe('0 ms')
+  })
+})
+
+describe('formatElapsedClock', () => {
+  it('handles empty/invalid values', () => {
+    expect(formatElapsedClock()).toBe('—')
+    expect(formatElapsedClock(null)).toBe('—')
+    expect(formatElapsedClock(Number.NaN)).toBe('—')
+  })
+
+  it('floors to whole seconds and supports hours', () => {
+    expect(formatElapsedClock(0)).toBe('00:00')
+    expect(formatElapsedClock(999)).toBe('00:00')
+    expect(formatElapsedClock(1000)).toBe('00:01')
+    expect(formatElapsedClock(65_999)).toBe('01:05')
+    expect(formatElapsedClock(3_661_000)).toBe('1:01:01')
+    expect(formatElapsedClock(-5)).toBe('00:00')
   })
 })
 
@@ -192,7 +210,24 @@ describe('stepSubScriptContext', () => {
       depth: 2,
       scriptId: 's-child',
       scriptName: '子脚本',
+      parentPath: [],
     })
+  })
+
+  it('解析 parent_path（缺失时为空数组）', () => {
+    const ctx = stepSubScriptContext({
+      ...base,
+      output: {
+        sub_script: {
+          parent_step_id: 's5',
+          parent_path: ['s2', 's5'],
+          depth: 2,
+          script_id: 's-child',
+          script_name: '子脚本',
+        },
+      },
+    })
+    expect(ctx?.parentPath).toEqual(['s2', 's5'])
   })
 
   it('普通节点/旧运行返回 null', () => {

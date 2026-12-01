@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { ArrowLeft, Document, Refresh } from '@element-plus/icons-vue'
+import { ArrowLeft, Document, EditPen, Refresh } from '@element-plus/icons-vue'
 import { useQueryClient } from '@tanstack/vue-query'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { describeApiError } from '@/api/client'
+import { ElMessage } from 'element-plus'
 import { runKeys, useRun, useRunEvents } from '@/api/runs'
-import { useScript } from '@/api/scripts'
+import { useRestoreScriptFromRun, useScript } from '@/api/scripts'
 import { useRunEventsWs } from '@/api/useRunEventsWs'
 import {
   formatDateTime,
@@ -42,11 +43,43 @@ const activeTab = ref<'steps' | 'events'>('steps')
 const reportOpen = ref(false)
 
 const runQuery = useRun(computed(() => (validId.value ? runId.value : undefined)))
-const scriptQuery = useScript(computed(() => runQuery.data.value?.script_id ?? undefined))
+const restoreScriptMutation = useRestoreScriptFromRun()
+const scriptQuery = useScript(
+  computed(() => {
+    const run = runQuery.data.value
+    return run?.script_missing ? undefined : (run?.script_id ?? undefined)
+  }),
+)
 const eventsQuery = useRunEvents(computed(() => (validId.value ? runId.value : undefined)), { limit: 500 })
 const ws = useRunEventsWs(computed(() => (validId.value ? runId.value : undefined)))
 
 const run = computed(() => runQuery.data.value)
+
+async function openInEditor(): Promise<void> {
+  const data = run.value
+  if (!data?.script_id) return
+  if (data.script_missing) {
+    try {
+      const script = await restoreScriptMutation.mutateAsync(data.id)
+      ElMessage.success(`已从运行快照恢复脚本「${script.name || script.id}」`)
+      const failed = data.steps.find((step) => step.status === 'failed' || step.status === 'error')
+      const nodeId = failed?.step_id ?? data.current_step_id ?? ''
+      await router.push({
+        path: `/scripts/${encodeURIComponent(script.id)}`,
+        query: nodeId ? { node: nodeId } : {},
+      })
+    } catch {
+      // 全局错误提示
+    }
+    return
+  }
+  const failed = data.steps.find((step) => step.status === 'failed' || step.status === 'error')
+  const nodeId = failed?.step_id ?? data.current_step_id ?? ''
+  void router.push({
+    path: `/scripts/${encodeURIComponent(data.script_id)}`,
+    query: nodeId ? { node: nodeId } : {},
+  })
+}
 
 /** 本次运行变量：脚本默认 + 覆盖（覆盖项高亮，方便回查这次用的包名/账号）。 */
 const runVariables = computed<Array<{ name: string; value: string; override: boolean }>>(() => {
@@ -154,6 +187,14 @@ function clearEvents(): void {
         </div>
       </template>
       <template #actions>
+        <el-button
+          v-if="run.script_id"
+          :icon="EditPen"
+          :loading="restoreScriptMutation.isPending.value"
+          @click="openInEditor"
+        >
+          {{ run.script_missing ? '恢复脚本并打开' : '在编辑器中打开' }}
+        </el-button>
         <el-button :icon="Document" @click="reportOpen = true">报告</el-button>
         <el-button :icon="Refresh" :loading="runQuery.isFetching.value" @click="runQuery.refetch()">刷新</el-button>
       </template>
@@ -188,7 +229,7 @@ function clearEvents(): void {
 
     <div class="run-grid">
       <div class="stack">
-        <RunControls :run="run" :live-status="liveStatus" :script="scriptQuery.data.value" />
+        <RunControls v-if="!isTerminalRunStatus(liveStatus)" :run="run" :live-status="liveStatus" />
 
         <section class="card">
           <div class="card-head">

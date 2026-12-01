@@ -36,6 +36,19 @@ export function formatRelative(value?: string | null): string {
 }
 
 // ---------------------------------------------------------------- 数值
+
+/** 实时耗时：整秒、MM:SS（<1h）或 H:MM:SS；空值显示 —。 */
+export function formatElapsedClock(ms?: number | null): string {
+  if (ms === null || ms === undefined || !Number.isFinite(Number(ms))) return '—'
+  const total = Math.max(0, Math.floor(Number(ms) / 1000))
+  const seconds = total % 60
+  const minutes = Math.floor(total / 60) % 60
+  const hours = Math.floor(total / 3600)
+  const mm = String(minutes).padStart(2, '0')
+  const ss = String(seconds).padStart(2, '0')
+  return hours > 0 ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`
+}
+
 export function formatDuration(ms?: number | null): string {
   if (ms === null || ms === undefined || Number.isNaN(Number(ms))) return '—'
   const total = Math.max(0, Math.round(Number(ms)))
@@ -183,6 +196,14 @@ const STEP_STATUS_META: Record<string, StatusMeta> = {
   pending: { label: '未执行', tone: 'gray' },
 }
 
+/** 子脚本容器因内部节点失败而失败：错误详情已归内部节点，容器行不再重复同一句提示。 */
+export function stepFailureOwnedByChild(step: {
+  step_type?: string
+  error?: { code?: string; message?: string } | null
+}): boolean {
+  return step.step_type === 'sub_script' && step.error?.code === 'SUB_SCRIPT_FAILED'
+}
+
 export function stepStatusMeta(status?: string | null): StatusMeta {
   if (!status) return { label: '未知', tone: 'gray' }
   return STEP_STATUS_META[status] ?? { label: status, tone: 'gray' }
@@ -243,6 +264,8 @@ export function sourceMeta(source?: ScriptSource | string | null): StatusMeta {
       return { label: '真机录制', tone: 'violet' }
     case 'imported':
       return { label: '导入', tone: 'amber' }
+    case 'restored':
+      return { label: '快照恢复', tone: 'cyan' }
     default:
       return { label: source || '未知', tone: 'gray' }
   }
@@ -294,7 +317,12 @@ const EVENT_TONE: Record<string, Tone> = {
 }
 
 export function runEventTone(type: string, payload?: Record<string, unknown> | null): Tone {
-  if (type === 'step_finished' && payload && typeof payload.status === 'string' && payload.status !== 'passed') {
+  if (
+    type === 'step_finished' &&
+    payload &&
+    typeof payload.status === 'string' &&
+    payload.status !== 'passed'
+  ) {
     return payload.status === 'failed' ? 'red' : 'gray'
   }
   if (type === 'assert_result' && payload && payload.passed === false) return 'red'
@@ -305,6 +333,7 @@ export function runEventTone(type: string, payload?: Record<string, unknown> | n
 const EVENT_LABEL: Record<string, string> = {
   when_started: '条件检查',
   when_result: '条件结果',
+  step_retry: '重试',
 }
 
 export function runEventLabel(type: string): string {
@@ -316,7 +345,11 @@ function pick(payload: Record<string, unknown> | undefined | null, key: string):
 }
 
 function numberText(value: unknown): string {
-  return typeof value === 'number' ? String(value) : value === undefined || value === null ? '' : String(value)
+  return typeof value === 'number'
+    ? String(value)
+    : value === undefined || value === null
+      ? ''
+      : String(value)
 }
 
 /** 事件一行的可读摘要（覆盖契约 §5 与 v0.2 when_started/when_result）。 */
@@ -333,7 +366,8 @@ export function summarizeRunEvent(event: { type: string; payload?: Record<string
       return `#${str(pick(payload, 'index'))} ${str(pick(payload, 'name')) || str(pick(payload, 'step_id'))} · ${str(pick(payload, 'type'))}（第 ${str(pick(payload, 'attempt'))} 次）`
     case 'step_finished': {
       const error = payload.error
-      const errorText = error && typeof error === 'object' ? ` · ${str((error as Record<string, unknown>).message)}` : ''
+      const errorText =
+        error && typeof error === 'object' ? ` · ${str((error as Record<string, unknown>).message)}` : ''
       return `${str(pick(payload, 'step_id'))} → ${str(pick(payload, 'status'))} · ${str(pick(payload, 'duration_ms'))}ms${errorText}`
     }
     case 'step_skipped': {
@@ -380,7 +414,8 @@ export function summarizeRunEvent(event: { type: string; payload?: Record<string
       const summary = pick(payload, 'condition_summary')
       const mode = pick(payload, 'mode')
       const result = met === true ? '满足' : met === false ? '不满足' : '已求值'
-      const modeText = mode === 'optional' ? '（optional 将跳过）' : mode === 'require' ? '（require 将失败）' : ''
+      const modeText =
+        mode === 'optional' ? '（optional 将跳过）' : mode === 'require' ? '（require 将失败）' : ''
       return `${str(pick(payload, 'step_id')) || '节点'} 条件${result}${modeText}${waited !== undefined ? ` · 等待 ${numberText(waited)}ms` : ''}${summary ? ` · ${str(summary)}` : ''}`
     }
     default:
@@ -394,7 +429,8 @@ function summarizeConditionPayload(value: unknown): string {
   const record = value as Record<string, unknown>
   if (typeof record.summary === 'string') return record.summary
   if (typeof record.type === 'string') {
-    if (record.type === 'target') return `目标 ${String(record.by ?? '')} ${String(record.value ?? '')}`.trim()
+    if (record.type === 'target')
+      return `目标 ${String(record.by ?? '')} ${String(record.value ?? '')}`.trim()
     if (record.type === 'app') return `应用 ${String(record.package ?? '')}`.trim()
     if (record.type === 'time') return `时间 ${String(record.start ?? '')}-${String(record.end ?? '')}`
     if (record.type === 'group') return `分组 ${String(record.op ?? '')}`
@@ -436,6 +472,8 @@ export interface SubScriptContext {
   depth: number
   scriptId: string
   scriptName: string
+  /** 从 root 起的 sub_script 节点 id 链（不含本节点）；旧运行没有该字段时为空。 */
+  parentPath: string[]
 }
 
 /** 子脚本内部节点：output.sub_script 由后端写入，用于缩进展示。 */
@@ -445,20 +483,20 @@ export function stepSubScriptContext(step: StepResult): SubScriptContext | null 
   const meta = raw as Record<string, unknown>
   const parentStepId = typeof meta.parent_step_id === 'string' ? meta.parent_step_id : ''
   if (!parentStepId) return null
+  const rawPath = Array.isArray(meta.parent_path) ? meta.parent_path : []
+  const parentPath = rawPath.filter((part): part is string => typeof part === 'string' && part.length > 0)
   return {
     parentStepId,
     depth: Number.isFinite(Number(meta.depth)) ? Math.max(1, Number(meta.depth)) : 1,
     scriptId: typeof meta.script_id === 'string' ? meta.script_id : '',
     scriptName: typeof meta.script_name === 'string' ? meta.script_name : '',
+    parentPath,
   }
 }
 
 export function stepConditionOutcome(step: StepResult): ConditionOutcomeView | null {
   const outcome =
-    asOutcome(step.when) ??
-    asOutcome(step.output?.when) ??
-    asOutcome(step.output?.condition_result) ??
-    null
+    asOutcome(step.when) ?? asOutcome(step.output?.when) ?? asOutcome(step.output?.condition_result) ?? null
   if (!outcome) return null
   const waited = typeof outcome.waited_ms === 'number' ? ` · 等待 ${formatDuration(outcome.waited_ms)}` : ''
   const timeout =

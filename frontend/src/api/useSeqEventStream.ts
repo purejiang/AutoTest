@@ -31,6 +31,8 @@ export interface SeqEventStreamOptions<TId extends string | number, TEvent, TSta
   onState?: (message: WsStateMsg, context: SeqEventStreamContext<TStatus>) => void
   /** 事件的领域语义（如 run_state/run_finished）。 */
   onEvent?: (event: TEvent, context: SeqEventStreamContext<TStatus>) => void
+  /** 同一 seq 的后续更新（录制截图异步落盘）。 */
+  onEventUpdate?: (message: WsEventMsg) => void
 }
 
 export interface SeqEventStream<TEvent, TStatus extends string> {
@@ -145,6 +147,12 @@ export function useSeqEventStream<TId extends string | number, TEvent, TStatus e
         const next = events.value.concat(event)
         events.value = next.length > maxEvents ? next.slice(next.length - maxEvents) : next
         options.onEvent?.(event, context)
+        return
+      }
+
+      if (kind === 'event_update') {
+        const update = message as WsEventMsg
+        if (typeof update.seq === 'number') options.onEventUpdate?.(update)
         return
       }
 

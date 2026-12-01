@@ -7,9 +7,9 @@ import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { describeApiError, get } from '@/api/client'
-import { isActiveRun, runKeys, useActiveRun, useStartRun } from '@/api/runs'
+import { isActiveRun, runKeys, useActiveRun, useRuns, useStartRun } from '@/api/runs'
 import { useScripts } from '@/api/scripts'
-import type { Device, Script } from '@/types/api'
+import type { Device, Run, Script } from '@/types/api'
 import { runStatusMeta, safeParseJson } from '@/lib/format'
 import {
   collectUsedVariables,
@@ -19,7 +19,9 @@ import {
 import { useUiStore } from '@/stores/ui'
 import StatusTag from '@/components/StatusTag.vue'
 
-import RunMonitor from './RunMonitor.vue'
+import RecentRunsCard from '@/features/runs/RecentRunsCard.vue'
+import RecentRunsList from '@/features/runs/RecentRunsList.vue'
+import RunMonitor from '@/features/runs/RunMonitor.vue'
 import RunParamsDialog from './RunParamsDialog.vue'
 import Notice from '@/components/Notice.vue'
 
@@ -140,12 +142,31 @@ const startingId = ref<string | null>(null)
 const startingPending = ref(false)
 const pendingWarnedId = ref<string | null>(null)
 
+type AutoView = 'scripts' | 'recent' | 'monitor'
+
 const runId = ref<number | null>(ui.activeRunId)
 const runScriptId = ref<string | null>(ui.activeRunScriptId)
 const runStatus = ref(ui.activeRunStatus)
-const monitorVisible = ref(ui.activeRunId !== null && ui.monitorVisible)
+const view = ref<AutoView>(
+  ui.activeRunId !== null && ui.monitorVisible && isActiveRun(ui.activeRunStatus) ? 'monitor' : 'scripts',
+)
 
 const runMeta = computed(() => runStatusMeta(runStatus.value))
+const recentQuery = useRuns(computed(() => ({ limit: 20, offset: 0 })), { refetchInterval: 5000 })
+const recentRuns = computed<Run[]>(() => recentQuery.data.value?.items ?? [])
+const recentError = computed(() =>
+  recentQuery.isError.value ? describeApiError(recentQuery.error.value) : null,
+)
+const activeScriptName = computed(() => {
+  const id = runId.value
+  if (id === null) return ''
+  return (
+    recentRuns.value.find((run) => run.id === id)?.script_name ||
+    scripts.value.find((script) => script.id === runScriptId.value)?.name ||
+    runScriptId.value ||
+    ''
+  )
+})
 
 // 刷新页面后 Pinia 会重置，但后端运行还在；重新挂载时按当前设备找回活跃运行并恢复监控。
 const activeRunQuery = useActiveRun(computed(() => props.serial), {
@@ -159,7 +180,7 @@ watch(
     runId.value = active.id
     runScriptId.value = active.script_id
     runStatus.value = active.status
-    monitorVisible.value = true
+    view.value = 'monitor'
     emitRunningState(runStatus.value)
   },
   { immediate: true },
@@ -174,7 +195,7 @@ function emitRunningState(status: string): void {
 watch(
   [runId, runScriptId, runStatus] as const,
   ([id, scriptId, status]) => {
-    if (id === null) {
+    if (id === null || !isActiveRun(status)) {
       ui.setActiveRun(null, null, '')
       return
     }
@@ -182,7 +203,7 @@ watch(
   },
   { immediate: true },
 )
-watch(monitorVisible, (value) => ui.setMonitorVisible(value), { immediate: true })
+watch(view, (value) => ui.setMonitorVisible(value === 'monitor'), { immediate: true })
 
 function refreshRunData(): void {
   void scriptsQuery.refetch()
@@ -196,7 +217,7 @@ async function startScript(scriptId: string, variables: Record<string, string>):
   }
   if (runId.value !== null && isActiveRun(runStatus.value)) {
     ElMessage.warning('已有运行进行中，请先停止或等待其结束。')
-    monitorVisible.value = true
+    view.value = 'monitor'
     return false
   }
   const hasVariables = Object.keys(variables).length > 0
@@ -211,7 +232,7 @@ async function startScript(scriptId: string, variables: Record<string, string>):
     runId.value = run.id
     runScriptId.value = scriptId
     runStatus.value = run.status || 'queued'
-    monitorVisible.value = true
+    view.value = 'monitor'
     emitRunningState(runStatus.value)
     ElMessage.success(`已创建运行 #${run.id}`)
     return true
@@ -257,11 +278,56 @@ async function startFromParams(overrides: Record<string, string>): Promise<void>
 function handleRunStatusChange(status: string): void {
   runStatus.value = status
   emitRunningState(status)
+  if (isActiveRun(status)) return
+
+  const finishedId = runId.value
+  runId.value = null
+  runScriptId.value = null
+  runStatus.value = ''
+  view.value = 'recent'
+  ui.setActiveRun(null, null, '')
+  ui.setMonitorVisible(false)
+  void queryClient.invalidateQueries({ queryKey: runKeys.all })
+  void recentQuery.refetch()
+  if (finishedId !== null) {
+    const meta = runStatusMeta(status)
+    if (status === 'succeeded') ElMessage.success(`运行 #${finishedId} 已完成（${meta.label}）`)
+    else ElMessage.warning(`运行 #${finishedId} 已结束（${meta.label}）`)
+  }
 }
 
 function backToList(): void {
-  monitorVisible.value = false
+  view.value = 'scripts'
   refreshRunData()
+}
+
+function openRecent(): void {
+  view.value = 'recent'
+}
+
+function openScripts(): void {
+  view.value = 'scripts'
+}
+
+function openRun(id: number): void {
+  void router.push(`/runs/${id}`)
+}
+
+function openAllRuns(): void {
+  void router.push('/scripts?tab=runs')
+}
+
+function refreshRecent(): void {
+  void recentQuery.refetch()
+}
+
+function openLive(run: Run): void {
+  if (!isActiveRun(run.status)) return
+  runId.value = run.id
+  runScriptId.value = run.script_id
+  runStatus.value = run.status
+  view.value = 'monitor'
+  emitRunningState(run.status)
 }
 
 /**
@@ -301,7 +367,7 @@ watch(
 
 <template>
   <div class="auto-panel">
-    <div v-show="!monitorVisible" class="auto-list">
+    <div v-show="view === 'scripts'" class="auto-list">
       <div class="auto-head">
         <h2>脚本</h2>
         <span class="count-pill">{{ total }}</span>
@@ -346,11 +412,21 @@ watch(
         <div v-if="varsError" class="inline-error vars-error">{{ varsError }}</div>
       </div>
 
-      <div v-if="runId !== null" class="run-reopen">
+      <div v-if="runId !== null && isActiveRun(runStatus)" class="active-run-bar">
         <StatusTag :tone="runMeta.tone">{{ runMeta.label }}</StatusTag>
-        <span class="run-reopen-text">运行 #{{ runId }}</span>
-        <el-button size="small" text @click="monitorVisible = true">查看监控</el-button>
+        <span class="active-run-text" :title="activeScriptName">
+          当前运行 #{{ runId }}<template v-if="activeScriptName"> · {{ activeScriptName }}</template>
+        </span>
+        <el-button size="small" text @click="view = 'monitor'">查看实时</el-button>
       </div>
+
+      <RecentRunsCard
+        :runs="recentRuns"
+        :loading="recentQuery.isLoading.value"
+        :error="recentError"
+        @more="openRecent"
+        @open-run="openRun"
+      />
 
       <Notice v-if="scriptsQuery.isError.value" severity="danger" title="脚本列表加载失败">
         {{ describeApiError(scriptsQuery.error.value) }}
@@ -416,9 +492,21 @@ watch(
       </div>
     </div>
 
+    <RecentRunsList
+      v-if="view === 'recent'"
+      :runs="recentRuns"
+      :loading="recentQuery.isLoading.value"
+      :error="recentError"
+      @back="openScripts"
+      @refresh="refreshRecent"
+      @open-run="openRun"
+      @open-live="openLive"
+      @all="openAllRuns"
+    />
+
     <RunMonitor
-      v-if="runId !== null"
-      v-show="monitorVisible"
+      v-if="runId !== null && view === 'monitor'"
+      :key="runId ?? 0"
       :run-id="runId"
       :script-id="runScriptId"
       @back="backToList"
@@ -505,7 +593,7 @@ watch(
   margin-top: 5px;
 }
 
-.run-reopen {
+.active-run-bar {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -517,7 +605,7 @@ watch(
   background: var(--surface-2);
 }
 
-.run-reopen-text {
+.active-run-text {
   flex: 1;
   overflow: hidden;
   color: var(--muted);

@@ -12,7 +12,6 @@ import EmptyState from '@/components/EmptyState.vue'
 import type { AppTabItem } from '@/components/appTabs'
 
 import DeviceConnectDialog from '@/features/devices/DeviceConnectDialog.vue'
-import DeviceHierarchyDrawer from '@/features/devices/DeviceHierarchyDrawer.vue'
 import DeviceLogcatDrawer from '@/features/devices/DeviceLogcatDrawer.vue'
 import DeviceNetworkDrawer from '@/features/devices/DeviceNetworkDrawer.vue'
 import ScreenshotDialog from '@/features/devices/ScreenshotDialog.vue'
@@ -24,6 +23,7 @@ import MirrorStage from './MirrorStage.vue'
 
 interface MirrorStageHandle {
   stopMirror: () => Promise<void>
+  openHierarchy: () => void
   getCanvas: () => HTMLCanvasElement | null
   getOverlayCanvas: () => HTMLCanvasElement | null
 }
@@ -52,11 +52,12 @@ const mirrorStatus = ref<MirrorUiStatus>('idle')
 const switchingDevice = ref(false)
 const streaming = computed(() => mirrorStatus.value === 'streaming')
 
+
 const connectOpen = ref(false)
 const screenshotOpen = ref(false)
-const hierarchyOpen = ref(false)
 const logcatOpen = ref(false)
 const networkOpen = ref(false)
+
 
 const autoRunning = ref(false)
 const autoPaused = ref(false)
@@ -136,7 +137,6 @@ watch(
 watch(selectedDevice, (device) => {
   if (device) return
   screenshotOpen.value = false
-  hierarchyOpen.value = false
   logcatOpen.value = false
   networkOpen.value = false
 })
@@ -185,21 +185,27 @@ function getMirrorOverlayCanvas(): HTMLCanvasElement | null {
 function openScreenshot(): void {
   if (!selectedDevice.value) return
   screenshotOpen.value = true
+  logcatOpen.value = false
+  networkOpen.value = false
 }
 
 function openHierarchy(): void {
   if (!selectedDevice.value) return
-  hierarchyOpen.value = true
+  mirrorRef.value?.openHierarchy()
 }
 
 function openLogcat(): void {
   if (!selectedDevice.value) return
   logcatOpen.value = true
+  screenshotOpen.value = false
+  networkOpen.value = false
 }
 
 function openNetwork(): void {
   if (!selectedDevice.value) return
   networkOpen.value = true
+  screenshotOpen.value = false
+  logcatOpen.value = false
 }
 
 function openConnect(): void {
@@ -308,11 +314,6 @@ function openConnect(): void {
       :serial="selectedDevice?.serial ?? null"
       :open="screenshotOpen"
       @close="screenshotOpen = false"
-    />
-    <DeviceHierarchyDrawer
-      :serial="selectedDevice?.serial ?? null"
-      :open="hierarchyOpen"
-      @close="hierarchyOpen = false"
     />
     <DeviceLogcatDrawer
       :serial="selectedDevice?.serial ?? null"

@@ -493,6 +493,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/devices/{serial}/targets/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resolve Targets
+         * @description 只读目标探测：一次 dump 解析脚本编辑器当前/所有节点的目标落点。
+         *
+         *     - point 目标不 dump，直接回坐标；
+         *     - 全 point 请求不访问设备树；
+         *     - index 越界/不支持 xpath 只影响该条；
+         *     - 不回传 children，避免把整棵层级塞进响应。
+         */
+        post: operations["resolve_targets_api_devices__serial__targets_resolve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/devices/{serial}/text": {
         parameters: {
             query?: never;
@@ -760,6 +785,26 @@ export interface paths {
         /** Recording To Script */
         post: operations["recording_to_script_api_recordings__recording_id__to_script_post"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/recordings/{recording_id}/video": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Recording Video
+         * @description 只删除录屏文件，保留录制事件/脚本；录制进行中 -> 409。
+         */
+        delete: operations["delete_recording_video_api_recordings__recording_id__video_delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1063,6 +1108,26 @@ export interface paths {
          * @description 导入脚本：multipart 文件（field=file）或 JSON body `{data}`。
          */
         post: operations["import_script_api_scripts_import_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/scripts/restore-from-run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore From Run
+         * @description 从运行快照恢复丢失的脚本文件（保留原 script_id，供历史运行继续打开）。
+         */
+        post: operations["restore_from_run_api_scripts_restore_from_run_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1484,6 +1549,8 @@ export interface components {
             name?: string | null;
             /** Serial */
             serial: string;
+            /** Video */
+            video?: boolean | null;
         };
         /** RecordingEventBulkDeleteRequest */
         RecordingEventBulkDeleteRequest: {
@@ -1556,6 +1623,11 @@ export interface components {
             /** Include Video */
             include_video?: boolean | null;
         };
+        /** RestoreFromRunRequest */
+        RestoreFromRunRequest: {
+            /** Run Id */
+            run_id: number;
+        };
         /** RunBulkDeleteRequest */
         RunBulkDeleteRequest: {
             /** Ids */
@@ -1617,6 +1689,11 @@ export interface components {
             id: number;
             /** Script Id */
             script_id?: string | null;
+            /**
+             * Script Missing
+             * @default false
+             */
+            script_missing: boolean;
             /**
              * Script Name
              * @default
@@ -1996,6 +2073,132 @@ export interface components {
             y1?: number | null;
             /** Y2 */
             y2?: number | null;
+        };
+        /** Target */
+        Target: {
+            /**
+             * By
+             * @enum {string}
+             */
+            by: "text" | "text_contains" | "resource_id" | "content_desc" | "class_name" | "xpath" | "point";
+            /**
+             * Index
+             * @default 0
+             */
+            index: number | null;
+            /** Value */
+            value?: string | null;
+            /** X */
+            x?: number | null;
+            /** Y */
+            y?: number | null;
+        };
+        /**
+         * TargetProbeItemIn
+         * @description 一次目标探测：key 由前端生成，target 与脚本节点同结构。
+         */
+        TargetProbeItemIn: {
+            /** Key */
+            key: string;
+            /** State */
+            state?: ("visible" | "gone") | null;
+            target: components["schemas"]["Target"];
+        };
+        /** TargetProbeItemOut */
+        TargetProbeItemOut: {
+            /** Bounds */
+            bounds?: number[] | null;
+            /** Error */
+            error?: string | null;
+            /**
+             * Found
+             * @default false
+             */
+            found: boolean;
+            /** Key */
+            key: string;
+            /**
+             * Matches
+             * @default 0
+             */
+            matches: number;
+            node?: components["schemas"]["TargetProbeNodeOut"] | null;
+            /** State */
+            state?: string | null;
+            /** State Met */
+            state_met?: boolean | null;
+            /** X */
+            x?: number | null;
+            /** Y */
+            y?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** TargetProbeNodeOut */
+        TargetProbeNodeOut: {
+            /** Bounds */
+            bounds?: number[];
+            /**
+             * Class Name
+             * @default
+             */
+            class_name: string;
+            /**
+             * Clickable
+             * @default false
+             */
+            clickable: boolean;
+            /**
+             * Content Desc
+             * @default
+             */
+            content_desc: string;
+            /**
+             * Package
+             * @default
+             */
+            package: string;
+            /**
+             * Resource Id
+             * @default
+             */
+            resource_id: string;
+            /**
+             * Text
+             * @default
+             */
+            text: string;
+            /**
+             * Visible
+             * @default true
+             */
+            visible: boolean;
+        } & {
+            [key: string]: unknown;
+        };
+        /** TargetProbeOut */
+        TargetProbeOut: {
+            /**
+             * Dumped
+             * @default false
+             */
+            dumped: boolean;
+            /**
+             * Elapsed Ms
+             * @default 0
+             */
+            elapsed_ms: number;
+            /** Items */
+            items?: components["schemas"]["TargetProbeItemOut"][];
+            /** Serial */
+            serial: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** TargetProbeRequest */
+        TargetProbeRequest: {
+            /** Items */
+            items: components["schemas"]["TargetProbeItemIn"][];
         };
         /** TextRequest */
         TextRequest: {
@@ -3000,6 +3203,41 @@ export interface operations {
             };
         };
     };
+    resolve_targets_api_devices__serial__targets_resolve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                serial: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TargetProbeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TargetProbeOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     input_text_api_devices__serial__text_post: {
         parameters: {
             query?: never;
@@ -3541,6 +3779,39 @@ export interface operations {
                 "application/json": components["schemas"]["ToScriptRequest"] | null;
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_recording_video_api_recordings__recording_id__video_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                recording_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
@@ -4237,6 +4508,41 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+        };
+    };
+    restore_from_run_api_scripts_restore_from_run_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RestoreFromRunRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
