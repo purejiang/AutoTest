@@ -1,5 +1,5 @@
 // 脚本 CRUD / 校验 / 导入导出 hooks（契约 §7.2）
-import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
 import { computed, toValue, type MaybeRefOrGetter } from 'vue'
 
 import type { BulkDeleteResult, Script, ScriptData, ScriptValidation } from '@/types/api'
@@ -64,6 +64,8 @@ export function useScripts(
       })
       return { items: itemsOf(raw), total: totalOf(raw) }
     },
+    // 翻页时保留上一页 data/total，避免 total 瞬时为 0 让 el-pagination 把页码夹回 1。
+    placeholderData: keepPreviousData,
     enabled: computed(() => toValue(options.enabled ?? true)),
     staleTime: 5000,
   })
@@ -99,6 +101,16 @@ export function useUpdateScript(id: MaybeRefOrGetter<string | undefined>) {
       put<Script>(`/scripts/${encodeURIComponent(resolved.value as string)}`, payload),
     onSuccess: (script) => {
       if (resolved.value) queryClient.setQueryData(scriptKeys.detail(resolved.value), script)
+      void queryClient.invalidateQueries({ queryKey: scriptKeys.all })
+    },
+  })
+}
+
+export function useRestoreScriptFromRun() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (runId: number) => post<Script>('/scripts/restore-from-run', { run_id: runId }),
+    onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: scriptKeys.all })
     },
   })

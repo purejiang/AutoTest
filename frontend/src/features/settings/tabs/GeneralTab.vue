@@ -49,7 +49,10 @@ const language = ref('zh-CN')
     <section class="card settings-card">
       <div class="card-head">
         <h2>语言</h2>
-        <span class="card-hint" title="完整中英双语需要抽取全站文案，放到后续版本；本版先保留入口，不做半汉半英。">
+        <span
+          class="card-hint"
+          title="完整中英双语需要抽取全站文案，放到后续版本；本版先保留入口，不做半汉半英。"
+        >
           仅简体中文 · 双语后续版本
         </span>
       </div>

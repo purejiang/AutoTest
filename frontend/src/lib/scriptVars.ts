@@ -75,6 +75,18 @@ export function missingVariables(declared: Record<string, string>, used: Iterabl
   return out
 }
 
+/**
+ * 运行参数弹窗要展示/允许覆盖的变量名：脚本声明的 ∪ 脚本用到的。
+ *
+ * 声明过的变量就是本次运行的参数（没填就是空），即使当前节点还没插值也应能填；
+ * 只按“用到”过滤会让“先声明、再在节点/子脚本参数里引用”的参数在控制台里填不了。
+ */
+export function runParamNames(declared: Record<string, string>, used: Iterable<string>): Set<string> {
+  const names = new Set(Object.keys(declared))
+  for (const name of used) names.add(name)
+  return names
+}
+
 /** 脚本默认值 + 覆盖值合并（覆盖优先）。 */
 export function mergeVariableValues(
   defaults: Record<string, string>,

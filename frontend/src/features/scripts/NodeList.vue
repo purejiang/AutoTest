@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Plus, Search } from '@element-plus/icons-vue'
+import { Delete, Plus, Search } from '@element-plus/icons-vue'
 import { useDebounceFn } from '@vueuse/core'
 import { computed, onBeforeUnmount, ref } from 'vue'
 
@@ -7,7 +7,7 @@ import type { NodeType, StepNode } from '@/types/api'
 import StatusTag from '@/components/StatusTag.vue'
 
 import { NODE_TYPE_GROUPS, NODE_TYPE_META } from './nodeDefaults'
-import { describeNodeParams } from './nodeSummary'
+import { describeNodeParams } from '@/lib/nodeSummary'
 
 type DropPosition = 'before' | 'after'
 
@@ -22,6 +22,7 @@ const emit = defineEmits<{
   add: [type: NodeType]
   'add-preset': [preset: 'clear_data']
   reorder: [fromId: string, targetId: string, position: DropPosition]
+  delete: [id: string]
 }>()
 
 const CLEAR_DATA_COMMAND = '__clear_data'
@@ -265,12 +266,12 @@ onBeforeUnmount(() => {
           </svg>
         </span>
         <span class="node-num">{{ stepNumber(step.id) }}</span>
+        <StatusTag class="node-type-tag" :tone="metaOf(step).tone">
+          {{ metaOf(step).icon }} {{ metaOf(step).label }}
+        </StatusTag>
         <span class="node-main">
           <span class="node-title">
             <span class="node-name">{{ nodeTitle(step) }}</span>
-            <StatusTag class="node-type-tag" :tone="metaOf(step).tone">
-              {{ metaOf(step).icon }} {{ metaOf(step).label }}
-            </StatusTag>
           </span>
           <span v-if="paramText(step)" class="node-params" :title="paramText(step)">
             {{ paramText(step) }}
@@ -282,6 +283,21 @@ onBeforeUnmount(() => {
           :class="issueTone(step.id)"
           :title="issueTitle(step.id)"
           :aria-label="issueTitle(step.id)"
+        />
+        <el-button
+          class="node-delete"
+          text
+          type="danger"
+          size="small"
+          :icon="Delete"
+          :disabled="steps.length <= 1"
+          title="删除节点"
+          aria-label="删除节点"
+          draggable="false"
+          @click.stop="emit('delete', step.id)"
+          @mousedown.stop
+          @dragstart.stop.prevent
+          @keydown.stop
         />
       </div>
       <el-empty v-if="steps.length === 0" description="还没有节点，点「新增节点」添加" :image-size="56" />
@@ -296,7 +312,7 @@ onBeforeUnmount(() => {
 .node-row {
   position: relative;
   display: grid;
-  grid-template-columns: 14px minmax(18px, max-content) minmax(0, 1fr) 7px;
+  grid-template-columns: 14px minmax(18px, max-content) max-content minmax(0, 1fr) 7px 24px;
   align-items: center;
   gap: 6px;
   min-height: 54px;
@@ -338,6 +354,21 @@ onBeforeUnmount(() => {
 
 .node-type-tag {
   flex: none;
+  white-space: nowrap;
+}
+
+.node-delete {
+  width: 24px;
+  min-width: 24px;
+  height: 24px;
+  padding: 0;
+  color: var(--muted-2);
+  opacity: 0.72;
+}
+
+.node-delete:hover:not(:disabled) {
+  color: var(--red);
+  opacity: 1;
 }
 
 .node-params {

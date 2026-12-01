@@ -81,7 +81,11 @@ function loadFromScript(nextScript: Script): void {
   loadedId.value = nextScript.id
   const data = cloneScriptData(normalizeScriptData(nextScript))
   draft.value = data
-  selectedId.value = data.steps[0]?.id ?? null
+  const routeNode = String(route.query.node ?? '')
+  selectedId.value =
+    routeNode && data.steps.some((step) => step.id === routeNode)
+      ? routeNode
+      : (data.steps[0]?.id ?? null)
   jsonText.value = prettyJson(data)
   jsonDirty.value = false
   jsonError.value = null
@@ -105,6 +109,16 @@ watch(selectedId, async () => {
   await nextTick()
   nodeScrollRef.value?.scrollTo({ top: 0 })
 })
+
+watch(
+  () => route.query.node,
+  (value) => {
+    const nodeId = String(value ?? '')
+    if (nodeId && draft.value?.steps.some((step) => step.id === nodeId)) {
+      selectedId.value = nodeId
+    }
+  },
+)
 
 const selectedIndex = computed(() => {
   if (!draft.value || !selectedId.value) return -1
@@ -662,6 +676,7 @@ function jumpToPath(path: string): void {
         @add="addNode"
         @add-preset="addClearDataNode"
         @reorder="reorderNode"
+        @delete="deleteNode"
       />
 
       <div class="editor-main">
@@ -689,6 +704,7 @@ function jumpToPath(path: string): void {
           </div>
         </div>
       </div>
+
     </div>
 
     <el-drawer v-model="settingsDrawerOpen" title="脚本设置" :size="settingsDrawerSize" append-to-body class="settings-drawer">
@@ -743,6 +759,7 @@ function jumpToPath(path: string): void {
 .script-editor-page .editor-grid {
   grid-template-columns: 320px minmax(0, 1fr);
 }
+
 
 .script-notes {
   display: -webkit-box;

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 // 「运行参数」弹窗：按脚本传本次运行变量（不写死脚本默认值）。
+// 展示脚本声明的变量（没填就是空，本脚本暂未插值也允许填）+ 用到但未声明的变量；
 // 预填顺序：脚本默认 ← 全局面板默认覆盖 ← 上次运行记住的覆盖；只把与脚本默认不同的项发给后端。
 import { Delete } from '@element-plus/icons-vue'
 import { computed, ref, watch } from 'vue'
@@ -11,6 +12,7 @@ import {
   diffOverrides,
   loadRememberedRunVars,
   missingVariables,
+  runParamNames,
   saveRememberedRunVars,
   validVariableName,
 } from '@/lib/scriptVars'
@@ -51,11 +53,8 @@ let uid = 0
 const defaults = computed<Record<string, string>>(() => declaredVariables(props.script?.data?.variables))
 const usedVariables = computed<string[]>(() => collectUsedVariables(props.script?.data))
 const missingRows = computed<string[]>(() => missingVariables(defaults.value, usedVariables.value))
-// 运行参数只关心“脚本真正用到”的变量；声明了但没参与插值的变量不展示、也不允许覆盖。
-const allowedNames = computed(() => new Set(usedVariables.value))
-const relevantDefaults = computed<Record<string, string>>(() =>
-  Object.fromEntries(Object.entries(defaults.value).filter(([name]) => allowedNames.value.has(name))),
-)
+// 声明过的变量一律展示：它是本次运行的输入；不填就沿用脚本默认值（默认空就是空）。
+const allowedNames = computed(() => runParamNames(defaults.value, usedVariables.value))
 const globalNames = computed<string[]>(() =>
   Object.keys(props.globalVariables ?? {}).filter((name) => allowedNames.value.has(name)),
 )
@@ -90,7 +89,7 @@ function rebuild(): void {
     next.push(row)
   }
 
-  for (const [name, value] of Object.entries(relevantDefaults.value)) push(name, value, 'script', true)
+  for (const [name, value] of Object.entries(defaults.value)) push(name, value, 'script', true)
   for (const [name, value] of Object.entries(props.globalVariables ?? {})) {
     if (!allowedNames.value.has(name)) continue
     push(name, value, 'global', name in defaults.value)
@@ -134,7 +133,6 @@ function removeRow(row: ParamRow): void {
   rows.value = rows.value.filter((item) => item !== row)
 }
 
-
 function addMissing(name: string): void {
   if (rows.value.some((row) => row.name === name)) return
   rows.value = [...rows.value, { key: nextKey(), name, value: '', source: 'manual', declared: false }]
@@ -142,7 +140,7 @@ function addMissing(name: string): void {
 
 function resetToScriptDefaults(): void {
   if (props.script) saveRememberedRunVars(props.script.id, {})
-  const next: ParamRow[] = Object.entries(relevantDefaults.value).map(([name, value]) => ({
+  const next: ParamRow[] = Object.entries(defaults.value).map(([name, value]) => ({
     key: nextKey(),
     name,
     value,
@@ -364,7 +362,7 @@ function start(): void {
         {{
           missingRows.length > 0
             ? '脚本没有声明变量；可点上方未声明变量加入本次运行。'
-            : '脚本没有用到变量，本次运行无需传参。'
+            : '脚本没有声明变量，本次运行无需传参。'
         }}
       </div>
       <div class="param-list">

@@ -75,6 +75,29 @@ const childUsedVariables = computed<string[]>(() => {
 // 只列子脚本真正用到的变量；声明了但没有任何 {{var}} 引用时不需要在父节点覆盖。
 const childVariableNames = computed<string[]>(() => childUsedVariables.value)
 
+const childDeclaredNames = computed<string[]>(() => Object.keys(childVariableDefaults.value))
+
+// 子脚本用到但没声明的变量：显式传参模式下必须在这里填值，否则运行时会保留字面量并告警。
+const childUndeclaredVariables = computed<string[]>(() =>
+  childUsedVariables.value.filter((name) => !childDeclaredNames.value.includes(name)),
+)
+
+const parentVarExample = '{{父变量}}'
+
+const childSettingsSummary = computed<string>(() => {
+  const settings = childScriptQuery.data.value?.data?.settings
+  if (!settings) return ''
+  const retry = settings.retry
+    ? `重试 ${settings.retry.count} 次（间隔 ${settings.retry.interval_ms} ms）`
+    : '重试关'
+  const onFail = settings.on_fail === 'continue' ? '失败后继续' : '失败后中止'
+  const screenshot = settings.screenshot_on_fail ? '失败截图开' : '失败截图关'
+  const timeout = settings.default_timeout_ms ?? 8000
+  const before = settings.default_delay_before_ms ?? 0
+  const after = settings.default_delay_after_ms ?? 0
+  return `子脚本自身默认：${retry} · 停顿 ${before}/${after} ms · ${onFail} · ${screenshot} · 默认超时 ${timeout} ms`
+})
+
 function patch(partial: Record<string, unknown>): void {
   emit('change', { ...props.params, ...partial })
 }
@@ -150,7 +173,11 @@ const needsAssertValue = computed(() => p.value.kind === 'text_contains' || p.va
       />
     </el-form-item>
     <el-form-item label="定位输入框（可选）">
-      <TargetEditor allow-null :value="(p.target as Target | null) ?? null" @update:value="patch({ target: $event })" />
+      <TargetEditor
+        allow-null
+        :value="(p.target as Target | null) ?? null"
+        @update:value="patch({ target: $event })"
+      />
     </el-form-item>
     <el-form-item>
       <div class="row">
@@ -185,7 +212,12 @@ const needsAssertValue = computed(() => p.value.kind === 'text_contains' || p.va
         style="width: 220px"
         @update:model-value="patch({ key: $event || undefined, keycode: undefined })"
       >
-        <el-option v-for="option in KEY_OPTIONS" :key="option.value" :value="option.value" :label="option.label" />
+        <el-option
+          v-for="option in KEY_OPTIONS"
+          :key="option.value"
+          :value="option.value"
+          :label="option.label"
+        />
       </el-select>
     </el-form-item>
     <el-form-item label="或 keycode">
@@ -208,7 +240,11 @@ const needsAssertValue = computed(() => p.value.kind === 'text_contains' || p.va
       固定等待会真实占用执行时间；等待元素会按轮询间隔检查，超时按失败处理。
     </Notice>
     <el-form-item label="等待模式">
-      <el-radio-group :model-value="p.mode ?? 'sleep'" size="small" @update:model-value="waitMode($event as 'sleep' | 'until')">
+      <el-radio-group
+        :model-value="p.mode ?? 'sleep'"
+        size="small"
+        @update:model-value="waitMode($event as 'sleep' | 'until')"
+      >
         <el-radio-button value="sleep">固定等待</el-radio-button>
         <el-radio-button value="until">等待元素</el-radio-button>
       </el-radio-group>
@@ -276,15 +312,15 @@ const needsAssertValue = computed(() => p.value.kind === 'text_contains' || p.va
         style="width: 200px"
         @update:model-value="patch({ action: $event })"
       >
-        <el-option v-for="option in APP_ACTIONS" :key="option.value" :value="option.value" :label="option.label" />
+        <el-option
+          v-for="option in APP_ACTIONS"
+          :key="option.value"
+          :value="option.value"
+          :label="option.label"
+        />
       </el-select>
     </el-form-item>
-    <Notice
-      v-if="p.action === 'clear'"
-      severity="warning"
-      variant="compact"
-      style="margin: -8px 0 8px"
-    >
+    <Notice v-if="p.action === 'clear'" severity="warning" variant="compact" style="margin: -8px 0 8px">
       清空该应用全部数据，属于破坏性操作；建议把「重跑安全性」设为 destructive。
       <HelpTip
         text="清理后平台会自动重新授予该应用声明的运行时权限（通知/存储/相机等），避免启动时系统授权框挡住脚本。"
@@ -305,7 +341,10 @@ const needsAssertValue = computed(() => p.value.kind === 'text_contains' || p.va
         @update:model-value="patch({ package: $event || null })"
       />
     </el-form-item>
-    <el-form-item v-if="(p.action ?? 'launch') === 'launch' || p.action === 'restart'" label="activity（可选）">
+    <el-form-item
+      v-if="(p.action ?? 'launch') === 'launch' || p.action === 'restart'"
+      label="activity（可选）"
+    >
       <VariableField
         :model-value="p.activity ?? ''"
         size="small"
@@ -357,7 +396,12 @@ const needsAssertValue = computed(() => p.value.kind === 'text_contains' || p.va
         style="width: 220px"
         @update:model-value="patch({ kind: $event })"
       >
-        <el-option v-for="option in ASSERT_KINDS" :key="option.value" :value="option.value" :label="option.label" />
+        <el-option
+          v-for="option in ASSERT_KINDS"
+          :key="option.value"
+          :value="option.value"
+          :label="option.label"
+        />
       </el-select>
     </el-form-item>
     <el-form-item v-if="needsTarget" label="断言目标" required>
@@ -386,7 +430,12 @@ const needsAssertValue = computed(() => p.value.kind === 'text_contains' || p.va
         style="width: 100%"
         @update:model-value="patch({ script_id: $event })"
       >
-        <el-option v-for="option in scriptOptions" :key="option.value" :value="option.value" :label="option.label" />
+        <el-option
+          v-for="option in scriptOptions"
+          :key="option.value"
+          :value="option.value"
+          :label="option.label"
+        />
       </el-select>
     </el-form-item>
     <el-form-item label="变量覆盖（可选）">
@@ -395,16 +444,26 @@ const needsAssertValue = computed(() => p.value.kind === 'text_contains' || p.va
         :preset-keys="childVariableNames"
         :preset-defaults="childVariableDefaults"
         :allow-add="false"
+        :empty-means-unset="true"
         variable-picker
         empty-hint="子脚本没有声明或使用变量，无需覆盖"
         @update:value="patch({ variables: $event })"
       />
     </el-form-item>
     <div v-if="childVariableNames.length > 0" class="hint sub-script-vars-hint">
-      值留空继承子脚本默认；点值输入框的变量按钮可引用主脚本变量。
+      子脚本只接收这里显式传入的变量，不会自动继承父脚本变量；值可写 {{ parentVarExample }}
+      引用父脚本变量，留空表示不传（用子脚本默认）。
+    </div>
+    <div v-if="childUndeclaredVariables.length > 0" class="hint sub-script-vars-warn">
+      子脚本用到但未声明：{{ childUndeclaredVariables.join('、') }}；不填值会在运行时保持原样并告警。
     </div>
     <div v-else-if="childScriptQuery.isLoading.value" class="hint">正在读取子脚本变量…</div>
-    <div class="hint">整段子脚本受本节点「节点超时」限制；没显式设置时不再按脚本默认 8s 截断（最多到引擎上限/总预算），长流程建议显式设置。</div>
+    <div v-if="childSettingsSummary" class="hint sub-script-defaults">
+      {{ childSettingsSummary }}。子脚本内部节点使用这些设置，不继承父脚本。
+    </div>
+    <div class="hint">
+      本节点的重试/停顿/超时/失败策略作用于整段子脚本（重试会从子脚本第一步重跑）；子脚本内部节点用自己的设置。
+    </div>
   </template>
 
   <!-- screenshot -->
@@ -424,5 +483,14 @@ const needsAssertValue = computed(() => p.value.kind === 'text_contains' || p.va
 <style scoped>
 .sub-script-vars-hint {
   margin: -6px 0 8px;
+}
+
+.sub-script-vars-warn {
+  margin: -2px 0 8px;
+  color: var(--amber);
+}
+
+.sub-script-defaults {
+  margin: 0 0 6px;
 }
 </style>

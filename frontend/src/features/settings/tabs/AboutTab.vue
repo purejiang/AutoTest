@@ -43,9 +43,7 @@ const health = healthQuery.data
           <div class="kv">
             <span>数据目录</span><strong class="code-text">{{ health?.data_dir ?? '—' }}</strong>
           </div>
-          <div class="kv">
-            <span>配置优先级</span><strong>默认 &lt; 配置文件 &lt; 环境变量</strong>
-          </div>
+          <div class="kv"><span>配置优先级</span><strong>默认 &lt; 配置文件 &lt; 环境变量</strong></div>
         </div>
       </div>
     </section>
@@ -54,17 +52,18 @@ const health = healthQuery.data
       <div class="card-head">
         <h2>健康信息</h2>
         <span class="card-hint" title="状态来自后端 /api/health，缓存 5 秒。">后端状态 · adb · 目录</span>
-        <el-button size="small" :icon="Refresh" :loading="healthQuery.isFetching.value" @click="healthQuery.refetch()">
+        <el-button
+          size="small"
+          :icon="Refresh"
+          :loading="healthQuery.isFetching.value"
+          @click="healthQuery.refetch()"
+        >
           刷新
         </el-button>
       </div>
       <div class="card-body">
         <el-skeleton v-if="healthQuery.isLoading.value" :rows="3" animated />
-        <Notice
-          v-else-if="healthQuery.isError.value || !health"
-          severity="warning"
-          title="后端未连接"
-        >
+        <Notice v-else-if="healthQuery.isError.value || !health" severity="warning" title="后端未连接">
           {{ describeApiError(healthQuery.error.value) }}
         </Notice>
         <el-descriptions v-else :column="1" border size="small">

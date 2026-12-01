@@ -77,7 +77,7 @@ const gotoLabel = computed(() =>
 const retryState = computed(() => resolveRetry(props.node.retry, props.defaultRetry))
 const retryHint = computed(() => {
   if (retryState.value.mode === 'inherit') {
-    return '继承脚本默认；改次数/间隔即自定义。'
+    return '继承本脚本默认；改次数/间隔即自定义。'
   }
   if (retryState.value.mode === 'custom' && props.defaultRetry) return '优先于脚本默认。'
   if (retryState.value.mode === 'off' && retryState.value.overridden && props.defaultRetry) {
@@ -86,9 +86,7 @@ const retryHint = computed(() => {
   return ''
 })
 
-const screenshotEffective = computed(
-  () => props.node.screenshot_on_fail && props.scriptScreenshotOnFail,
-)
+const screenshotEffective = computed(() => props.node.screenshot_on_fail && props.scriptScreenshotOnFail)
 
 /** wait 节点自身的等待时长（sleep 的 ms / until 的 timeout_ms）；非 wait 返回 null。 */
 const waitDurationMs = computed<number | null>(() => {
@@ -264,7 +262,9 @@ function delayPlaceholder(defaultValue: number): string {
         <el-form-item>
           <template #label>
             节点超时 (ms)
-            <HelpTip text="整个节点的硬上限（含动作耗时）。留空时 wait 节点自动 = 等待超时 + 2s；显式设置更小会截断等待。" />
+            <HelpTip
+              text="整个节点的硬上限（含动作耗时）。留空时 wait 节点自动 = 等待超时 + 2s；显式设置更小会截断等待。"
+            />
           </template>
           <el-input-number
             :model-value="node.timeout_ms ?? undefined"
@@ -275,12 +275,7 @@ function delayPlaceholder(defaultValue: number): string {
             style="width: 100%"
             @update:model-value="patch({ timeout_ms: numberOrNull($event) })"
           />
-          <Notice
-            v-if="waitTimeoutCut"
-            severity="warning"
-            variant="compact"
-            style="margin-top: 6px"
-          >
+          <Notice v-if="waitTimeoutCut" severity="warning" variant="compact" style="margin-top: 6px">
             节点超时 {{ waitTimeoutCut.node }}ms 小于等待超时 + 2s（{{ waitTimeoutCut.needed }}ms），
             等待可能被提前截断；建议留空或调到 ≥ {{ waitTimeoutCut.needed }}ms。
           </Notice>
@@ -296,7 +291,9 @@ function delayPlaceholder(defaultValue: number): string {
         <el-form-item class="full">
           <template #label>
             重试
-            <HelpTip text="1 = 额外重试 1 次（最多执行 2 次）；条件不满足也会直接进入失败策略。" />
+            <HelpTip
+              text="1 = 额外重试 1 次（最多执行 2 次）。只对可重试的动作异常生效：目标找不到、shell 退出码等；断言失败、条件不满足、被停止、超时后执行线程未收尾（retry suppressed）都不重试。"
+            />
           </template>
           <div class="retry-row">
             <el-switch
@@ -334,10 +331,9 @@ function delayPlaceholder(defaultValue: number): string {
             </template>
             <StatusTag v-if="retryState.mode === 'inherit'" tone="gray">继承脚本默认</StatusTag>
             <StatusTag v-else-if="retryState.mode === 'custom'" tone="blue">自定义</StatusTag>
-            <StatusTag
-              v-else-if="retryState.overridden && defaultRetry"
-              tone="gray"
-            >已覆盖：不重试</StatusTag>
+            <StatusTag v-else-if="retryState.overridden && defaultRetry" tone="gray"
+              >已覆盖：不重试</StatusTag
+            >
             <span v-else class="hint">不重试</span>
             <el-button
               v-if="node.retry !== null && defaultRetry"
@@ -345,15 +341,20 @@ function delayPlaceholder(defaultValue: number): string {
               text
               size="small"
               @click="restoreRetry"
-            >恢复继承</el-button>
+              >恢复继承</el-button
+            >
           </div>
           <div v-if="retryHint" class="hint" style="margin-top: 4px">{{ retryHint }}</div>
-          <div v-if="retryState.enabled" class="hint" style="margin-top: 2px">额外次数，1 = 最多 2 次；断言失败不重试。</div>
+          <div v-if="retryState.enabled" class="hint" style="margin-top: 2px">
+            额外次数，1 = 最多 2 次；断言失败不重试。
+          </div>
         </el-form-item>
         <el-form-item class="full">
           <template #label>
             失败策略（重试用尽后）
-            <HelpTip text="跳转是高级动作：失败后跳到目标节点，重入会重置目标及之后节点的重试计数；一般保持中止/继续即可。" />
+            <HelpTip
+              text="跳转是高级动作：失败后跳到目标节点，重入会重置目标及之后节点的重试计数；一般保持中止/继续即可。"
+            />
           </template>
           <div class="row wrap">
             <el-select
@@ -388,6 +389,9 @@ function delayPlaceholder(defaultValue: number): string {
           <div v-if="onFailAction === 'goto'" class="hint" style="margin-top: 4px">
             失败后跳到目标节点；重入会重置后续重试计数。
           </div>
+          <div v-if="node.type === 'sub_script'" class="hint" style="margin-top: 4px">
+            作用于整段子脚本调用：重试会从子脚本第一步重跑；子脚本内部节点使用子脚本自己的失败策略。
+          </div>
         </el-form-item>
         <el-form-item label="失败时截图" class="full">
           <div class="row wrap">
@@ -399,9 +403,7 @@ function delayPlaceholder(defaultValue: number): string {
               aria-label="失败时是否截图"
               @update:model-value="patch({ screenshot_on_fail: Boolean($event) })"
             />
-            <span v-if="!scriptScreenshotOnFail" class="hint">
-              脚本已关闭失败截图，此开关不生效。
-            </span>
+            <span v-if="!scriptScreenshotOnFail" class="hint"> 脚本已关闭失败截图，此开关不生效。 </span>
             <span v-else class="hint">{{ screenshotEffective ? '失败时保存截图' : '该节点不截图' }}</span>
           </div>
         </el-form-item>
@@ -420,7 +422,9 @@ function delayPlaceholder(defaultValue: number): string {
             <el-form-item>
               <template #label>
                 重跑安全性
-                <HelpTip text="safe 可安全重跑；stateful 依赖运行状态；destructive 会清数据，恢复时必须确认。" />
+                <HelpTip
+                  text="safe 可安全重跑；stateful 依赖运行状态；destructive 会清数据，恢复时必须确认。"
+                />
               </template>
               <el-select
                 :model-value="node.rerun_safety"
@@ -499,6 +503,4 @@ function delayPlaceholder(defaultValue: number): string {
   gap: 4px;
   margin-top: 3px;
 }
-
-
 </style>

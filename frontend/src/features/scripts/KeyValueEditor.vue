@@ -19,6 +19,8 @@ const props = withDefaults(
     presetDefaults?: Record<string, string>
     /** 是否允许手动添加额外变量；固定变量场景（如 sub_script）可关闭。 */
     allowAdd?: boolean
+    /** 空值是否等于“不设置”：为 true 时清空输入即删除该 key（sub_script 变量覆盖用）。 */
+    emptyMeansUnset?: boolean
   }>(),
   {
     keyPlaceholder: '变量名',
@@ -28,6 +30,7 @@ const props = withDefaults(
     presetKeys: () => [],
     presetDefaults: () => ({}),
     allowAdd: true,
+    emptyMeansUnset: false,
   },
 )
 
@@ -60,9 +63,9 @@ function placeholderFor(key: string): string {
   if (!isPreset(key)) return props.valuePlaceholder
   if (key in props.presetDefaults) {
     const fallback = props.presetDefaults[key]
-    return fallback ? `继承默认：${fallback}` : '继承默认：空'
+    return fallback ? `不传（子脚本默认：${fallback}）` : '不传（子脚本默认：空）'
   }
-  return '脚本里用到但未声明'
+  return '脚本里用到但未声明；不传会保持原样'
 }
 
 function renameKey(oldKey: string, nextKey: string): void {
@@ -79,6 +82,11 @@ function renameKey(oldKey: string, nextKey: string): void {
 }
 
 function setValue(key: string, nextValue: string): void {
+  if (props.emptyMeansUnset && nextValue === '') {
+    // 留空 = 不传：删掉该 key，让子脚本回退到自己的默认值。
+    removeKey(key)
+    return
+  }
   emit('update:value', { ...props.value, [key]: nextValue })
 }
 

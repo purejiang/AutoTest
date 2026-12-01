@@ -5,8 +5,8 @@
   display: flex;
   flex-direction: column;
   gap: 14px;
-  /* 设置表单限制在可读宽度：宽屏不拉满，窄屏自然 100%。 */
-  max-width: 840px;
+  /* 卡片铺满主列（旧版固定 840px 会在宽屏右侧留一条很宽的空白）。
+     卡片保持单列分组（设置页按自上而下扫读），宽度富余交给卡内字段网格。 */
   min-width: 0;
 }
 
@@ -40,8 +40,14 @@
 
 .settings-pane .field-row {
   display: grid;
-  grid-template-columns: 1fr;
-  gap: 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 18px;
+}
+
+@media (max-width: 900px) {
+  .settings-pane .field-row {
+    grid-template-columns: 1fr;
+  }
 }
 
 .settings-pane .settings-note {
@@ -160,8 +166,8 @@
 
 /* ---------------------------------------------------------------- 执行 */
 .exec-grid {
-  display: grid;
-  grid-template-columns: 1fr;
+  display: flex;
+  flex-direction: column;
   gap: 14px;
 }
 
@@ -176,12 +182,6 @@
   border-bottom-color: var(--line-soft);
 }
 
-@media (max-width: 900px) {
-  .exec-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
 @media (max-width: 640px) {
   .theme-choices,
   .settings-pane .field-row,
@@ -193,8 +193,8 @@
 /* ---------------------------------------------------------------- 工具链 / 通用表单（原 index.css settings 分区） */
 .settings-grid {
   display: grid;
-  grid-template-columns: 1fr;
-  gap: 0;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 10px 18px;
 }
 
 .setting-field {
@@ -238,9 +238,10 @@
 }
 
 .tool-grid {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
   gap: 12px;
+  align-items: start;
 }
 
 .tool-card .card-body {
@@ -258,10 +259,14 @@
 }
 
 .tool-row > span {
+  flex: none;
   color: var(--muted);
+  white-space: nowrap;
 }
 
 .tool-row code {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   color: var(--ink);
   font-family: var(--mono);

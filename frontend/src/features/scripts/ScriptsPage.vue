@@ -469,7 +469,7 @@ async function handleImportFile(event: Event): Promise<void> {
             :page-size="PAGE_SIZE"
             :total="filteredTotal"
             layout="prev, pager, next"
-            small
+            size="small"
             background
           />
         </div>

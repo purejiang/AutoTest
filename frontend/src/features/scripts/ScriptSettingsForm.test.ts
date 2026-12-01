@@ -55,6 +55,7 @@ describe('ScriptSettingsForm 采集开关', () => {
     expect(wrapper.find('[data-test="capture-network"]').attributes('data-disabled')).toBe('true')
     expect(wrapper.find('[data-test="script-screenshot"]').attributes('data-disabled')).toBe('false')
     expect(wrapper.find('[data-test="script-retry"]').attributes('data-disabled')).toBe('false')
+    expect(wrapper.text()).toContain('不会继承这里的默认')
   })
 })
 

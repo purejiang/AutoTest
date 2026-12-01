@@ -10,6 +10,7 @@ import {
   mergeVariableValues,
   missingVariables,
   parseVariableNames,
+  runParamNames,
   saveRememberedRunVars,
   clearRememberedRunVars,
   validVariableName,
@@ -57,6 +58,13 @@ describe('variable helpers', () => {
 
   it('only keeps real overrides', () => {
     expect(diffOverrides({ a: '1' }, { a: '1', b: '2', c: '' })).toEqual({ b: '2', c: '' })
+  })
+})
+
+describe('runParamNames', () => {
+  it('keeps declared-but-unused variables so runs can override sub-script inheritance', () => {
+    const names = runParamNames({ package_name: '', ID: '' }, ['ID', 'name'])
+    expect([...names]).toEqual(['package_name', 'ID', 'name'])
   })
 })
 

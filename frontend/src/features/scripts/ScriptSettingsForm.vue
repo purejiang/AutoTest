@@ -82,6 +82,9 @@ function setRetryInterval(value: number | null | undefined): void {
     </div>
 
     <div class="section-label">执行默认值</div>
+    <div class="hint settings-scope-hint">
+      这些默认值只作用于本脚本的节点；作为子脚本被调用时，子脚本内部仍用子脚本自己的设置，不会继承这里的默认。
+    </div>
     <div class="form-grid">
       <el-form-item label="默认节点超时 (ms)">
         <el-input-number
@@ -159,7 +162,9 @@ function setRetryInterval(value: number | null | undefined): void {
           </template>
           <span v-else class="hint">节点未单独配置时不重试</span>
         </div>
-        <div v-if="retryOn" class="hint" style="margin-top: 2px">额外次数，1 = 最多 2 次；断言失败不重试。</div>
+        <div v-if="retryOn" class="hint" style="margin-top: 2px">
+          额外次数，1 = 最多 2 次；断言失败不重试。
+        </div>
       </el-form-item>
       <el-form-item class="full">
         <template #label>
@@ -211,7 +216,9 @@ function setRetryInterval(value: number | null | undefined): void {
       <el-form-item>
         <template #label>
           Logcat 范围
-          <HelpTip text="app 范围按运行时 PID 过滤；App 重启或 PID 变化会自动重新解析；日志行按 PID 保留，堆栈续行跟随上一条。" />
+          <HelpTip
+            text="app 范围按运行时 PID 过滤；App 重启或 PID 变化会自动重新解析；日志行按 PID 保留，堆栈续行跟随上一条。"
+          />
         </template>
         <div class="capture-field">
           <el-select
@@ -270,7 +277,9 @@ function setRetryInterval(value: number | null | undefined): void {
         <el-select
           :model-value="settings.default_rerun_safety"
           style="width: 100%"
-          @update:model-value="patchSettings({ default_rerun_safety: $event as 'safe' | 'stateful' | 'destructive' })"
+          @update:model-value="
+            patchSettings({ default_rerun_safety: $event as 'safe' | 'stateful' | 'destructive' })
+          "
         >
           <el-option
             v-for="option in RERUN_SAFETY_OPTIONS"
@@ -279,9 +288,7 @@ function setRetryInterval(value: number | null | undefined): void {
             :label="option.label"
           />
         </el-select>
-        <div class="hint" style="margin-top: 2px">
-          只影响之后新增的节点；已有节点保持自己的值。
-        </div>
+        <div class="hint" style="margin-top: 2px">只影响之后新增的节点；已有节点保持自己的值。</div>
       </el-form-item>
     </div>
   </el-form>
