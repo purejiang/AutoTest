@@ -330,3 +330,27 @@ def test_ws_unknown_recording_sends_error(api) -> None:
         frame = websocket.receive_json()
         assert frame["kind"] == "error"
         assert frame["code"] == "NOT_FOUND"
+
+
+def test_recording_video_flag_and_delete(api) -> None:
+    response = api.client.post(
+        "/api/recordings",
+        json={"serial": "fake-1", "mode": "web", "video": False},
+    )
+    assert response.status_code == 201
+    recording = response.json()
+    video = recording["meta"]["video"]
+    assert video["enabled"] is False
+    assert video["status"] == "disabled"
+
+    active_delete = api.client.delete(f"/api/recordings/{recording['id']}/video")
+    assert active_delete.status_code == 409
+
+    stopped = api.client.post(f"/api/recordings/{recording['id']}/stop")
+    assert stopped.status_code == 200
+    deleted = api.client.delete(f"/api/recordings/{recording['id']}/video")
+    assert deleted.status_code == 200
+    body = deleted.json()
+    assert body["meta"]["video"]["status"] == "deleted"
+    assert body["meta"]["video"]["segments"] == []
+    assert body["event_count"] == 0

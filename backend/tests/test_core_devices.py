@@ -464,3 +464,73 @@ def test_disconnect_via_stub_adb(core_client, monkeypatch) -> None:
     response = core_client.post("/api/devices/127.0.0.1:5555/disconnect")
     assert response.status_code == 200
     assert stub.calls == [["disconnect", "127.0.0.1:5555"]]
+
+
+def test_target_probe_resolves_points_text_and_missing(core_client) -> None:
+    response = core_client.post(
+        "/api/devices/fake-1/targets/resolve",
+        json={
+            "items": [
+                {"key": "point", "target": {"by": "point", "x": 10, "y": 20}},
+                {"key": "login", "target": {"by": "text", "value": "登录"}},
+                {"key": "missing", "target": {"by": "text", "value": "不存在的按钮"}, "state": "gone"},
+            ]
+        },
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["serial"] == "fake-1"
+    assert body["dumped"] is True
+    items = {item["key"]: item for item in body["items"]}
+    assert items["point"]["found"] is True
+    assert (items["point"]["x"], items["point"]["y"]) == (10, 20)
+    assert items["login"]["found"] is True
+    assert items["login"]["node"]["text"] == "登录"
+    assert items["login"]["bounds"]
+    assert items["missing"]["found"] is False
+    assert items["missing"]["matches"] == 0
+    assert items["missing"]["state_met"] is True
+
+
+def test_target_probe_point_only_skips_dump(core_client) -> None:
+    body = core_client.post(
+        "/api/devices/fake-1/targets/resolve",
+        json={"items": [{"key": "p", "target": {"by": "point", "x": 1, "y": 2}}]},
+    ).json()
+    assert body["dumped"] is False
+    assert body["items"][0]["found"] is True
+
+
+def test_target_probe_index_out_of_range_is_per_item(core_client) -> None:
+    response = core_client.post(
+        "/api/devices/fake-1/targets/resolve",
+        json={"items": [{"key": "login", "target": {"by": "text", "value": "登录", "index": 99}}]},
+    )
+    assert response.status_code == 200
+    item = response.json()["items"][0]
+    assert item["found"] is False
+    assert item["matches"] >= 1
+    assert "index" in item["error"]
+
+
+def test_target_probe_validates_items(core_client) -> None:
+    duplicate = core_client.post(
+        "/api/devices/fake-1/targets/resolve",
+        json={
+            "items": [
+                {"key": "same", "target": {"by": "point", "x": 1, "y": 2}},
+                {"key": "same", "target": {"by": "point", "x": 3, "y": 4}},
+            ]
+        },
+    )
+    assert duplicate.status_code == 422
+    too_many = core_client.post(
+        "/api/devices/fake-1/targets/resolve",
+        json={
+            "items": [
+                {"key": f"k{i}", "target": {"by": "point", "x": 1, "y": 2}}
+                for i in range(61)
+            ]
+        },
+    )
+    assert too_many.status_code == 422

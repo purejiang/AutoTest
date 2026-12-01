@@ -119,6 +119,71 @@ def test_map_normalized_clamps_out_of_range() -> None:
     assert mirror.map_normalized(2.0, 2.0, geo) == (1079, 2399)
 
 
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_device_to_normalized_is_inverse_of_map_normalized(rotation: int) -> None:
+    geo = geometry(rotation, crop=(100, 200, 800, 1600))
+    for nx, ny in ((0.0, 0.0), (0.25, 0.75), (0.5, 0.5), (1.0, 1.0)):
+        x, y = mirror.map_normalized(nx, ny, geo)
+        back_x, back_y = mirror.device_to_normalized(x, y, geo)
+        assert back_x == pytest.approx(nx, abs=1 / 800)
+        assert back_y == pytest.approx(ny, abs=1 / 1600)
+
+
+def test_device_to_normalized_clamps_and_rejects_bad_input() -> None:
+    geo = geometry(0, crop=None)
+    assert mirror.device_to_normalized(-100, -100, geo) == (0.0, 0.0)
+    assert mirror.device_to_normalized(5000, 5000, geo) == (1.0, 1.0)
+    with pytest.raises(ValueError):
+        mirror.device_to_normalized(float("nan"), 0, geo)
+    with pytest.raises(ValueError):
+        mirror.device_to_normalized(0, 0, mirror.MirrorGeometry())
+
+
+def test_geometry_dict_status_and_hello_include_display_fields() -> None:
+    geo = geometry(90, crop=(100, 200, 800, 1600))
+    data = geo.to_dict()
+    assert data["display_width"] == 2400
+    assert data["display_height"] == 1080
+    assert data["crop_rect"] == list(geo.crop_rect())
+
+    session = mirror.MirrorSession("fake-geometry", mirror.scrcpy.ServerConfig())
+    session._geometry = geo
+    status = session.status()
+    assert status["display_width"] == 2400
+    assert status["display_height"] == 1080
+    assert status["crop_rect"] == list(geo.crop_rect())
+    assert session.hello_payload()["display_width"] == 2400
+    assert session.hello_payload()["crop_rect"] == list(geo.crop_rect())
+
+
+def test_broadcast_pointer_normalizes_and_caps_path(monkeypatch) -> None:
+    geo = geometry(0, crop=None)
+    session = mirror.MirrorSession("fake-pointer", mirror.scrcpy.ServerConfig())
+    session._geometry = geo
+    messages = []
+    monkeypatch.setattr(session, "_broadcast_control", messages.append)
+
+    assert session.broadcast_pointer(
+        "swipe",
+        from_pt=(0, 0),
+        to_pt=(1079, 2399),
+        path=[(0, 0, 0), (100, 1079, 2399)],
+        duration_ms=300,
+        step_id="s3",
+    )
+    assert messages[0]["kind"] == "pointer"
+    assert messages[0]["source"] == "run"
+    assert messages[0]["step_id"] == "s3"
+    assert messages[0]["from"] == {"nx": 0.0, "ny": 0.0}
+    assert messages[0]["to"]["nx"] == pytest.approx(1079 / 1080, abs=1e-5)
+    assert messages[0]["to"]["ny"] == pytest.approx(2399 / 2400, abs=1e-5)
+    assert messages[0]["path"][1]["dt_ms"] == 100
+    assert session.broadcast_pointer("tap", x=10, y=20) is True
+    assert messages[1]["action"] == "tap"
+    assert session.broadcast_pointer("tap") is False
+    assert session.broadcast_pointer("bogus", x=1, y=2) is False
+
+
 def test_map_normalized_rejects_bad_input() -> None:
     geo = geometry(0, crop=None)
     with pytest.raises(ValueError):

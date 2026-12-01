@@ -157,6 +157,7 @@ class MirrorGeometry:
             "display_width": self.display_size[0],
             "display_height": self.display_size[1],
             "crop": list(self.crop) if self.crop else [],
+            "crop_rect": list(self.crop_rect()),
             "max_size": self.max_size,
         }
         if video is not None:
@@ -189,6 +190,26 @@ def map_normalized(nx: float, ny: float, geometry: MirrorGeometry) -> tuple[int,
     x = int(round(cx + fx * cw))
     y = int(round(cy + fy * ch))
     return (min(max(x, 0), disp_w - 1), min(max(y, 0), disp_h - 1))
+
+
+def device_to_normalized(x: int | float, y: int | float, geometry: MirrorGeometry) -> tuple[float, float]:
+    """设备**当前方向**像素 → 归一化（相对视频帧 0..1），``map_normalized`` 的逆变换。
+
+    与 ``MirrorSession.device_to_video`` 使用同一套 crop/rotation 几何；越界夹到 0..1。
+    """
+    if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
+        raise ValueError("x/y must be numbers")
+    if not math.isfinite(float(x)) or not math.isfinite(float(y)):
+        raise ValueError("x/y must be finite")
+    disp_w, disp_h = geometry.display_size
+    if disp_w <= 0 or disp_h <= 0:
+        raise ValueError("mirror geometry is not ready")
+    cx, cy, cw, ch = geometry.crop_rect()
+    if cw <= 0 or ch <= 0:
+        raise ValueError("mirror crop is not ready")
+    nx = (float(x) - cx) / cw
+    ny = (float(y) - cy) / ch
+    return (min(max(nx, 0.0), 1.0), min(max(ny, 0.0), 1.0))
 
 
 # ---------------------------------------------------------------- 控制注入（快路径）
@@ -362,6 +383,9 @@ class MirrorSession:
             "width": self._geometry.stream_width,
             "height": self._geometry.stream_height,
             "rotation": self._geometry.rotation,
+            "display_width": self._geometry.display_size[0],
+            "display_height": self._geometry.display_size[1],
+            "crop_rect": list(self._geometry.crop_rect()),
             "codec": self._video_geometry.codec,
             "max_size": self.cfg.max_size,
             "scale_pct": self.cfg.scale_pct,
@@ -849,6 +873,67 @@ class MirrorSession:
         except RuntimeError:
             pass
 
+    # ------------------------------------------------------------ 脚本触控回显
+    MAX_POINTER_PATH = 256
+
+    def broadcast_pointer(
+        self,
+        action: str,
+        *,
+        x: int | float | None = None,
+        y: int | float | None = None,
+        from_pt: tuple[int | float, int | float] | None = None,
+        to_pt: tuple[int | float, int | float] | None = None,
+        path: list[Any] | None = None,
+        duration_ms: int | None = None,
+        step_id: str | None = None,
+    ) -> bool:
+        """把脚本注入前的设备坐标转成归一化 ``pointer`` 控制消息广播给镜像订阅者。
+
+        纯视觉回显：无会话/几何未就绪/坐标非法时返回 False，不抛异常、不影响实际注入。
+        """
+        geometry = self._geometry
+        try:
+            def point(value: tuple[int | float, int | float]) -> dict[str, float]:
+                nx, ny = device_to_normalized(value[0], value[1], geometry)
+                return {"nx": round(nx, 5), "ny": round(ny, 5)}
+
+            message: dict[str, Any] = {
+                "kind": "pointer",
+                "source": "run",
+                "action": str(action),
+                "step_id": step_id,
+            }
+            if action in ("tap", "long_press"):
+                if x is None or y is None:
+                    return False
+                message.update(point((x, y)))
+            elif action in ("swipe", "drag"):
+                if from_pt is None or to_pt is None:
+                    return False
+                message["from"] = point(from_pt)
+                message["to"] = point(to_pt)
+            else:
+                return False
+            if duration_ms is not None:
+                message["duration_ms"] = int(duration_ms)
+            if path:
+                points: list[dict[str, Any]] = []
+                for item in path[: self.MAX_POINTER_PATH]:
+                    if isinstance(item, dict):
+                        wx, wy = item.get("x"), item.get("y")
+                        dt = item.get("dt_ms", 0)
+                    else:
+                        dt, wx, wy = item
+                    nx, ny = device_to_normalized(wx, wy, geometry)
+                    points.append({"nx": round(nx, 5), "ny": round(ny, 5), "dt_ms": int(dt or 0)})
+                if points:
+                    message["path"] = points
+        except (TypeError, ValueError, IndexError):
+            return False
+        self._broadcast_control(message)
+        return True
+
     # ------------------------------------------------------------ 对外能力
     _KEYFRAME_MIN_INTERVAL_S = 0.8  # 关键帧请求最小间隔：防止调用方循环触发编码器重置
 
@@ -1010,6 +1095,9 @@ class MirrorSession:
             "width": geometry.stream_width,
             "height": geometry.stream_height,
             "rotation": geometry.rotation,
+            "display_width": geometry.display_size[0],
+            "display_height": geometry.display_size[1],
+            "crop_rect": list(geometry.crop_rect()),
             "codec": video.codec,
             "sps_b64": _b64(video.sps),
             "pps_b64": _b64(video.pps),
@@ -1111,6 +1199,38 @@ def mirror_status(serial: str) -> dict[str, Any]:
     data = session.status()
     data["active"] = session.active
     return data
+
+
+def broadcast_pointer(
+    serial: str,
+    action: str,
+    *,
+    x: int | float | None = None,
+    y: int | float | None = None,
+    from_pt: tuple[int | float, int | float] | None = None,
+    to_pt: tuple[int | float, int | float] | None = None,
+    path: list[Any] | None = None,
+    duration_ms: int | None = None,
+    step_id: str | None = None,
+) -> bool:
+    """脚本执行触控回显（模块级入口）：无活跃镜像时静默 no-op。"""
+    session = active_session(str(serial or "").strip())
+    if session is None or not session.active:
+        return False
+    try:
+        return session.broadcast_pointer(
+            action,
+            x=x,
+            y=y,
+            from_pt=from_pt,
+            to_pt=to_pt,
+            path=path,
+            duration_ms=duration_ms,
+            step_id=step_id,
+        )
+    except Exception:  # noqa: BLE001 - 回显失败不能影响脚本执行
+        logger.debug("mirror broadcast_pointer failed", exc_info=True)
+        return False
 
 
 def map_normalized_to_device(serial: str, nx: float, ny: float) -> tuple[int, int] | None:

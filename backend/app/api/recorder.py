@@ -232,7 +232,7 @@ def create_recording(request: RecordingCreateRequest) -> dict[str, Any]:
                     created_at=started_at,
                 )
             )
-        recorder_session.create(recording_id, serial, mode)
+        recorder_session.create(recording_id, serial, mode, video=request.video)
     except BaseException as exc:
         _cleanup_failed_recording(recording_id, serial)
         if isinstance(exc, ApiError):
@@ -310,6 +310,30 @@ def resume_recording(recording_id: str) -> dict[str, Any]:
     return _recording_payload(recording_id)
 
 
+@router.delete("/recordings/{recording_id}/video")
+def delete_recording_video(recording_id: str) -> dict[str, Any]:
+    """只删除录屏文件，保留录制事件/脚本；录制进行中 -> 409。"""
+    row = _get_recording_row(recording_id)
+    if recorder_session.is_active(recording_id):
+        raise ApiError("CONFLICT", "录制进行中，停止录制后再删除视频", {"id": recording_id})
+    meta = dict(row.meta or {})
+    video = dict(meta.get("video") or {})
+    from ..recorder.video import delete_video_files
+
+    deleted = delete_video_files(video)
+    video["status"] = "deleted"
+    video["segments"] = []
+    video["total_bytes"] = 0
+    video["deleted_files"] = deleted
+    meta["video"] = video
+    with session_scope() as db:
+        current = db.get(Recording, str(recording_id))
+        if current is not None:
+            current.meta = meta
+    logger.info("recording video deleted: %s files=%s", recording_id, deleted)
+    return _recording_payload(recording_id)
+
+
 @router.post("/recordings/{recording_id}/stop")
 def stop_recording(recording_id: str) -> dict[str, Any]:
     _get_recording_row(recording_id)
@@ -362,6 +386,9 @@ def delete_recording_event(recording_id: str, seq: int) -> dict[str, Any]:
         recording = db.get(Recording, str(recording_id))
         if recording is not None:
             recording.event_count = total
+    from ..recorder.video import delete_recording_shots
+
+    delete_recording_shots(str(recording_id), [int(seq)])
     return {"deleted": True, "seq": int(seq), "event_count": total}
 
 
@@ -411,13 +438,20 @@ def bulk_delete_recording_events(
         recording = db.get(Recording, str(recording_id))
         if recording is not None:
             recording.event_count = total
+    from ..recorder.video import delete_recording_shots
+
+    delete_recording_shots(str(recording_id), seqs)
     return {"deleted": deleted, "failed": failed}
 
 
 @router.delete("/recordings/{recording_id}")
 def delete_recording(recording_id: str) -> dict[str, Any]:
-    _get_recording_row(recording_id)
+    row = _get_recording_row(recording_id)
     recorder_session.stop(recording_id)
+    from ..recorder.video import delete_recording_shots, delete_video_files
+
+    delete_recording_shots(str(recording_id))
+    delete_video_files(dict((row.meta or {}).get("video") or {}))
     with session_scope() as db:
         db.execute(delete(RecordingEvent).where(RecordingEvent.recording_id == str(recording_id)))
         recording = db.get(Recording, str(recording_id))
@@ -447,12 +481,17 @@ def bulk_delete_recordings(payload: RecordingBulkDeleteRequest) -> dict[str, Any
                         f"recording {recording_id} is {recording.status}, only stopped recordings can be deleted",
                         {"id": recording_id, "status": recording.status},
                     )
+                meta = dict(recording.meta or {})
                 db.execute(
                     delete(RecordingEvent).where(
                         RecordingEvent.recording_id == str(recording_id)
                     )
                 )
                 db.delete(recording)
+                from ..recorder.video import delete_recording_shots, delete_video_files
+
+                delete_recording_shots(str(recording_id))
+                delete_video_files(dict(meta.get("video") or {}))
         except ApiError as exc:
             failed.append({"id": recording_id, "code": exc.code, "message": exc.message})
         except Exception as exc:  # noqa: BLE001 - 单条失败不能中断整批

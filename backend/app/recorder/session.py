@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import queue
 import re
 import threading
 import time
@@ -77,11 +78,11 @@ class RecordingEventBus:
     def publish(cls, recording_id: str, frame: dict[str, Any]) -> None:
         with cls._lock:
             subscribers = list(cls._subs.get(recording_id, ()))
-        for loop, queue in subscribers:
+        for loop, subscriber_queue in subscribers:
             try:
-                loop.call_soon_threadsafe(_safe_put, queue, frame)
+                loop.call_soon_threadsafe(_safe_put, subscriber_queue, frame)
             except RuntimeError:  # 事件循环已关闭 -> 摘除订阅
-                cls.unsubscribe(recording_id, queue)
+                cls.unsubscribe(recording_id, subscriber_queue)
 
     @classmethod
     def subscribe(cls, recording_id: str) -> asyncio.Queue:
@@ -234,7 +235,112 @@ class _BaseRecorder:
         self.paused = False
         self.dropped = 0
         self.meta: dict[str, Any] = {"mode": self.mode}
+        self.video: Any = None
         self.created_at = now_iso()
+        # 逐事件截图：后台队列 + 单线程，避免 screenshot 阻塞触摸注入。
+        try:
+            self._shots_enabled = bool(config.get("recording.screenshot"))
+        except Exception:  # pragma: no cover
+            self._shots_enabled = True
+        self._shot_queue: queue.Queue[int | None] = queue.Queue(maxsize=64)
+        self._shot_stop = threading.Event()
+        self._shot_thread: threading.Thread | None = None
+        self._shot_lock = threading.Lock()
+
+    def _queue_screenshot(self, seq: int) -> None:
+        if not self._shots_enabled or self.serial.lower().startswith("fake"):
+            return
+        with self._shot_lock:
+            if self._shot_thread is None:
+                self._shot_thread = threading.Thread(
+                    target=self._screenshot_loop,
+                    name=f"rec-shot-{self.serial}",
+                    daemon=True,
+                )
+                self._shot_thread.start()
+        try:
+            self._shot_queue.put_nowait(seq)
+        except queue.Full:
+            logger.warning("recording screenshot queue full, drop seq=%s (%s)", seq, self.recording_id)
+
+    def _screenshot_loop(self) -> None:
+        while not self._shot_stop.is_set():
+            try:
+                seq = self._shot_queue.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            if seq is None:
+                self._shot_queue.task_done()
+                return
+            try:
+                self._capture_screenshot(int(seq))
+            except Exception:  # noqa: BLE001 - 截图失败不能影响录制
+                logger.debug("recording screenshot failed: %s#%s", self.recording_id, seq, exc_info=True)
+                self._mark_screenshot_error(int(seq))
+            finally:
+                self._shot_queue.task_done()
+
+    def _capture_screenshot(self, seq: int) -> None:
+        driver = self._driver()
+        if driver is None:
+            return
+        from ..android.screen import screenshot_png
+
+        data = screenshot_png(driver)
+        directory = config.artifacts_dir() / "recordings" / str(self.recording_id) / "shots"
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"{int(seq):04d}.png"
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_bytes(data)
+        tmp.replace(path)
+        url = config.artifact_url(path)
+        if not url:
+            return
+        frame: dict[str, Any] | None = None
+        with session_scope() as db:
+            event = db.get(RecordingEvent, (str(self.recording_id), int(seq)))
+            if event is None:
+                return
+            payload = dict(event.payload or {})
+            payload["screenshot"] = url
+            payload["screenshot_at"] = now_iso()
+            event.payload = payload
+            frame = {
+                "kind": "event_update",
+                "seq": int(seq),
+                "type": event.kind,
+                "payload": payload,
+                "confidence": event.confidence,
+                "ts": event.created_at,
+            }
+        if frame is not None:
+            RecordingEventBus.publish(str(self.recording_id), frame)
+
+    def _mark_screenshot_error(self, seq: int) -> None:
+        try:
+            with session_scope() as db:
+                event = db.get(RecordingEvent, (str(self.recording_id), int(seq)))
+                if event is None:
+                    return
+                payload = dict(event.payload or {})
+                payload["screenshot_error"] = "截图失败或设备不支持"
+                event.payload = payload
+        except Exception:  # pragma: no cover
+            logger.debug("mark screenshot error failed", exc_info=True)
+
+    def _stop_screenshot_worker(self) -> None:
+        thread = self._shot_thread
+        if thread is None:
+            return
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and not self._shot_queue.empty():
+            time.sleep(0.05)
+        self._shot_stop.set()
+        try:
+            self._shot_queue.put_nowait(None)
+        except queue.Full:
+            pass
+        thread.join(timeout=1.0)
 
     def _driver(self) -> Any:
         try:
@@ -264,7 +370,10 @@ class _BaseRecorder:
         if self.paused:
             self.dropped += 1
             return None
-        return _append_event(self.recording_id, kind, payload, confidence)
+        written = _append_event(self.recording_id, kind, payload, confidence)
+        if written is not None:
+            self._queue_screenshot(int(written["seq"]))
+        return written
 
 
 # ================================================================ Web 录制
@@ -1000,6 +1109,8 @@ def create(
     serial: str,
     mode: str = "web",
     driver_getter: DriverGetter | None = None,
+    *,
+    video: bool | None = None,
 ) -> _BaseRecorder:
     """创建并注册会话；physical 模式会先探测触摸设备（失败抛 UNSUPPORTED）。"""
     recording_id = str(recording_id)
@@ -1016,6 +1127,15 @@ def create(
         _SESSIONS[recording_id] = session
     hooks.register(serial, session)
     _mark_started(recording_id, session.meta)
+    try:
+        from .video import RecordingVideo
+
+        recorder_video = RecordingVideo(recording_id, serial, enabled=video).start()
+        session.video = recorder_video
+        session.meta["video"] = recorder_video.meta
+        _mark_started(recording_id, {"video": recorder_video.meta})
+    except Exception:  # noqa: BLE001 - 录屏失败不能影响录制
+        logger.warning("recording video init failed: %s", recording_id, exc_info=True)
     logger.info("recording session created: %s serial=%s mode=%s", recording_id, serial, mode)
     return session
 
@@ -1041,6 +1161,12 @@ def pause(recording_id: str) -> _BaseRecorder | None:
     session = get(recording_id)
     if session is not None:
         session.set_paused(True)
+        video = getattr(session, "video", None)
+        if video is not None:
+            try:
+                video.pause()
+            except Exception:  # noqa: BLE001
+                logger.warning("recording video pause failed: %s", recording_id, exc_info=True)
     _update_recording(str(recording_id), status="paused")
     return session
 
@@ -1049,6 +1175,12 @@ def resume(recording_id: str) -> _BaseRecorder | None:
     session = get(recording_id)
     if session is not None:
         session.set_paused(False)
+        video = getattr(session, "video", None)
+        if video is not None:
+            try:
+                video.resume()
+            except Exception:  # noqa: BLE001
+                logger.warning("recording video resume failed: %s", recording_id, exc_info=True)
     _update_recording(str(recording_id), status="recording")
     return session
 
@@ -1060,12 +1192,24 @@ def stop(recording_id: str) -> bool:
         session = _SESSIONS.pop(recording_id, None)
     stopped = True
     if session is not None:
+        video = getattr(session, "video", None)
+        if video is not None:
+            try:
+                video.stop()
+            except Exception:  # noqa: BLE001
+                logger.warning("recording video stop failed: %s", recording_id, exc_info=True)
         stopper = getattr(session, "stop", None)
         if callable(stopper):
             try:
                 stopped = bool(stopper())
             except Exception as exc:  # pragma: no cover - 防御
                 logger.warning("recording session stop failed: %s", exc)
+        stopper_shots = getattr(session, "_stop_screenshot_worker", None)
+        if callable(stopper_shots):
+            try:
+                stopper_shots()
+            except Exception:  # pragma: no cover - 防御
+                logger.debug("screenshot worker stop failed", exc_info=True)
         stopper_sampler = getattr(session, "_stop_hierarchy_sampler", None)
         if callable(stopper_sampler):
             try:

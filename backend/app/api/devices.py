@@ -33,6 +33,10 @@ from ..api_schemas import (
     ScreenRecordStartRequest,
     ShellRequest,
     SwipeRequest,
+    TargetProbeItemOut,
+    TargetProbeNodeOut,
+    TargetProbeOut,
+    TargetProbeRequest,
     TextRequest,
     TouchStreamRequest,
     items_response,
@@ -432,6 +436,158 @@ def get_hierarchy(
             node_count,
         )
     return body
+
+
+def _node_field(node: Any, key: str, default: Any = None) -> Any:
+    if isinstance(node, dict):
+        return node.get(key, default)
+    return getattr(node, key, default)
+
+
+def _probe_node(node: Any) -> TargetProbeNodeOut:
+    raw_bounds = _node_field(node, "bounds", []) or []
+    bounds: list[int] = []
+    for item in raw_bounds:
+        try:
+            bounds.append(int(item))
+        except (TypeError, ValueError):
+            bounds.append(0)
+    return TargetProbeNodeOut(
+        text=str(_node_field(node, "text", "") or ""),
+        resource_id=str(_node_field(node, "resource_id", "") or ""),
+        content_desc=str(_node_field(node, "content_desc", "") or ""),
+        class_name=str(_node_field(node, "class_name", "") or ""),
+        package=str(_node_field(node, "package", "") or ""),
+        clickable=bool(_node_field(node, "clickable", False)),
+        visible=bool(_node_field(node, "visible", True)),
+        bounds=bounds,
+    )
+
+
+def _probe_runtime_state(state: str | None, found: bool) -> bool | None:
+    if state == "visible":
+        return found
+    if state == "gone":
+        return not found
+    return None
+
+
+@router.post("/{serial}/targets/resolve", response_model=TargetProbeOut)
+def resolve_targets(
+    serial: str,
+    payload: TargetProbeRequest,
+    driver: Driver = Depends(get_driver_or_503),
+) -> TargetProbeOut:
+    """只读目标探测：一次 dump 解析脚本编辑器当前/所有节点的目标落点。
+
+    - point 目标不 dump，直接回坐标；
+    - 全 point 请求不访问设备树；
+    - index 越界/不支持 xpath 只影响该条；
+    - 不回传 children，避免把整棵层级塞进响应。
+    """
+    started = time.perf_counter()
+    needs_dump = any(item.target.by != "point" for item in payload.items)
+    tree: Any = None
+    if needs_dump:
+        try:
+            from ..android.selectors import match_nodes  # noqa: PLC0415
+        except ImportError as exc:  # pragma: no cover - be-driver 缺失
+            raise ApiError("UNSUPPORTED", "目标探测需要 app.android.selectors") from exc
+        tree = _device_call(serial, driver.dump_hierarchy)
+        if tree is None:
+            raise device_unavailable("目标探测失败：层级为空", {"serial": serial})
+    else:
+        match_nodes = None  # type: ignore[assignment]
+
+    items: list[TargetProbeItemOut] = []
+    for item in payload.items:
+        target = item.target
+        state = item.state
+        if target.by == "point":
+            items.append(
+                TargetProbeItemOut(
+                    key=item.key,
+                    found=True,
+                    x=int(target.x or 0),
+                    y=int(target.y or 0),
+                    matches=1,
+                    state=state,
+                    state_met=_probe_runtime_state(state, True),
+                )
+            )
+            continue
+        if match_nodes is None:
+            items.append(TargetProbeItemOut(key=item.key, state=state, error="未执行层级查询"))
+            continue
+        try:
+            candidates = match_nodes(tree, target)
+        except ApiError as exc:
+            items.append(
+                TargetProbeItemOut(
+                    key=item.key,
+                    matches=0,
+                    state=state,
+                    state_met=_probe_runtime_state(state, False),
+                    error=str(exc.message if hasattr(exc, "message") else exc),
+                )
+            )
+            continue
+        matches = len(candidates)
+        index = int(target.index or 0)
+        if matches == 0:
+            items.append(
+                TargetProbeItemOut(
+                    key=item.key,
+                    found=False,
+                    matches=0,
+                    state=state,
+                    state_met=_probe_runtime_state(state, False),
+                )
+            )
+            continue
+        if index >= matches:
+            items.append(
+                TargetProbeItemOut(
+                    key=item.key,
+                    found=False,
+                    matches=matches,
+                    state=state,
+                    state_met=_probe_runtime_state(state, False),
+                    error=f"目标 index 越界：命中 {matches} 个，index={index}",
+                )
+            )
+            continue
+        node = candidates[index]
+        node_out = _probe_node(node)
+        bounds = node_out.bounds
+        if len(bounds) == 4:
+            x = int(round((bounds[0] + bounds[2]) / 2))
+            y = int(round((bounds[1] + bounds[3]) / 2))
+        else:
+            x = y = None
+        items.append(
+            TargetProbeItemOut(
+                key=item.key,
+                found=True,
+                x=x,
+                y=y,
+                bounds=bounds if len(bounds) == 4 else None,
+                matches=matches,
+                node=node_out,
+                state=state,
+                state_met=_probe_runtime_state(state, True),
+            )
+        )
+
+    elapsed_ms = int((time.perf_counter() - started) * 1000)
+    if elapsed_ms >= 800:
+        logger.warning(
+            "target probe slow: serial=%s items=%d elapsed=%dms",
+            serial,
+            len(payload.items),
+            elapsed_ms,
+        )
+    return TargetProbeOut(serial=serial, elapsed_ms=elapsed_ms, dumped=needs_dump, items=items)
 
 
 def _capture_png(serial: str, driver: Driver) -> bytes:

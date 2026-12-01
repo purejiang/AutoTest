@@ -10,6 +10,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .schemas import Target
+
 
 class ApiModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -84,6 +86,7 @@ class RunListOut(OutModel):
 class RunDetailOut(RunOut):
     steps: list[StepResultOut] = Field(default_factory=list)
     artifacts: list[ArtifactOut] = Field(default_factory=list)
+    script_missing: bool = False
 
 
 class SettingEntryOut(OutModel):
@@ -262,6 +265,56 @@ class ScreenRecordStartRequest(ApiModel):
     time_limit_s: int = Field(default=180, ge=5, le=180)
 
 
+class TargetProbeItemIn(ApiModel):
+    """一次目标探测：key 由前端生成，target 与脚本节点同结构。"""
+
+    key: str = Field(min_length=1, max_length=100)
+    target: Target
+    state: Literal["visible", "gone"] | None = None
+
+
+class TargetProbeRequest(ApiModel):
+    items: list[TargetProbeItemIn] = Field(min_length=1, max_length=60)
+
+    @model_validator(mode="after")
+    def _unique_keys(self) -> TargetProbeRequest:
+        keys = [item.key for item in self.items]
+        if len(keys) != len(set(keys)):
+            raise ValueError("target probe keys must be unique")
+        return self
+
+
+class TargetProbeNodeOut(OutModel):
+    text: str = ""
+    resource_id: str = ""
+    content_desc: str = ""
+    class_name: str = ""
+    package: str = ""
+    clickable: bool = False
+    visible: bool = True
+    bounds: list[int] = Field(default_factory=list)
+
+
+class TargetProbeItemOut(OutModel):
+    key: str
+    found: bool = False
+    x: int | None = None
+    y: int | None = None
+    bounds: list[int] | None = None
+    matches: int = 0
+    node: TargetProbeNodeOut | None = None
+    state: str | None = None
+    state_met: bool | None = None
+    error: str | None = None
+
+
+class TargetProbeOut(OutModel):
+    serial: str
+    elapsed_ms: int = 0
+    dumped: bool = False
+    items: list[TargetProbeItemOut] = Field(default_factory=list)
+
+
 class MirrorStartRequest(ApiModel):
     max_size: int | None = Field(default=None, ge=480, le=4096)
     max_fps: int | None = Field(default=None, ge=0, le=240)  # 0 = 不限
@@ -357,6 +410,8 @@ class RecordingCreateRequest(ApiModel):
     name: str | None = None
     serial: str
     mode: Literal["web", "physical"] = "web"
+    # None = 跟随设置 recording.video；False 可只录事件不录屏
+    video: bool | None = None
 
 
 class RecordingBulkDeleteRequest(ApiModel):
