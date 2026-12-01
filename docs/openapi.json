@@ -543,6 +543,17 @@
           "serial": {
             "title": "Serial",
             "type": "string"
+          },
+          "video": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Video"
           }
         },
         "required": [
@@ -697,6 +708,19 @@
           }
         },
         "title": "ReportCreateRequest",
+        "type": "object"
+      },
+      "RestoreFromRunRequest": {
+        "properties": {
+          "run_id": {
+            "title": "Run Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "title": "RestoreFromRunRequest",
         "type": "object"
       },
       "RunBulkDeleteRequest": {
@@ -875,6 +899,11 @@
               }
             ],
             "title": "Script Id"
+          },
+          "script_missing": {
+            "default": false,
+            "title": "Script Missing",
+            "type": "boolean"
           },
           "script_name": {
             "default": "",
@@ -1786,6 +1815,313 @@
           }
         },
         "title": "SwipeRequest",
+        "type": "object"
+      },
+      "Target": {
+        "additionalProperties": false,
+        "properties": {
+          "by": {
+            "enum": [
+              "text",
+              "text_contains",
+              "resource_id",
+              "content_desc",
+              "class_name",
+              "xpath",
+              "point"
+            ],
+            "title": "By",
+            "type": "string"
+          },
+          "index": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": 0,
+            "title": "Index"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          },
+          "x": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "X"
+          },
+          "y": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Y"
+          }
+        },
+        "required": [
+          "by"
+        ],
+        "title": "Target",
+        "type": "object"
+      },
+      "TargetProbeItemIn": {
+        "additionalProperties": false,
+        "description": "一次目标探测：key 由前端生成，target 与脚本节点同结构。",
+        "properties": {
+          "key": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Key",
+            "type": "string"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "visible",
+                  "gone"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
+          },
+          "target": {
+            "$ref": "#/components/schemas/Target"
+          }
+        },
+        "required": [
+          "key",
+          "target"
+        ],
+        "title": "TargetProbeItemIn",
+        "type": "object"
+      },
+      "TargetProbeItemOut": {
+        "additionalProperties": true,
+        "properties": {
+          "bounds": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bounds"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "found": {
+            "default": false,
+            "title": "Found",
+            "type": "boolean"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "matches": {
+            "default": 0,
+            "title": "Matches",
+            "type": "integer"
+          },
+          "node": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TargetProbeNodeOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
+          },
+          "state_met": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State Met"
+          },
+          "x": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "X"
+          },
+          "y": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Y"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "TargetProbeItemOut",
+        "type": "object"
+      },
+      "TargetProbeNodeOut": {
+        "additionalProperties": true,
+        "properties": {
+          "bounds": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Bounds",
+            "type": "array"
+          },
+          "class_name": {
+            "default": "",
+            "title": "Class Name",
+            "type": "string"
+          },
+          "clickable": {
+            "default": false,
+            "title": "Clickable",
+            "type": "boolean"
+          },
+          "content_desc": {
+            "default": "",
+            "title": "Content Desc",
+            "type": "string"
+          },
+          "package": {
+            "default": "",
+            "title": "Package",
+            "type": "string"
+          },
+          "resource_id": {
+            "default": "",
+            "title": "Resource Id",
+            "type": "string"
+          },
+          "text": {
+            "default": "",
+            "title": "Text",
+            "type": "string"
+          },
+          "visible": {
+            "default": true,
+            "title": "Visible",
+            "type": "boolean"
+          }
+        },
+        "title": "TargetProbeNodeOut",
+        "type": "object"
+      },
+      "TargetProbeOut": {
+        "additionalProperties": true,
+        "properties": {
+          "dumped": {
+            "default": false,
+            "title": "Dumped",
+            "type": "boolean"
+          },
+          "elapsed_ms": {
+            "default": 0,
+            "title": "Elapsed Ms",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TargetProbeItemOut"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "serial": {
+            "title": "Serial",
+            "type": "string"
+          }
+        },
+        "required": [
+          "serial"
+        ],
+        "title": "TargetProbeOut",
+        "type": "object"
+      },
+      "TargetProbeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TargetProbeItemIn"
+            },
+            "maxItems": 60,
+            "minItems": 1,
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "TargetProbeRequest",
         "type": "object"
       },
       "TextRequest": {
@@ -3296,6 +3632,59 @@
         ]
       }
     },
+    "/api/devices/{serial}/targets/resolve": {
+      "post": {
+        "description": "只读目标探测：一次 dump 解析脚本编辑器当前/所有节点的目标落点。\n\n- point 目标不 dump，直接回坐标；\n- 全 point 请求不访问设备树；\n- index 越界/不支持 xpath 只影响该条；\n- 不回传 children，避免把整棵层级塞进响应。",
+        "operationId": "resolve_targets_api_devices__serial__targets_resolve_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "serial",
+            "required": true,
+            "schema": {
+              "title": "Serial",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TargetProbeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TargetProbeOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Resolve Targets",
+        "tags": [
+          "devices"
+        ]
+      }
+    },
     "/api/devices/{serial}/text": {
       "post": {
         "operationId": "input_text_api_devices__serial__text_post",
@@ -4122,6 +4511,51 @@
           }
         },
         "summary": "Recording To Script",
+        "tags": [
+          "recordings"
+        ]
+      }
+    },
+    "/api/recordings/{recording_id}/video": {
+      "delete": {
+        "description": "只删除录屏文件，保留录制事件/脚本；录制进行中 -> 409。",
+        "operationId": "delete_recording_video_api_recordings__recording_id__video_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "recording_id",
+            "required": true,
+            "schema": {
+              "title": "Recording Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Delete Recording Video Api Recordings  Recording Id  Video Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Recording Video",
         "tags": [
           "recordings"
         ]
@@ -5162,6 +5596,50 @@
           }
         },
         "summary": "Import Script",
+        "tags": [
+          "scripts"
+        ]
+      }
+    },
+    "/api/scripts/restore-from-run": {
+      "post": {
+        "description": "从运行快照恢复丢失的脚本文件（保留原 script_id，供历史运行继续打开）。",
+        "operationId": "restore_from_run_api_scripts_restore_from_run_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RestoreFromRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Restore From Run Api Scripts Restore From Run Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Restore From Run",
         "tags": [
           "scripts"
         ]
