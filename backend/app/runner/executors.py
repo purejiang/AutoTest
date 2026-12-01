@@ -212,11 +212,21 @@ class ShellCommandFailed(Exception):
 
 
 class SubScriptFailed(Exception):
-    """子脚本执行失败（可重试）。"""
+    """子脚本执行失败（可重试）。
 
-    def __init__(self, message: str, output: dict[str, Any] | None = None) -> None:
+    ``handled=True`` 表示子脚本内部的失败已由 on_fail=continue/goto 处理并跑完，
+    父级应继续执行后续节点（但本子脚本节点仍记为失败）。
+    """
+
+    def __init__(
+        self,
+        message: str,
+        output: dict[str, Any] | None = None,
+        handled: bool = False,
+    ) -> None:
         super().__init__(message)
         self.output = output or {}
+        self.handled = handled
 
 
 class SubScriptDepthExceeded(NonRetryableError):
@@ -244,6 +254,39 @@ def _resolved_output(resolved: Any) -> dict[str, Any]:
     }
 
 
+def _echo_pointer(
+    ctx: RunContext,
+    action: str,
+    *,
+    x: int | None = None,
+    y: int | None = None,
+    from_pt: tuple[int, int] | None = None,
+    to_pt: tuple[int, int] | None = None,
+    path: list[Any] | None = None,
+    duration_ms: int | None = None,
+) -> None:
+    """脚本注入前向镜像广播 pointer 回显；任何失败都静默，不影响执行。"""
+    serial = getattr(ctx.driver, "serial", None)
+    if not serial:
+        return
+    try:
+        from ..mirror import broadcast_pointer
+
+        broadcast_pointer(
+            str(serial),
+            action,
+            x=x,
+            y=y,
+            from_pt=from_pt,
+            to_pt=to_pt,
+            path=path,
+            duration_ms=duration_ms,
+            step_id=getattr(ctx, "current_step_id", None),
+        )
+    except Exception:  # noqa: BLE001 - 触控回显是纯视觉能力
+        logger.debug("echo pointer failed (%s)", action, exc_info=True)
+
+
 def _node_text(node: Any) -> str:
     if node is None:
         return ""
@@ -256,6 +299,7 @@ def _node_text(node: Any) -> str:
 def execute_click(ctx: RunContext, step: Any) -> dict[str, Any]:
     resolved = _resolve(ctx, step.params.target)
     ctx.ensure_actionable()  # 超时/stop 强切后不再产生迟到的点击
+    _echo_pointer(ctx, "tap", x=int(resolved.x), y=int(resolved.y))
     ctx.driver.click(resolved.x, resolved.y)
     return _resolved_output(resolved)
 
@@ -264,6 +308,7 @@ def execute_long_click(ctx: RunContext, step: Any) -> dict[str, Any]:
     resolved = _resolve(ctx, step.params.target)
     duration = int(getattr(step.params, "duration_ms", 800) or 800)
     ctx.ensure_actionable()
+    _echo_pointer(ctx, "long_press", x=int(resolved.x), y=int(resolved.y), duration_ms=duration)
     ctx.driver.long_press(resolved.x, resolved.y, duration_ms=duration)
     return {**_resolved_output(resolved), "duration_ms": duration}
 
@@ -350,6 +395,14 @@ def _execute_gesture(ctx: RunContext, step: Any, default_duration: int) -> dict[
     }
     samples = _recorded_path_samples(getattr(step.params, "path", None))
     ctx.ensure_actionable()
+    _echo_pointer(
+        ctx,
+        str(getattr(step, "type", "swipe") or "swipe"),
+        from_pt=(int(start.x), int(start.y)),
+        to_pt=(int(end.x), int(end.y)),
+        path=samples or [(0, int(start.x), int(start.y)), (duration, int(end.x), int(end.y))],
+        duration_ms=duration,
+    )
     if samples and _try_scrcpy_path(ctx, samples, duration, output):
         return output
     # 没有镜像控制通道时退化为两点头滑动；u2 的 swipePoints 在部分游戏/设备上会卡死。
@@ -379,6 +432,14 @@ def execute_drag(ctx: RunContext, step: Any) -> dict[str, Any]:
     }
     samples = _recorded_path_samples(getattr(step.params, "path", None))
     ctx.ensure_actionable()
+    _echo_pointer(
+        ctx,
+        "drag",
+        from_pt=(int(start.x), int(start.y)),
+        to_pt=(int(end.x), int(end.y)),
+        path=samples or [(0, int(start.x), int(start.y)), (duration, int(end.x), int(end.y))],
+        duration_ms=duration,
+    )
     if samples and _try_scrcpy_path(ctx, samples, duration, output):
         return output
 
@@ -406,6 +467,7 @@ def execute_input(ctx: RunContext, step: Any) -> dict[str, Any]:
     if target is not None:
         resolved = _resolve(ctx, target)
         ctx.ensure_actionable()
+        _echo_pointer(ctx, "tap", x=int(resolved.x), y=int(resolved.y))
         ctx.driver.click(resolved.x, resolved.y)
         output["point"] = _resolved_output(resolved)
     if getattr(params, "clear_first", False):
@@ -559,21 +621,25 @@ def execute_sub_script(ctx: RunContext, step: Any) -> dict[str, Any]:
         raise NonRetryableError(f"invalid sub script {script_id}: {exc}") from exc
 
     # 进入子脚本时先广播完整计划，前端才能把未执行的子节点也展开出来。
-    ctx.emit(
-        "sub_script_started",
-        {
-            "step_id": step.id,
-            "script_id": script_id,
-            "script_name": snapshot.name,
-            "steps": [
-                {"id": child_step.id, "name": child_step.name or child_step.id, "type": child_step.type}
-                for child_step in snapshot.steps
-            ],
-        },
-    )
+    plan_payload: dict[str, Any] = {
+        "step_id": step.id,
+        "script_id": script_id,
+        "script_name": snapshot.name,
+        "steps": [
+            {"id": child_step.id, "name": child_step.name or child_step.id, "type": child_step.type}
+            for child_step in snapshot.steps
+        ],
+    }
+    # 调用节点自身的完整路径（同层不同脚本可能有同名节点），前端据此把计划挂到正确的父节点。
+    node_path = ctx.node_path()
+    if node_path:
+        plan_payload["node_path"] = node_path
+    ctx.emit("sub_script_started", plan_payload)
+    # 子脚本变量只接收显式映射；值为空字符串的条目视为“不传”（用子脚本默认）。
     variables = {
         str(key): ctx.interpolate(value)
         for key, value in (getattr(params, "variables", None) or {}).items()
+        if str(value) != ""
     }
     child = ctx.child(snapshot, variables=variables)
 
@@ -582,13 +648,24 @@ def execute_sub_script(ctx: RunContext, step: Any) -> dict[str, Any]:
     try:
         summary = run_script_with_context(child)
     except RunFailed as exc:
+        # 只指出失败发生在哪个内部节点；原始错误消息留在子节点结果里，避免同一句错误
+        # 同时出现在子节点和容器节点（运行级错误也会跟着重复）。
+        failed_step = str(exc.error.get("step_id") or "")
+        where = f" at step {failed_step}" if failed_step else ""
         raise SubScriptFailed(
-            f"sub script {script_id} failed: {exc.message}",
+            f"sub script {script_id} failed{where}",
             {"script_id": script_id, "error": exc.error},
         ) from exc
     output = {"script_id": script_id, "summary": summary}
-    if int(summary.get("failed_steps", 0)) > 0 or summary.get("status") == "failed":
-        raise SubScriptFailed(f"sub script {script_id} has failed steps", output)
+    failed_steps = int(summary.get("failed_steps", 0))
+    if failed_steps > 0 or summary.get("status") == "failed":
+        # 子脚本没有中断（跑到了最后）却仍有失败节点：失败已在子脚本内部按
+        # on_fail=continue/goto 处理，父级不应因此中止整条运行。
+        raise SubScriptFailed(
+            f"sub script {script_id} completed with {failed_steps} failed step(s)",
+            output,
+            handled=True,
+        )
     return output
 
 

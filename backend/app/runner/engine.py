@@ -707,7 +707,17 @@ def _handle_on_fail(
 ) -> int | None:
     """返回下一个要执行的 index（continue/goto）；返回 None 表示 abort。"""
     on_fail = getattr(step, "on_fail", None)
-    action = on_fail.action if on_fail is not None else ctx.script.parsed.settings.on_fail
+    if on_fail is None and fail_error and bool(fail_error.get("handled")):
+        # 子脚本内部已按 continue/goto 处理并跑完：父级默认跟着继续，
+        # 但节点本身仍记为失败；节点显式配置 on_fail 时以显式配置为准。
+        action = "continue"
+        _safe_emit(
+            ctx.run_id,
+            "log",
+            {"level": "info", "message": f"sub script failure handled inside; continuing after step {step.id}"},
+        )
+    else:
+        action = on_fail.action if on_fail is not None else ctx.script.parsed.settings.on_fail
     if action == "continue":
         _safe_emit(
             ctx.run_id,
@@ -945,7 +955,10 @@ def _error_from_exception(exc: BaseException) -> dict[str, Any]:
     if isinstance(exc, executors.SubScriptDepthExceeded):
         return {"code": "SUB_SCRIPT_DEPTH_EXCEEDED", "message": str(exc)}
     if isinstance(exc, executors.SubScriptFailed):
-        return {"code": "SUB_SCRIPT_FAILED", "message": str(exc)}
+        error: dict[str, Any] = {"code": "SUB_SCRIPT_FAILED", "message": str(exc)}
+        if bool(getattr(exc, "handled", False)):
+            error["handled"] = True
+        return error
     if isinstance(exc, executors.ShellCommandFailed):
         return {"code": "SHELL_EXIT_CODE", "message": str(exc)}
     if isinstance(exc, executors.TargetNotFound):
@@ -1011,12 +1024,18 @@ def _sub_script_context(ctx: RunContext) -> dict[str, Any] | None:
     """
     if ctx.depth <= 0 or ctx.parent is None:
         return None
-    return {
+    context: dict[str, Any] = {
         "parent_step_id": str(ctx.parent.current_step_id or ""),
         "depth": int(ctx.depth),
         "script_id": str(getattr(ctx.script, "script_id", "") or ""),
         "script_name": str(getattr(ctx.script, "name", "") or ""),
     }
+    # 节点 id 只在单个脚本内唯一：带上从 root 起的 sub_script 节点链，
+    # 前端/报告才能区分不同脚本的同名节点。链路不完整时不写，退回按 depth 定位。
+    parent_path = ctx.parent.node_path()
+    if len(parent_path) == int(ctx.depth):
+        context["parent_path"] = parent_path
+    return context
 
 
 def _record_attempt(
@@ -1062,13 +1081,16 @@ def _record_attempt(
     except Exception:
         logger.exception("failed to record step result run=%s step=%s", ctx.run_id, step.id)
 
-    if status == "failed" and _should_screenshot(ctx, step):
+    # 子脚本容器因内部节点失败而失败时，真正的失败现场在内部节点：容器不再截图/存证据，
+    # 否则同一次失败会得到两张截图、两份 logcat/域名（旧行为）。
+    duplicate_of_child_failure = status == "failed" and _failure_owned_by_child(step, error)
+    if status == "failed" and not duplicate_of_child_failure and _should_screenshot(ctx, step):
         try:
             ctx.save_screenshot(f"{step.id}-fail", step_result_id or None)
         except Exception:
             logger.exception("failed to save failure screenshot run=%s step=%s", ctx.run_id, step.id)
 
-    if status == "failed":
+    if status == "failed" and not duplicate_of_child_failure:
         _save_failure_evidence(ctx, step, step_result_id, started_iso)
 
     payload: dict[str, Any] = {
@@ -1227,6 +1249,17 @@ def _apply_outcomes(summary: dict[str, Any], outcomes: dict[str, str]) -> dict[s
     summary["failed_steps"] = sum(1 for value in outcomes.values() if value == "failed")
     summary["skipped_steps"] = sum(1 for value in outcomes.values() if value == "skipped")
     return summary
+
+
+def _failure_owned_by_child(step: Any, error: dict[str, Any] | None) -> bool:
+    """sub_script 节点是否只是“内部节点失败”的容器。
+
+    容器节点自身失败（脚本不存在/深度超限等）仍要截图，因为内部没有失败节点；
+    只有 SUB_SCRIPT_FAILED（由子脚本内部失败冒泡）才交给内部节点记录。
+    """
+    if str(getattr(step, "type", "") or "") != "sub_script":
+        return False
+    return isinstance(error, dict) and str(error.get("code") or "") == "SUB_SCRIPT_FAILED"
 
 
 def _should_screenshot(ctx: RunContext, step: Any) -> bool:

@@ -96,6 +96,13 @@ def _record_to_dict(record: dict[str, Any], last_run: dict[str, Any] | None = No
     }
 
 
+def exists(script_id: str) -> bool:
+    try:
+        return _script_path(script_id).is_file()
+    except ApiError:
+        return False
+
+
 def read_record(script_id: str) -> dict[str, Any]:
     path = _script_path(script_id)
     record = _read_record(path) if path.exists() else None

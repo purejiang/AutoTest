@@ -199,9 +199,10 @@ class RunContext:
             parent._step_cancel if parent is not None else None
         )
 
+        # 变量只沿 sub_script 节点的显式映射传递：不合并父上下文，避免“父脚本有值
+        # 子脚本就能直接 {{name}}”的隐式透传。子脚本自己的 variables 仍是默认值，
+        # 节点显式映射优先级最高。
         merged: dict[str, str] = {}
-        if parent is not None:
-            merged.update(parent.variables)
         merged.update({str(k): v for k, v in (self.script.parsed.variables or {}).items()})
         merged.update({str(k): v for k, v in (variables or {}).items()})
         self.variables: dict[str, str] = merged
@@ -234,6 +235,21 @@ class RunContext:
         child.on_pause = self.on_pause
         child.debug = self.debug
         return child
+
+    def node_path(self) -> list[str]:
+        """当前执行节点从 root 起的 sub_script 节点 id 链（root 节点为 ``[id]``）。
+
+        节点 id 只在单个脚本内唯一；把完整链路写进 step 归属信息后，前端/报告才能
+        区分不同脚本里的同名节点，不会把子节点挂到别的脚本的同名父节点下。
+        """
+        path: list[str] = []
+        ctx: RunContext | None = self
+        while ctx is not None:
+            if ctx.current_step_id:
+                path.append(str(ctx.current_step_id))
+            ctx = ctx.parent
+        path.reverse()
+        return path
 
     # ------------------------------------------------------------ 事件
     def emit(self, type: str, payload: dict[str, Any] | None = None) -> int:

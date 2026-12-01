@@ -19,8 +19,8 @@ from app.android.driver import FakeDriver
 from app.api import reports as reports_api
 from app.db import session_scope
 from app.errors import ApiError, install_error_handlers
-from app.models import Artifact, Report, Run, StepResult, now_iso
-from app.report.builder import build_report
+from app.models import Artifact, Report, Run, RunEvent, StepResult, now_iso
+from app.report.builder import _duration_text, _ordered_steps, _time_window, build_report
 
 RUN_ID = 11
 
@@ -157,6 +157,11 @@ def test_build_report_zip_contents_and_db_row(report_env, tmp_path) -> None:
         assert "点击登录" in html
         assert "找不到登录按钮" in html
         assert "screenshots/" in html  # 失败截图缩略图
+        assert "重试 1 次" in html  # 失败节点 attempts=2
+        # 列表与明细合并：不再有第二份“节点详情”，也不再产生无效锚点。
+        assert "节点列表" not in html
+        assert "节点详情" not in html
+        assert 'href="#node-' not in html
         junit = archive.read("junit.xml").decode("utf-8")
         assert junit.count("<testcase") == 3
         assert "<failure" in junit
@@ -302,11 +307,12 @@ def test_build_report_timeline_groups_run_logcat_by_step(report_env, tmp_path) -
     result = build_report(seed["run_id"])
     with zipfile.ZipFile(Path(result["path"])) as archive:
         html = archive.read("index.html").decode("utf-8")
-        assert "节点列表" in html
-        assert "节点详情" in html
-        assert "全局时间线" in html
+        assert "节点外记录" in html
         assert "step one" in html
         assert "step two" in html
+        # 已归到节点的记录只在节点明细里出现一次，不再复制进全局时间线。
+        assert "全局时间线" not in html
+        assert html.count("step one") == 1
         steps = json.loads(archive.read("steps.json").decode("utf-8"))
         assert steps[0]["timeline"]["logcat"][0]["text"] == "step one"
         assert steps[1]["timeline"]["logcat"][0]["text"] == "step two"
@@ -403,3 +409,166 @@ def test_report_api_missing_run(report_app, report_env) -> None:
     response = report_app.post("/api/runs/999/report")
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "NOT_FOUND"
+
+
+# ================================================================ 步骤树缩进
+def _step_row(
+    row_id: int,
+    step_id: str,
+    *,
+    name: str | None = None,
+    step_type: str = "click",
+    index: int = 0,
+    parent_step_id: str | None = None,
+    depth: int = 0,
+    parent_path: list[str] | None = None,
+) -> StepResult:
+    output = None
+    if parent_step_id:
+        meta: dict[str, Any] = {
+            "parent_step_id": parent_step_id,
+            "depth": depth,
+            "script_id": f"script-{depth}",
+            "script_name": f"脚本{depth}",
+        }
+        if parent_path is not None:
+            meta["parent_path"] = parent_path
+        output = {"sub_script": meta}
+    return StepResult(
+        id=row_id,
+        run_id=RUN_ID,
+        step_id=step_id,
+        step_name=name or step_id,
+        step_type=step_type,
+        step_index=index,
+        status="passed",
+        output=output,
+    )
+
+
+def test_ordered_steps_keeps_duplicate_node_ids_under_own_parent() -> None:
+    """节点 id 只在单脚本内唯一：子脚本里与别的脚本同名的节点不能被拉到那棵子树下。"""
+    steps = [
+        _step_row(1, "s2", step_type="sub_script", index=0),
+        _step_row(2, "s3", step_type="sub_script", index=1),
+        _step_row(3, "s3", name="子脚本A里的s3", index=0, parent_step_id="s2", depth=1),
+        _step_row(4, "c4", name="子脚本B的节点", index=0, parent_step_id="s3", depth=1),
+    ]
+
+    ordered = _ordered_steps(steps)
+
+    assert [(step.step_name, depth) for step, depth, _ in ordered] == [
+        ("s2", 0),
+        ("子脚本A里的s3", 1),
+        ("s3", 0),
+        ("子脚本B的节点", 1),
+    ]
+
+
+def test_ordered_steps_uses_parent_path_to_split_same_node_ids() -> None:
+    """同层兄弟脚本都含同名 sub_script 节点时，按 parent_path 把孙子节点挂回各自的父节点。"""
+    steps = [
+        _step_row(1, "s1", step_type="sub_script", index=0),
+        _step_row(2, "s2", step_type="sub_script", index=1),
+        _step_row(
+            3,
+            "s5",
+            name="X子脚本",
+            step_type="sub_script",
+            index=0,
+            parent_step_id="s1",
+            depth=1,
+            parent_path=["s1"],
+        ),
+        _step_row(
+            4,
+            "s5",
+            name="Y子脚本",
+            step_type="sub_script",
+            index=0,
+            parent_step_id="s2",
+            depth=1,
+            parent_path=["s2"],
+        ),
+        _step_row(5, "z1", index=0, parent_step_id="s5", depth=2, parent_path=["s1", "s5"]),
+        _step_row(6, "w1", index=0, parent_step_id="s5", depth=2, parent_path=["s2", "s5"]),
+    ]
+
+    ordered = _ordered_steps(steps)
+
+    assert [(step.step_name, depth) for step, depth, _ in ordered] == [
+        ("s1", 0),
+        ("X子脚本", 1),
+        ("z1", 2),
+        ("s2", 0),
+        ("Y子脚本", 1),
+        ("w1", 2),
+    ]
+
+
+# ================================================================ 展示格式 / 去重
+def test_duration_and_time_window_formatting() -> None:
+    assert _duration_text(0) == "0 ms"
+    assert _duration_text(497) == "497 ms"
+    assert _duration_text(7008) == "7.0 s"
+    assert _duration_text(73_636) == "1m 13s"
+    assert _duration_text(3_720_000) == "1h 2m"
+    assert _duration_text(None) == "0 ms"
+
+    start = datetime(2026, 11, 30, 12, 15, 40, tzinfo=UTC)
+    end = start + timedelta(seconds=7)
+    local_start = start.astimezone()
+    local_end = end.astimezone()
+    assert _time_window(start.isoformat(), end.isoformat()) == (
+        f"{local_start.strftime('%H:%M:%S')} → {local_end.strftime('%H:%M:%S')}"
+    )
+    # 跨天时补出日期，避免看不出跨天。
+    cross_start = local_start.replace(hour=23, minute=59, second=0, microsecond=0)
+    cross_end = cross_start + timedelta(minutes=2)
+    assert _time_window(cross_start.isoformat(), cross_end.isoformat()) == (
+        f"{cross_start.strftime('%m-%d %H:%M:%S')} → {cross_end.strftime('%m-%d %H:%M:%S')}"
+    )
+
+
+def test_ordered_steps_attaches_child_script_name_to_container() -> None:
+    steps = [
+        _step_row(1, "s1", step_type="sub_script", index=0),
+        _step_row(2, "c1", name="子节点", index=0, parent_step_id="s1", depth=1),
+    ]
+
+    ordered = _ordered_steps(steps)
+
+    assert [(step.step_id, depth, target) for step, depth, target in ordered] == [
+        ("s1", 0, "脚本1"),
+        ("c1", 1, None),
+    ]
+
+
+def test_build_report_hides_node_lifecycle_events(report_env, tmp_path) -> None:
+    """step_started/finished 等由节点行表达，不再把整段 payload 重复进 HTML。"""
+    seed = _seed_run(tmp_path)
+    with session_scope() as db:
+        db.add(
+            RunEvent(
+                run_id=seed["run_id"],
+                seq=1,
+                type="step_started",
+                payload={"step_id": "s1", "name": "打开应用", "type": "app"},
+                created_at=now_iso(),
+            )
+        )
+        db.add(
+            RunEvent(
+                run_id=seed["run_id"],
+                seq=2,
+                type="log",
+                payload={"level": "warn", "message": "慢节点"},
+                created_at=now_iso(),
+            )
+        )
+
+    result = build_report(seed["run_id"])
+    with zipfile.ZipFile(Path(result["path"])) as archive:
+        html = archive.read("index.html").decode("utf-8")
+        assert "step_started" not in html
+        assert "慢节点" in html

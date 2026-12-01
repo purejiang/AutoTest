@@ -457,7 +457,7 @@ class ScriptData(LooseModel):
     steps: list[Step] = Field(min_length=1, max_length=2000)
 
     @model_validator(mode="after")
-    def _fold_legacy_retry_defaults(self) -> "ScriptData":
+    def _fold_legacy_retry_defaults(self) -> ScriptData:
         """把旧版脚本的 defaults.retry 折叠到 settings.retry，保持单一来源。
 
         旧版曾同时支持 defaults.retry 与 settings.retry，且引擎优先读 defaults.retry；

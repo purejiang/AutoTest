@@ -20,6 +20,7 @@ from app.runner import controls, engine, executors
 from app.runner.context import RunSnapshot
 from tests.test_runner_kits import (
     click_step,
+    get_artifacts,
     get_events,
     get_run,
     get_steps,
@@ -252,6 +253,30 @@ def test_retry_then_success(runner_env, monkeypatch):
     retry_event = next(event for event in get_events(run_id) if event["type"] == "step_retry")
     assert retry_event["payload"]["attempt"] == 1
     assert retry_event["payload"]["error"]["code"] == "TARGET_NOT_FOUND"
+
+
+def test_wait_target_not_found_is_retried(runner_env, monkeypatch):
+    """wait until 的目标超时抛 TargetNotFound，属于可重试异常。"""
+    stub = install_selectors(monkeypatch)
+    stub.wait_result = False
+    script = make_script(
+        [
+            make_step(
+                "w1",
+                "wait",
+                {"mode": "until", "state": "visible", "timeout_ms": 200, "target": {"by": "text", "value": "找不到"}},
+                retry={"count": 2, "interval_ms": 10},
+            )
+        ]
+    )
+
+    run_id, run = run_script(script)
+
+    assert run["status"] == "failed"
+    step = get_steps(run_id)[0]
+    assert step["status"] == "failed"
+    assert step["attempts"] == 3
+    assert [event["type"] for event in get_events(run_id)].count("step_retry") == 2
 
 
 def test_retry_exhausted_aborts(runner_env, monkeypatch):
@@ -498,12 +523,138 @@ def test_sub_script_nested_execution(runner_env, monkeypatch):
     child = next(step for step in steps if step["step_id"] == "c1")
     meta = child["output"]["sub_script"]
     assert meta["parent_step_id"] == "p1"
+    assert meta["parent_path"] == ["p1"]
     assert meta["depth"] == 1
     assert meta["script_name"] == "子脚本"
     assert meta["script_id"]
     parent = next(step for step in steps if step["step_id"] == "p1")
     assert "sub_script" not in (parent["output"] or {})
     assert len(runner_env.driver.calls_of("click")) == 1
+
+
+def test_sub_script_records_ancestor_path(runner_env, monkeypatch):
+    """节点 id 只在单脚本内唯一：meta 要带从 root 起的 sub_script 节点链，供前端/报告区分同名节点。"""
+    install_selectors(monkeypatch)
+    grandchild_id = insert_script(make_script([click_step("g1")], name="孙脚本"))
+    child_id = insert_script(
+        make_script([make_step("c1", "sub_script", {"script_id": grandchild_id})], name="子脚本")
+    )
+    parent = make_script([make_step("p1", "sub_script", {"script_id": child_id})], name="父脚本")
+
+    run_id, run = run_script(parent)
+
+    assert run["status"] == "succeeded"
+    steps = get_steps(run_id)
+    child = next(step for step in steps if step["step_id"] == "c1")
+    assert child["output"]["sub_script"]["parent_path"] == ["p1"]
+    grandchild = next(step for step in steps if step["step_id"] == "g1")
+    meta = grandchild["output"]["sub_script"]
+    assert meta["parent_step_id"] == "c1"
+    assert meta["parent_path"] == ["p1", "c1"]
+    assert meta["depth"] == 2
+
+
+def test_sub_script_child_failure_does_not_duplicate_failure_media(runner_env, monkeypatch):
+    """子脚本内部节点失败：失败截图/失败现场只归内部节点，容器节点不再重复一份。"""
+    install_selectors(monkeypatch)
+    runner_env.driver.shell_responses["boom"] = CommandResult(code=1, stdout="", stderr="bad")
+    monkeypatch.setattr(logcat, "recent", lambda serial, lines, active_only=False: ["failure-line"])
+    monkeypatch.setattr(
+        network,
+        "recent_records",
+        lambda serial, limit=200, since_iso=None: [
+            {"ts": "2026-01-01T00:00:00.000+00:00", "host": "api.example.com", "port": 443, "scheme": "https"}
+        ],
+    )
+    child_id = insert_script(
+        make_script(
+            [make_step("c1", "shell", {"command": "boom"}, screenshot_on_fail=True)],
+            name="子脚本",
+        )
+    )
+    parent = make_script(
+        [make_step("p1", "sub_script", {"script_id": child_id}, screenshot_on_fail=True)],
+        name="父脚本",
+    )
+
+    run_id, run = run_script(parent)
+
+    assert run["status"] == "failed"
+    steps = {step["step_id"]: step for step in get_steps(run_id)}
+    child = steps["c1"]
+    wrapper = steps["p1"]
+    assert child["status"] == "failed"
+    assert wrapper["status"] == "failed"
+    assert wrapper["error"]["code"] == "SUB_SCRIPT_FAILED"
+
+    # 失败提示不重复：容器只说清失败发生在哪个内部节点，原始消息留在子节点。
+    assert child["error"]["message"] not in wrapper["error"]["message"]
+    assert "at step c1" in wrapper["error"]["message"]
+
+    artifacts = get_artifacts(run_id)
+    screenshots = [artifact for artifact in artifacts if artifact.kind == "screenshot"]
+    assert len(screenshots) == 1, [artifact.name for artifact in screenshots]
+    assert screenshots[0].step_result_id == child["id"]
+    # 失败现场（logcat/域名）同样只归内部节点，容器不重复保存。
+    evidence = [artifact for artifact in artifacts if artifact.kind in {"logcat", "network"}]
+    assert {artifact.kind for artifact in evidence} == {"logcat", "network"}
+    assert all(artifact.step_result_id == child["id"] for artifact in evidence)
+
+
+def test_sub_script_continue_inside_child_keeps_parent_running(runner_env, monkeypatch):
+    """子脚本内部失败已按 continue 处理并跑完时，父级不再中止后续节点。"""
+    stub = install_selectors(monkeypatch)
+    stub.resolve_errors = [executors.TargetNotFound("first"), None, None]
+    child_id = insert_script(
+        make_script(
+            [click_step("c1", on_fail={"action": "continue"}), click_step("c2")],
+            name="子脚本",
+        )
+    )
+    parent = make_script(
+        [make_step("p1", "sub_script", {"script_id": child_id}), click_step("p2")],
+        name="父脚本",
+    )
+
+    run_id, run = run_script(parent)
+
+    assert run["status"] == "failed"
+    steps = {step["step_id"]: step for step in get_steps(run_id)}
+    assert steps["c1"]["status"] == "failed"
+    assert steps["c2"]["status"] == "passed"
+    assert steps["p1"]["status"] == "failed"
+    assert steps["p1"]["error"]["code"] == "SUB_SCRIPT_FAILED"
+    assert steps["p1"]["error"].get("handled") is True
+    assert "completed with 1 failed step" in steps["p1"]["error"]["message"]
+    # 关键：父级后续节点继续执行，而不是被 AFTER_FAIL 跳过。
+    assert steps["p2"]["status"] == "passed"
+
+
+def test_sub_script_explicit_abort_still_stops_parent(runner_env, monkeypatch):
+    """父节点显式 on_fail=abort 时，即使子脚本内部 continue 过也按显式配置中止。"""
+    stub = install_selectors(monkeypatch)
+    stub.resolve_errors = [executors.TargetNotFound("first"), None]
+    child_id = insert_script(
+        make_script(
+            [click_step("c1", on_fail={"action": "continue"}), click_step("c2")],
+            name="子脚本",
+        )
+    )
+    parent = make_script(
+        [
+            make_step("p1", "sub_script", {"script_id": child_id}, on_fail={"action": "abort"}),
+            click_step("p2"),
+        ],
+        name="父脚本",
+    )
+
+    run_id, run = run_script(parent)
+
+    assert run["status"] == "failed"
+    steps = {step["step_id"]: step for step in get_steps(run_id)}
+    assert steps["p1"]["status"] == "failed"
+    assert steps["p2"]["status"] == "skipped"
+    assert steps["p2"]["error"]["code"] == "AFTER_FAIL"
 
 
 def test_sub_script_depth_limit_fails_run(runner_env, monkeypatch):

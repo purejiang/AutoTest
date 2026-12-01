@@ -500,6 +500,9 @@ def test_sub_script_executes_nested_steps(runner_env, monkeypatch):
     parent_script = make_script([_sub_script_step(child_id)])
     run_id = insert_run(parent_script)
     ctx = make_ctx(runner_env, parent_script, run_id=run_id)
+    # 引擎在派发节点前会写 current_step_id；直接调用 executor 的用例手动补上，
+    # 让 sub_script_started 能带上调用节点路径。
+    ctx.current_step_id = "sub"
 
     output = executors.execute_sub_script(ctx, parsed_step(parent_script))
 
@@ -508,10 +511,12 @@ def test_sub_script_executes_nested_steps(runner_env, monkeypatch):
     steps = get_steps(run_id)
     assert [step["step_id"] for step in steps] == ["c1"]
     assert steps[0]["status"] == "passed"
+    assert steps[0]["output"]["sub_script"]["parent_path"] == ["sub"]
     assert len(runner_env.driver.calls_of("click")) == 1
 
     plan = next(event for event in get_events(run_id) if event["type"] == "sub_script_started")
     assert plan["payload"]["step_id"] == "sub"
+    assert plan["payload"]["node_path"] == ["sub"]
     assert plan["payload"]["script_id"] == child_id
     assert plan["payload"]["script_name"] == "子脚本"
     assert plan["payload"]["steps"] == [{"id": "c1", "name": "子点击", "type": "click"}]
@@ -540,6 +545,66 @@ def test_sub_script_overrides_variables(runner_env, monkeypatch):
     executors.execute_sub_script(ctx, parsed_step(parent_script))
 
     assert runner_env.driver.calls_of("input_text")[-1].kwargs == {"text": "override"}
+
+
+def test_sub_script_does_not_inherit_parent_variables(runner_env, monkeypatch):
+    """纯显式：父脚本变量不会自动进入子脚本；未声明变量保留字面量并告警。"""
+    install_selectors(monkeypatch)
+    child_script = make_script(
+        [
+            make_step(
+                "c1",
+                "input",
+                {"text": "{{greeting}}|{{outer}}", "clear_first": False},
+            )
+        ],
+        name="子脚本",
+        variables={"greeting": "child-default"},
+    )
+    child_id = insert_script(child_script)
+    parent_script = make_script(
+        [_sub_script_step(child_id)],
+        variables={"outer": "parent-value"},
+    )
+    run_id = insert_run(parent_script)
+    ctx = make_ctx(runner_env, parent_script, run_id=run_id)
+
+    executors.execute_sub_script(ctx, parsed_step(parent_script))
+
+    assert runner_env.driver.calls_of("input_text")[-1].kwargs == {
+        "text": "child-default|{{outer}}"
+    }
+    warnings = [
+        event["payload"]["message"]
+        for event in get_events(run_id)
+        if event["type"] == "log" and event["payload"]["level"] == "warn"
+    ]
+    assert any("unknown variable: outer" in message for message in warnings)
+
+
+def test_sub_script_blank_mapping_uses_child_default(runner_env, monkeypatch):
+    """变量覆盖留空 = 不传，而不是用空字符串覆盖子脚本默认。"""
+    install_selectors(monkeypatch)
+    child_script = make_script(
+        [
+            make_step(
+                "c1",
+                "input",
+                {"text": "{{greeting}}", "clear_first": False},
+            )
+        ],
+        name="子脚本",
+        variables={"greeting": "child-default"},
+    )
+    child_id = insert_script(child_script)
+    parent_script = make_script(
+        [_sub_script_step(child_id, variables={"greeting": ""})],
+    )
+    ctx = make_ctx(runner_env, parent_script, run_id=insert_run(parent_script))
+
+    executors.execute_sub_script(ctx, parsed_step(parent_script))
+
+    assert runner_env.driver.calls_of("input_text")[-1].kwargs == {"text": "child-default"}
 
 
 def test_sub_script_depth_limit(runner_env):

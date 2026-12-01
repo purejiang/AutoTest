@@ -219,7 +219,8 @@ def test_save_screenshot_writes_file_and_artifact(runner_env):
 
 
 # ---------------------------------------------------------------- 子上下文
-def test_child_context_shares_shared_state(runner_env):
+def test_child_context_shares_shared_state_but_not_variables(runner_env):
+    """子上下文共享 driver/取消等状态，但变量只来自子脚本声明 + 显式映射。"""
     parent = make_ctx(
         runner_env,
         make_script([click_step("s1")], variables={"outer": "1"}),
@@ -232,7 +233,9 @@ def test_child_context_shares_shared_state(runner_env):
 
     assert child.depth == 1
     assert child._shared is parent._shared
-    assert child.variables == {"outer": "1", "request": "2", "inner": "3", "param": "4"}
+    assert child.variables == {"inner": "3", "param": "4"}
+    assert "outer" not in child.variables
+    assert "request" not in child.variables
     assert parent.depth == 0
 
 

@@ -177,8 +177,10 @@ def get_run(run_id: int) -> dict[str, Any]:
             .scalars()
             .all()
         )
+        detail = _run_dict(run)
+        detail["script_missing"] = bool(run.script_id) and not script_service.exists(run.script_id)
         return {
-            **_run_dict(run),
+            **detail,
             "steps": [_step_dict(row) for row in steps],
             "artifacts": [_artifact_dict(row) for row in artifacts],
         }
@@ -224,10 +226,10 @@ def bulk_delete_runs(payload: RunBulkDeleteRequest) -> dict[str, Any]:
     for run_id in ids:
         try:
             run = _get_run_or_404(run_id)
-            if run["status"] not in TERMINAL_STATUSES:
+            if run["status"] not in TERMINAL_STATUSES and run["status"] != "stopping":
                 raise ApiError(
                     "CONFLICT",
-                    f"run {run_id} is {run['status']}, only terminal runs can be deleted",
+                    f"run {run_id} is {run['status']}, only terminal/stopping runs can be deleted",
                     {"id": run_id, "status": run["status"]},
                 )
             delete_run(run_id)

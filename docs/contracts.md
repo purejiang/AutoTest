@@ -124,13 +124,14 @@ recording_events/reports，索引见 models.py。
 - **旧数据库不支持**：v0.2 使用新库，不做 ALTER TABLE / 回填 / 旧数据迁移。`init_db()` 建表后执行
   schema guard：若 `scripts` 表缺少 `origin_recording_id` 列，抛 `IncompatibleDatabaseError`（RuntimeError
   子类），提示用户**先备份**，再移走/删除 `~/.autotest/data`（或自定义数据目录）下的旧库；绝不自动修改/删除数据。
-- `scripts.source` 四值：`manual | mirror | physical | imported`（旧 `recorded` 不再支持）。
+- `scripts.source` 五值：`manual | mirror | physical | imported | restored`（旧 `recorded` 不再支持）。
   - `manual`：手写/新建；`imported`：导入；`mirror`：web 镜像录制转换；`physical`：物理触摸录制转换。
 - `scripts.origin_recording_id`：`String(64)`、nullable、**软关联**（无 FK）。录制删除后仍保留，便于溯源；
   v0.2 不新增 `source_detail`。
 - `Recording.mode=web` → 转换脚本 `source=mirror`；`mode=physical` → `source=physical`。
 - 删除脚本时清空指向它的 `recordings.script_id`（录制本身与事件保留）；删除录制时保留脚本的
-  `source` / `origin_recording_id`。
+  `source` / `origin_recording_id`。脚本文件丢失但历史运行仍有 `script_snapshot` 时，可用
+  `POST /api/scripts/restore-from-run` 恢复。
 
 ## 3. 脚本 JSON（schema_version=1，唯一数据文件格式）
 
@@ -138,8 +139,11 @@ recording_events/reports，索引见 models.py。
 goto 目标、sub_script 存在性 warning）用 `schemas.validate_script()`。
 
 - `variables`：`{name: str}`，脚本级默认值；运行时可被请求 `variables` 覆盖（只影响这一次运行）。
-  生效优先级：`sub_script 父上下文` < 脚本 `variables` < 本次运行请求 `variables`；`sub_script` 节点的
-  `variables` 再叠加给子脚本子树。
+  根脚本生效值 = 脚本 `variables` + 本次请求覆盖（请求优先）。
+  **子脚本不自动继承父上下文变量**：进入 `sub_script` 时，子上下文只包含子脚本自己的 `variables` +
+  `sub_script` 节点的 `variables` 显式映射（映射值先在父上下文插值，优先级最高）；原始值为空字符串的
+  映射项视为“不传”，回退子脚本默认。嵌套子脚本需要逐层显式映射。
+  子脚本用到但未声明、且没有显式传值的变量，运行时保持 `{{name}}` 字面量并 emit 一条 `log` warn。
   插值（`{{name}}`，变量名 `[A-Za-z0-9_.-]+`，单遍替换不递归）作用范围：
   - 所有 target 的 `value`（click / long_click / swipe / drag / wait / assert / when 条件）；
   - `input.text`、`input.target.value`；`app.package|activity`；`shell.command`；`assert.value`；
@@ -150,11 +154,19 @@ goto 目标、sub_script 存在性 warning）用 `schemas.validate_script()`。
   前端编辑器对上述可插值字段提供「{{ }}」变量选择器（插入到光标处），并在节点用到未声明变量时提示。
 - 存储位置：脚本 JSON（含 steps）是**文件**，`<scripts_dir>/<id>.json`；DB 只存运行记录和
   `runs.script_snapshot`（运行时的脚本快照，改脚本不影响历史记录）。
-- 子脚本内部节点的 `step_results.output.sub_script` 带 `{parent_step_id, depth, script_id, script_name}`；
-  `sub_script_started` 事件带子脚本完整步骤计划，前端据此展开未执行节点。运行进度只统计非
-  `sub_script` 的叶子节点（含子脚本内部节点），不把容器节点算入分母。
+- 子脚本内部节点的 `step_results.output.sub_script` 带
+  `{parent_step_id, parent_path, depth, script_id, script_name}`：节点 id 只在单个脚本内唯一，
+  `parent_path` 是从 root 起的 sub_script 节点 id 链（不含本节点），前端/报告据此区分不同脚本的
+  同名节点并缩进到正确层级；旧运行缺该字段时按 `(depth-1, parent_step_id)` 回退。
+  `sub_script_started` 事件带子脚本完整步骤计划（含调用节点路径 `node_path`），前端据此展开未执行节点。
+  运行进度只统计非 `sub_script` 的叶子节点（含子脚本内部节点），不把容器节点算入分母。
 - 节点公共字段：id/name/type/description/enabled/when/timeout_ms/delay_before_ms/delay_after_ms/
   retry/on_fail/screenshot_on_fail/rerun_safety/tags/params。
+- 父子脚本配置边界：父脚本 `settings`（默认重试/停顿/失败策略/失败截图/默认超时）只作用于本脚本节点；
+  子脚本内部节点使用子脚本自己的 `settings`，不会继承调用方脚本默认。父脚本里的 `sub_script` 节点
+  `retry/delay_before_ms/delay_after_ms/timeout_ms/on_fail/screenshot_on_fail/when/enabled` 作用于
+  **整段子脚本调用**（`retry` 会让子脚本从第一步重跑，运行时不受 `rerun_safety` 保护）；运行级 logcat/
+  域名采集按根脚本设置挂载，子脚本的采集开关在嵌套调用时不会重新挂载。
 - 节点停顿 `delay_before_ms` / `delay_after_ms`：动作之外的节奏停顿，不计入节点超时。
   **0 = 跟随脚本默认**（`settings.default_delay_before_ms` / `settings.default_delay_after_ms`，默认 0 即不停顿），
   **非 0 = 该节点自定义**（覆盖默认，不叠加）。录制转换把真实操作间隔还原进节点 `delay_before_ms`
@@ -168,6 +180,14 @@ goto 目标、sub_script 存在性 warning）用 `schemas.validate_script()`。
   4. `on_fail`（节点优先，其次脚本 `settings.on_fail`）：`abort` 中止整个运行 / `continue` 继续下一
      节点 / `goto` 跳到目标节点（重入会重置目标及之后节点的重试计数）。
   5. `screenshot_on_fail`：节点开关 **且** 脚本 `settings.screenshot_on_fail` 都为真才保存截图。
+     子脚本容器因内部节点失败而失败（错误码 `SUB_SCRIPT_FAILED`）时，失败截图与失败现场
+     （logcat/域名）只由内部失败节点记录，容器不重复保存；容器错误消息只标明失败节点
+     （`sub script <id> failed at step <step_id>`），完整错误留在内部节点结果里。
+  6. 子脚本传播：子脚本内部有失败节点但**没有中断**（失败节点按 `on_fail=continue/goto` 处理，
+     子脚本跑到最后）时，父级 `sub_script` 节点仍记为失败（`SUB_SCRIPT_FAILED`，
+     `error.handled=true`，消息 `sub script <id> completed with N failed step(s)`），但父脚本
+     不再中止，后续节点照常执行，运行最终状态仍为 failed；子脚本内部真正 `abort` 中断时，父级仍按
+     父节点 `on_fail`（默认 abort）处理。父节点显式设置 `on_fail` 时以显式配置为准。
   节点 `retry=null` 表示继承脚本默认；节点 `retry={count:0}` 表示显式不重试；脚本
   `settings.retry=null` 表示默认不重试。旧字段 `defaults.retry` 在读取/落盘时折叠进
   `settings.retry`（`ScriptData` validator + `script_service`），不再作为第二个来源。
@@ -225,7 +245,7 @@ goto 目标、sub_script 存在性 warning）用 `schemas.validate_script()`。
 | when_result | {step_id, mode, met, waited_ms, condition_summary} |
 | step_started | {step_id, name, type, index, attempt, sub_script?} |
 | step_finished | {step_id, status, duration_ms, attempts, error?, output?, when?, sub_script?} |
-| sub_script_started | {step_id, script_id, script_name, steps: [{id,name,type}]}（进入子脚本时先广播完整计划，前端展开未执行节点） |
+| sub_script_started | {step_id, node_path?, script_id, script_name, steps: [{id,name,type}]}（进入子脚本时先广播完整计划，前端展开未执行节点；node_path 是调用节点从 root 起的 id 链，用于区分不同脚本的同名节点） |
 | step_skipped | {step_id, reason: when_not_met\|disabled\|after_fail, when?} |
 | step_retry | {step_id, attempt, error} |
 | assert_result | {step_id, kind, passed, detail} |
@@ -257,13 +277,17 @@ client→server：`{"kind":"ping"}`→`{"kind":"pong"}`；`{"kind":"ack","last_s
 
 ### 6.2 `/ws/mirror/{serial}?token=`
 1) 首条 text 为 hello：`{"kind":"hello","serial","session_id","width","height","rotation","codec":"avc1.x","sps_b64","max_size","scale_pct","configured_max_size","max_fps","video_bit_rate"}`。
+   v0.2.8 起 additive：`display_width/display_height`（设备当前显示方向尺寸）与 `crop_rect`（当前显示方向 `[x,y,w,h]`，无 crop 为整屏），
+   供层级叠加/脚本落点做 device↔normalized 逆映射；旧客户端忽略即可。`config` 控制消息同名字段语义一致。
    ⚠️ 其中 `max_size` 是**已算过缩放的实际上限**（设备长边 × `scale_pct`，再受用户上限约束，例：2670×70%→1868），
    `configured_max_size` 才是设置页的上限值；前端判断“设置是否已变更”必须比较 `scale_pct`/`configured_max_size`，
    直接把 `max_size` 和 `scrcpy.max_size` 比较会产生常驻假提示（`config` 控制消息同此语义）。
 2) 视频帧为 binary：`[u64 BE pts_us][u32 BE payload_len][Annex B payload]`（12 字节头）。
 3) 控制 text：server→`{"kind":"config",...}`（参数变化/旋转）、`{"kind":"flush","reason":"keyframe_drop"}`、
-   `{"kind":"error","code","message"}`、`{"kind":"stats","fps","dropped"}`；client→`{"kind":"request_keyframe"}`、`{"kind":"ping"}`、
-   `{"kind":"touch","action":"down|move|up","nx","ny"}`。
+   `{"kind":"error","code","message"}`、`{"kind":"stats","fps","dropped"}`、
+   `{"kind":"pointer","source":"run","action":"tap|long_press|swipe|drag","step_id","nx","ny","from","to","path","duration_ms"}`
+   （v0.2.8 脚本注入前的触控回显，纯视觉、不改变输入；`nx/ny` 相对视频帧，`path` 为 `{nx,ny,dt_ms}` 数组）；
+   client→`{"kind":"request_keyframe"}`、`{"kind":"ping"}`、`{"kind":"touch","action":"down|move|up","nx","ny"}`。
    `request_keyframe` 服务端按 0.8s 节流（每次 RESET_VIDEO 都是编码器重启，100~300ms 不出帧）；
    新订阅者需要的 IDR 由服务端在 subscribe 时强制请求，客户端 open/hello 不必再要。
    前端收到 `flush` 只把状态置为“等下一个 IDR”，不重建 VideoDecoder（IDR 会刷新参考帧）。
@@ -297,6 +321,10 @@ app 范围按运行时 PID 过滤：开始采集解析一次、后台每 1.5s �
   hierarchy 响应：`{"node": HierarchyNode, "raw": str|null, "elapsed_ms": int, "node_count": int}`
   （raw=true 时**只 dump 一次**：用原始 XML 解析成树；取不到 raw 时为 null 并带 `"raw_unavailable"`。
   `elapsed_ms`/`node_count` 供前端显示"刷新慢在哪"；后端对 >800ms 的 dump、>1500ms 的截图打 WARNING）；
+POST /api/devices/{serial}/targets/resolve {items:[{key,target,state?}]}（1..60，v0.2.8 只读目标探测；前端编辑器预览已移除，接口暂保留）→
+{serial,elapsed_ms,dumped,items:[{key,found,x,y,bounds,matches,node,state,state_met,error}]}；
+  一次 dump 解析全部目标；全 point 不 dump（dumped=false）；point 直接回坐标；index 越界/不支持 xpath 只影响该条；
+  node 只回精简字段不含 children。
 POST /api/devices/{serial}/tap|long_press|swipe|key|text|app|shell；
 POST /api/devices/{serial}/screenrecord/start {name,bit_rate,time_limit_s} / stop（仅 API：控制台「设备录屏」入口已移除，视频录制走浏览器端）；
 GET /api/devices/{serial}/screenrecord/status → {active,pending,name,time_limit_s,elapsed_s,remaining_s,started_at,last:{name,size,url}}；
@@ -321,7 +349,9 @@ POST /api/scripts/{id}/duplicate；POST /api/scripts/validate {data}；
 DELETE 脚本时若仍被其他脚本的启用/禁用 `sub_script` 节点引用 → 409 CONFLICT，details.references 列出
 引用方；批量删除时引用方也在同一批里则不阻塞。
 GET /api/scripts/{id}/export（json 附件）；POST /api/scripts/import（multipart 或 {data}）；
-POST /api/scripts/{id}/run {serial,...}（快捷=POST /api/runs）。
+POST /api/scripts/{id}/run {serial,...}（快捷=POST /api/runs）；
+POST /api/scripts/restore-from-run {run_id}：脚本文件丢失时从该运行快照恢复原 script_id
+（文件已存在 409，快照无 steps 400；source=restored）。
 创建运行前会递归预检所有 `sub_script` 引用；缺失（含子脚本里的嵌套引用）→ 400 VALIDATION_ERROR，
 details.missing_sub_scripts 列出引用节点，不创建 Run。
 - 脚本资源带 `source`（四值，见 §2.1）与 `origin_recording_id`（nullable）。
@@ -344,6 +374,7 @@ DELETE /api/runs/{id}；GET /api/runs/{id}/events?since_seq=&limit=；
 POST /api/runs/{id}/pause；**POST** /api/runs/{id}/resume-check（返回 §7.3 预检字段）；
 POST /api/runs/{id}/resume {ack,resume_kind:"hot"}；POST /api/runs/{id}/stop；
 POST /api/runs/{id}/debug {action:"step"|"continue"|"run_from", step_id?}。
+（v0.2.8 前端运行详情暂时隐藏 `run_from` 入口；后端 API 与 controls 状态机保留，后续需要再开。）
 暂停期间的手动控制放行，并必须 emit `manual_intervention` 运行事件（见 §5）。
 - `POST /api/runs/bulk-delete {ids: [int]}（≤200）` → `{deleted, failed:[{id,code,message}]}`；
   ids 去重，空列表 400 INVALID_ARGUMENT；只允许 terminal 状态（succeeded/failed/aborted/stopped/
@@ -351,7 +382,7 @@ POST /api/runs/{id}/debug {action:"step"|"continue"|"run_from", step_id?}。
   （step/events/artifacts/产物目录）。不存在 → failed NOT_FOUND；单条失败不影响其他条。
 
 ### 7.4 录制（be-report）
-POST /api/recordings {name?,serial,mode}；GET /api/recordings?status=&mode=&limit=&offset=（v0.2.5 起支持 mode/offset）；
+POST /api/recordings {name?,serial,mode,video?}（video=None 跟随设置，false 只录事件不录屏）；GET /api/recordings?status=&mode=&limit=&offset=（v0.2.5 起支持 mode/offset）；
 GET /api/recordings/{id}；POST /api/recordings/{id}/pause|resume|stop；
 GET /api/recordings/{id}/events?since_seq=&limit=；DELETE /api/recordings/{id}/events/{seq}；
 POST /api/recordings/{id}/to_script {name?,include_kinds?,exclude_seqs?}
@@ -368,6 +399,22 @@ POST /api/recordings/{id}/to_script {name?,include_kinds?,exclude_seqs?}
   seqs 去重，空列表 400 INVALID_ARGUMENT；事件不存在 → failed NOT_FOUND；删除后重算
   `recording.event_count`；单条失败不影响其他条。
 
+#### 7.4.1 录制视频（v0.2.8）
+- 录制时若 `recording.video=true`，后端用设备端 `screenrecord` 内部按约 170s 分段；用户看到一条连续
+  内容时间轴，段间空隙由前端压缩；不合并 mp4（无 ffmpeg）。
+- `recording.meta.video`：
+  `{enabled,status,error,started_at_ms,segment_seconds,max_minutes,min_free_mb,total_bytes,segments:[
+  {index,path,url,size,capture_started_at_ms,capture_ended_at_ms,duration_ms,media_start_ms,gap_before_ms,
+  screen,rotation}]}`。
+  status：`starting|recording|paused|completed|partial|failed|skipped|disabled|disk_full|capped|deleted`。
+- 默认不限总时长（`recording.video_max_minutes=0`）；磁盘剩余 < `recording.video_min_free_mb`（默认 500）
+  时只停录屏，录制事件继续；达到上限状态 `capped`。
+- 设备没有 `screenrecord`（HarmonyOS/EMUI 常见）→ `skipped`，前端回放降级为坐标示意图，录制不中断。
+- 每个录制事件异步保存截图：`payload.screenshot` = `/artifacts/recordings/<id>/shots/<seq>.png`，`payload.screenshot_error` 可能表示失败；删除事件/录制会清理截图文件。
+- `DELETE /api/recordings/{id}/video`：只删视频文件（segments 置空、meta.video.status=deleted），保留事件；
+  录制进行中 → 409。视频文件必须是 artifacts 根内路径。
+- 录制详情事件行点击会 seek 到视频内容时间；无视频时显示 EventMap 坐标示意图。
+
 ### 7.5 报告与维护（be-report）
 POST /api/runs/{id}/report {include_video?}；GET /api/reports?run_id=；
 GET /api/reports/{id}/download（zip，支持 Range）；DELETE /api/reports/{id}；
@@ -378,10 +425,12 @@ GET /api/maintenance/stats；POST /api/maintenance/cleanup {retention_days?,dry_
 运行级 logcat / 域名采集分别放 `logs/`、`network/`。
 时间线：运行级 logcat（`adb logcat -v time`，设备本地时间）、域名 JSONL 的 `ts` 与
 `run_events`（操作/状态事件）按 `StepResult.started_at/ended_at` 归入节点；`index.html` 以
-「节点列表 + 节点详情」为主视图（每个节点只放末尾 80 行 logcat / 50 条域名，超出滚动，完整文件
-在 zip 内），「全局时间线」折叠在最后作辅助排查；`steps.json[].timeline` 仍带节点窗口内的
-全量 logcat/network/events 条目；落在所有窗口外的记录进入「节点外」。设备时区需与后端一致，
-否则 logcat 时间线整体偏移（原始文件仍在 zip 内）。
+**单个可展开的「节点」列表**为主视图：折叠行显示状态/耗时/时间窗（同日只显示 HH:MM:SS）与
+证据计数，展开后看末尾 80 行 logcat / 50 条域名、操作事件摘要、截图与失败现场；每个节点只渲染
+一次（不再有第二份「节点详情」），节点生命周期事件（step_started/finished 等）不重复展示，
+`sub_script` 的目标脚本名只标在容器行上。列表表头固定、行内滚动。落在所有窗口外的记录折叠为
+「节点外记录」辅助排查；`steps.json[].timeline` 仍带节点窗口内的全量 logcat/network/events
+条目。设备时区需与后端一致，否则 logcat 时间线整体偏移（原始文件仍在 zip 内）。
 请求表当前展示域名/端口/HTTP 类型；若域名 JSONL 带可选 `method`/`path`/`status`（仅未来
 明文 HTTP 采集可能提供），报告自动增加方法/接口/状态列。域名模式 HTTPS 不解密，因此没有
 接口、方法、成功状态。

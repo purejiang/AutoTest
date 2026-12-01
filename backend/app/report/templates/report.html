@@ -7,7 +7,7 @@
   <style>
     :root {
       --bg: #f6f8fb; --panel: #ffffff; --panel-2: #f1f5f9; --text: #1f2937;
-      --muted: #6b7280; --border: #e5e7eb; --accent: #2563eb;
+      --muted: #6b7280; --muted-2: #9ca3af; --border: #e5e7eb; --accent: #2563eb;
       --passed: #15803d; --failed: #b91c1c; --skipped: #6b7280; --error: #b45309;
     }
     * { box-sizing: border-box; }
@@ -18,7 +18,7 @@
         "Hiragino Sans GB", "Microsoft YaHei", sans-serif; font-size: 13px; line-height: 1.55;
     }
     h1 { margin: 0; font-size: 20px; }
-    h2 { margin: 26px 0 8px; font-size: 14px; color: var(--text); }
+    h2 { display: flex; align-items: baseline; gap: 8px; margin: 26px 0 6px; font-size: 14px; color: var(--text); }
     a { color: var(--accent); text-decoration: none; }
     a:hover { text-decoration: underline; }
     code { background: var(--panel-2); padding: 1px 5px; border-radius: 4px; font-size: 11.5px; }
@@ -34,41 +34,55 @@
     .kpi.skipped strong { color: var(--skipped); }
     .kpi.error strong { color: var(--error); }
     .badge { display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 600; color: #fff; background: var(--skipped); }
-    .badge.passed { background: var(--passed); }
+    .badge.passed, .badge.succeeded { background: var(--passed); }
     .badge.failed, .badge.error { background: var(--failed); }
     .badge.running, .badge.paused, .badge.queued, .badge.stopping, .badge.stopped { background: var(--accent); }
     .alert { margin-top: 14px; padding: 10px 14px; background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; color: var(--failed); }
-    .hint { color: var(--muted); font-size: 12px; }
-    table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
-    th, td { padding: 7px 10px; text-align: left; border-bottom: 1px solid var(--border); vertical-align: top; }
-    th { color: var(--muted); font-weight: 600; font-size: 11.5px; background: var(--panel-2); }
-    tr:last-child td { border-bottom: none; }
-    tr.row-failed td, tr.row-error td { background: #fff7f7; }
-    .status { font-weight: 600; font-size: 11.5px; }
+    .hint { color: var(--muted); font-size: 12px; font-weight: 400; margin: 0 0 8px; }
+    .empty { color: var(--muted); }
+    .status { font-weight: 600; font-size: 11.5px; white-space: nowrap; }
     .status.passed { color: var(--passed); }
     .status.failed { color: var(--failed); }
     .status.error { color: var(--error); }
     .status.skipped { color: var(--skipped); }
-    .sub { color: var(--muted); font-size: 11px; margin-top: 2px; }
-    .error-text { color: var(--failed); font-size: 12px; white-space: pre-wrap; word-break: break-word; }
-    .node-list td { vertical-align: middle; }
-    .node-list .node-name { font-weight: 600; }
-    .node-list .node-meta { color: var(--muted); font-size: 11px; margin-top: 2px; }
-    .node-list .node-name { display: inline-block; }
-    .sub-script-branch { color: var(--muted); margin-right: 4px; }
-    .sub-script-name {
-      display: inline-block; margin-left: 5px; padding: 0 5px; border-radius: 4px;
+    .error-text { color: var(--failed); word-break: break-word; }
+    /* 节点表：列表与明细合并成一个可展开列表，避免同一节点重复渲染两遍。 */
+    .node-table { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+    .node-scroll { max-height: min(72vh, 1100px); overflow: auto; }
+    .node-head, .node-line {
+      display: grid; grid-template-columns: 16px 32px minmax(0, 1fr) 58px 156px;
+      align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--border);
+    }
+    .node-head {
+      position: sticky; top: 0; z-index: 3; background: var(--panel-2);
+      color: var(--muted); font-size: 11.5px; font-weight: 600;
+    }
+    .node-item { border-bottom: 1px solid var(--border); }
+    .node-item:last-child, .node-line:last-child { border-bottom: 0; }
+    .node-item > summary { list-style: none; }
+    .node-item > summary::-webkit-details-marker { display: none; }
+    .node-item > summary.node-line { cursor: pointer; }
+    .node-line:hover { background: #fbfcfe; }
+    .c-name .error-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; }
+    .node-line.row-failed, .node-line.row-error { background: #fff7f7; }
+    .c-toggle { color: var(--muted); font-size: 11px; transition: transform .15s ease; }
+    .node-item[open] .c-toggle { transform: rotate(90deg); }
+    .c-idx { color: var(--muted-2); font-variant-numeric: tabular-nums; text-align: right; font-size: 11px; }
+    .c-name { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+    .name-main { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-weight: 600; line-height: 1.35; }
+    .branch { color: var(--muted-2); }
+    .chip {
+      display: inline-block; margin-left: 2px; padding: 0 5px; border-radius: 4px;
       background: var(--panel-2); color: var(--muted); font-size: 10.5px; font-weight: 500;
     }
-    .evidence-counts { display: flex; gap: 10px; flex-wrap: wrap; color: var(--muted); font-size: 11.5px; }
-    .evidence-counts b { color: var(--text); font-weight: 600; }
-    .node { margin: 8px 0; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; scroll-margin-top: 12px; }
-    .node:target { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(37, 99, 235, .12); }
-    .node > summary { padding: 9px 12px; cursor: pointer; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .node > summary .idx { color: var(--muted); font-variant-numeric: tabular-nums; }
-    .node > summary .window { color: var(--muted); font-size: 11px; }
-    .node > summary .counts { margin-left: auto; color: var(--muted); font-size: 11.5px; }
-    .node-body { padding: 2px 12px 12px; border-top: 1px solid var(--border); }
+    .name-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--muted); font-size: 11px; }
+    .ev { color: var(--muted); }
+    .name-meta .retry { color: var(--error); font-weight: 600; }
+    .c-status { white-space: nowrap; }
+    .c-time { display: flex; flex-direction: column; gap: 1px; font-variant-numeric: tabular-nums; }
+    .c-time b { font-weight: 600; font-size: 12px; }
+    .c-time span { color: var(--muted); font-size: 11px; white-space: nowrap; }
+    .node-body { padding: 2px 12px 12px 70px; border-top: 1px solid var(--border); }
     .block { margin-top: 10px; }
     .block-head { color: var(--muted); font-size: 11.5px; margin-bottom: 5px; }
     .logcat {
@@ -78,50 +92,73 @@
       line-height: 1.5; white-space: pre-wrap; word-break: break-all;
     }
     .table-scroll { max-height: 260px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
+    table { width: 100%; border-collapse: collapse; background: var(--panel); }
+    th, td { padding: 6px 9px; text-align: left; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; font-size: 11.5px; background: var(--panel-2); }
+    tr:last-child td { border-bottom: none; }
     .table-scroll table { border: 0; border-radius: 0; }
     .table-scroll thead th { position: sticky; top: 0; z-index: 1; }
     .compact th, .compact td { padding: 5px 8px; font-size: 11.5px; }
     .events { margin: 0; padding-left: 18px; font-size: 11.5px; }
     .events li { margin: 2px 0; }
+    .event-ts { color: var(--muted-2); font-family: var(--mono, ui-monospace, monospace); font-size: 10.5px; }
     .evidence-links { display: flex; gap: 10px; flex-wrap: wrap; font-size: 11.5px; }
     .shots { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
     .shot { width: 170px; }
     .shot img { width: 100%; display: block; border: 1px solid var(--border); border-radius: 6px; }
     .shot .caption { color: var(--muted); font-size: 11px; margin-top: 4px; word-break: break-word; }
-    .merged { margin-top: 14px; }
-    .merged > summary { cursor: pointer; color: var(--accent); font-size: 12px; padding: 6px 0; }
     .timeline .content { white-space: pre-wrap; word-break: break-word; font-size: 11.5px; }
-    .timeline tr.timeline-step_start td, .timeline tr.timeline-step_end td { background: #eff6ff; color: var(--accent); }
-    .timeline .level { font-weight: 700; margin-right: 3px; }
-    .timeline .level.W, .timeline .level.E { color: var(--failed); }
     .status-code { font-weight: 600; }
     .status-code.ok { color: var(--passed); }
     .status-code.bad { color: var(--failed); }
+    .aux-box > summary { cursor: pointer; color: var(--accent); }
     footer { margin-top: 30px; padding-top: 12px; border-top: 1px solid var(--border); color: var(--muted); font-size: 11.5px; }
     footer .files { margin: 4px 0 8px; }
     footer .files a { margin-right: 12px; }
-    .empty { color: var(--muted); }
   </style>
 </head>
 <body>
+{% macro node_line(step) -%}
+<span class="c-toggle">{% if step['has_detail'] %}▸{% endif %}</span>
+<span class="c-idx">{{ step['row_no'] }}</span>
+<span class="c-name">
+  <span class="name-main">
+    <span style="padding-left: {{ step['depth'] * 14 }}px">{% if step['depth'] %}<span class="branch">↳</span>{% endif %} {{ step['name'] }}</span>
+    {% if step['sub_script_name'] %}<span class="chip">{{ step['sub_script_name'] }}</span>{% endif %}
+  </span>
+  <span class="name-meta" style="padding-left: {{ step['depth'] * 14 }}px">
+    <code>{{ step['step_id'] }}</code><span>·</span><span>{{ step['type'] }}</span>
+    {% if step['attempts'] and step['attempts'] > 1 %}<span class="retry" title="共执行 {{ step['attempts'] }} 次">重试 {{ step['attempts'] - 1 }} 次</span>{% endif %}
+    {% if step['timeline_logcat_count'] %}<span class="ev">日志 {{ step['timeline_logcat_count'] }}</span>{% endif %}
+    {% if step['timeline_network_count'] %}<span class="ev">请求 {{ step['timeline_network_count'] }}</span>{% endif %}
+    {% if step['timeline_events_count'] %}<span class="ev">操作 {{ step['timeline_events_count'] }}</span>{% endif %}
+    {% if step['screenshots'] %}<span class="ev">截图 {{ step['screenshots'] | length }}</span>{% endif %}
+    {% if step['evidence'] %}<span class="ev">证据 {{ step['evidence'] | length }}</span>{% endif %}
+  </span>
+  {% if step['error'] %}<span class="error-text" title="{{ step['error'] }}">{{ step['error'] }}</span>{% endif %}
+</span>
+<span class="c-status"><span class="status {{ step['status'] }}">{{ step['status_label'] }}</span></span>
+<span class="c-time"><b>{{ step['duration_text'] }}</b><span>{{ step['time_window'] }}</span></span>
+{%- endmacro %}
+
   <header class="head">
     <div class="title-row">
       <h1>{{ run['script_name'] or ('运行 #' ~ run['id']) }}</h1>
-      <span class="badge {{ run['status'] }}">{{ run['status'] }}</span>
+      <span class="badge {{ run['status'] }}">{{ run_status_label }}</span>
     </div>
     <div class="meta">
-      <span>运行 <code>{{ run['id'] }}</code></span>
+      <span>运行 <code>#{{ run['id'] }}</code></span>
       <span>设备 <code>{{ run['device_serial'] or '-' }}</code></span>
       <span>开始 {{ run['started_at_local'] }}</span>
       <span>结束 {{ run['ended_at_local'] }}</span>
-      <span>耗时 {{ '%.2f'|format(summary['duration_ms'] / 1000) }}s</span>
+      <span>耗时 {{ run_duration_text }}</span>
     </div>
     <div class="kpis">
       <span class="kpi passed">通过<strong>{{ summary['passed_steps'] }}</strong></span>
       <span class="kpi failed">失败<strong>{{ summary['failed_steps'] }}</strong></span>
       <span class="kpi error">错误<strong>{{ summary['error_steps'] }}</strong></span>
       <span class="kpi skipped">跳过<strong>{{ summary['skipped_steps'] }}</strong></span>
-      <span class="kpi">总步骤<strong>{{ summary['total_steps'] }}</strong></span>
+      <span class="kpi">总节点<strong>{{ summary['total_steps'] }}</strong></span>
     </div>
   </header>
 
@@ -129,245 +166,177 @@
   <div class="alert"><strong>运行错误：</strong>{{ run['error'] }}</div>
   {% endif %}
 
-  <h2>节点列表</h2>
-  <p class="hint">报告以节点为主；日志和请求只展示节点时间窗内的末尾固定条数，完整文件在 zip 内。</p>
+  <h2>节点 <span class="hint">共 {{ summary['total_steps'] }} 个</span></h2>
+  <p class="hint">
+    点击带 ▸ 的节点展开日志/请求/操作/截图/失败现场；失败节点默认展开。表头固定、列表内滚动，日志和请求按节点时间窗归类后只在这里出现一次，完整文件在 zip 内。
+  </p>
+  {% if network_domain_mode %}
+  <p class="hint">本次是域名模式：请求只记录 host / port / scheme，HTTPS 不解密，因此没有方法、接口和成功状态。</p>
+  {% endif %}
   {% if steps %}
-  <table class="node-list">
-    <thead>
-      <tr>
-        <th style="width:36px">#</th>
-        <th>节点</th>
-        <th style="width:66px">状态</th>
-        <th style="width:78px">耗时</th>
-        <th style="width:170px">时间段</th>
-        <th style="width:220px">证据</th>
-        <th>错误</th>
-      </tr>
-    </thead>
-    <tbody>
+  <div class="node-table">
+    <div class="node-scroll">
+      <div class="node-head">
+        <span></span><span class="c-idx">#</span><span>节点</span><span>状态</span><span>耗时 / 时间窗</span>
+      </div>
       {% for step in steps %}
-      <tr class="row-{{ step['status'] }}">
-        <td>{{ step['row_no'] }}</td>
-        <td>
-          <a
-            class="node-name"
-            href="#node-{{ step['row_no'] }}"
-            style="padding-left: {{ step['depth'] * 14 }}px"
-          >{% if step['depth'] %}<span class="sub-script-branch">↳</span>{% endif %}{{ step['name'] }}</a>
-          {% if step['sub_script_name'] %}<span class="sub-script-name">{{ step['sub_script_name'] }}</span>{% endif %}
-          <div class="node-meta" style="padding-left: {{ step['depth'] * 14 }}px">
-            <code>{{ step['step_id'] }}</code> · {{ step['type'] }}
-          </div>
-        </td>
-        <td><span class="status {{ step['status'] }}">{{ step['status'] }}</span></td>
-        <td>{{ step['duration_ms'] }}ms</td>
-        <td class="sub">
-          {{ step['started_at_local'] }}{% if step['ended_at_local'] != '-' %} → {{ step['ended_at_local'] }}{% endif %}
-        </td>
-        <td>
-          <div class="evidence-counts">
-            {% if step['timeline_logcat_count'] %}<span>日志 <b>{{ step['timeline_logcat_count'] }}</b></span>{% endif %}
-            {% if step['timeline_network_count'] %}<span>请求 <b>{{ step['timeline_network_count'] }}</b></span>{% endif %}
-            {% if step['timeline_events_count'] %}<span>操作 <b>{{ step['timeline_events_count'] }}</b></span>{% endif %}
-            {% if step['screenshots'] %}<span>截图 <b>{{ step['screenshots'] | length }}</b></span>{% endif %}
-            {% if not step['timeline_logcat_count'] and not step['timeline_network_count'] and not step['timeline_events_count'] and not step['screenshots'] %}
-            <span class="empty">—</span>
+        {% if step['has_detail'] %}
+        <details class="node-item" id="node-{{ step['row_no'] }}" {% if step['status'] in ['failed', 'error'] %}open{% endif %}>
+          <summary class="node-line row-{{ step['status'] }}">{{ node_line(step) }}</summary>
+          <div class="node-body">
+            {% if step['timeline_network'] %}
+            <div class="block">
+              <div class="block-head">
+                请求（共 {{ step['timeline_network_count'] }} 条，显示末尾 {{ step['timeline_network'] | length }} 条）
+                {% if run_network_file %} · <a href="{{ run_network_file }}">完整域名文件</a>{% endif %}
+              </div>
+              <div class="table-scroll">
+                <table class="compact">
+                  <thead>
+                    <tr>
+                      <th style="width:190px">时间</th>
+                      <th>域名</th>
+                      <th style="width:70px">端口</th>
+                      <th style="width:64px">协议</th>
+                      {% if network_http_meta %}
+                      <th style="width:64px">方法</th>
+                      <th>接口</th>
+                      <th style="width:64px">状态</th>
+                      {% endif %}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {% for record in step['timeline_network'] %}
+                    <tr>
+                      <td>{{ record['ts_short'] }}</td>
+                      <td>{{ record['host'] }}</td>
+                      <td>{{ record['port'] }}</td>
+                      <td>{{ record['scheme'] }}</td>
+                      {% if network_http_meta %}
+                      <td>{{ record.get('method') or '—' }}</td>
+                      <td>{{ record.get('path') or '—' }}</td>
+                      <td>
+                        {% set code = record.get('status') %}
+                        {% if code is not none %}
+                        <span class="status-code {{ 'ok' if code < 400 else 'bad' }}">{{ code }}</span>
+                        {% else %}—{% endif %}
+                      </td>
+                      {% endif %}
+                    </tr>
+                    {% endfor %}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            {% endif %}
+
+            {% if step['timeline_logcat'] %}
+            <div class="block">
+              <div class="block-head">
+                日志（共 {{ step['timeline_logcat_count'] }} 行，显示末尾 {{ step['timeline_logcat'] | length }} 行）
+                {% if run_logcat_file %} · <a href="{{ run_logcat_file }}">完整 logcat</a>{% endif %}
+              </div>
+              <pre class="logcat">{% for item in step['timeline_logcat'] %}{{ item['ts_short'] }} {{ item['level'] }}/{{ item['tag'] }}: {{ item['text'] }}
+{% endfor %}</pre>
+            </div>
+            {% endif %}
+
+            {% if step['timeline_events'] %}
+            <div class="block">
+              <div class="block-head">操作事件（{{ step['timeline_events_count'] }}）</div>
+              <ul class="events">
+                {% for item in step['timeline_events'] %}
+                <li><span class="event-ts">{{ item['ts'] }}</span> · <code>{{ item['label'] }}</code> {{ item['text'] }}</li>
+                {% endfor %}
+              </ul>
+            </div>
+            {% endif %}
+
+            {% if step['screenshots'] %}
+            <div class="shots">
+              {% for file in step['screenshots'] %}
+              <div class="shot">
+                <a href="{{ file }}"><img src="{{ file }}" alt="截图：{{ step['name'] }}" loading="lazy" /></a>
+                <div class="caption">{{ file }}</div>
+              </div>
+              {% endfor %}
+            </div>
+            {% endif %}
+
+            {% if step['evidence'] %}
+            <div class="block">
+              <div class="block-head">失败现场文件</div>
+              <div class="evidence-links">
+                {% for item in step['evidence'] %}
+                <a href="{{ item['file'] }}">
+                  {% if item['kind'] == 'logcat' %}日志{% else %}域名{% endif %} · {{ item['name'] }}
+                  {% if item['kind'] == 'logcat' %}（{{ item['lines'] }} 行）{% else %}（{{ item['records'] }} 条）{% endif %}
+                </a>
+                {% endfor %}
+              </div>
+              {% for item in step['evidence'] %}
+                {% if item['kind'] == 'logcat' and item['preview'] %}
+                <details style="margin-top:6px">
+                  <summary class="hint">日志末尾（{{ item['preview'] | length }} 行 / 共 {{ item['lines'] }} 行）</summary>
+                  <pre class="logcat" style="margin-top:6px">{% for line in item['preview'] %}{{ line }}
+{% endfor %}</pre>
+                </details>
+                {% elif item['kind'] == 'network' and item['preview'] %}
+                <details style="margin-top:6px">
+                  <summary class="hint">域名末尾（{{ item['preview'] | length }} 条 / 共 {{ item['records'] }} 条）</summary>
+                  <div class="table-scroll" style="margin-top:6px">
+                    <table class="compact">
+                      <thead><tr><th>时间</th><th>域名</th><th>端口</th><th>协议</th></tr></thead>
+                      <tbody>
+                        {% for record in item['preview'] %}
+                        <tr><td>{{ record['ts_short'] }}</td><td>{{ record['host'] }}</td><td>{{ record['port'] }}</td><td>{{ record['scheme'] }}</td></tr>
+                        {% endfor %}
+                      </tbody>
+                    </table>
+                  </div>
+                </details>
+                {% endif %}
+              {% endfor %}
+            </div>
             {% endif %}
           </div>
-        </td>
-        <td class="error-text">{{ step['error'] or '' }}</td>
-      </tr>
+        </details>
+        {% else %}
+        <div class="node-line row-{{ step['status'] }}">{{ node_line(step) }}</div>
+        {% endif %}
       {% endfor %}
-    </tbody>
-  </table>
+    </div>
+  </div>
   {% else %}
   <p class="empty">没有步骤结果。</p>
   {% endif %}
 
-  <h2>节点详情</h2>
-  {% if steps | selectattr('has_detail') | list %}
-  <p class="hint">请求和日志按节点时间窗归类；失败节点默认展开，其余节点点击展开。</p>
-  {% for step in steps if step['has_detail'] %}
-  <details id="node-{{ step['row_no'] }}" class="node" {% if step['status'] in ['failed', 'error'] %}open{% endif %}>
-    <summary>
-      <span class="idx">{% if step['depth'] %}↳{% else %}#{{ step['row_no'] }}{% endif %}</span>
-      <strong>{{ step['name'] }}</strong>
-      {% if step['sub_script_name'] %}<span class="sub-script-name">{{ step['sub_script_name'] }}</span>{% endif %}
-      <span class="status {{ step['status'] }}">{{ step['status'] }}</span>
-      <span class="window">
-        {{ step['started_at_local'] }}{% if step['ended_at_local'] != '-' %} → {{ step['ended_at_local'] }}{% endif %}
-        · {{ step['duration_ms'] }}ms
-      </span>
-      <span class="counts">
-        {% if step['timeline_network_count'] %}请求 {{ step['timeline_network_count'] }}{% endif %}
-        {% if step['timeline_network_count'] and step['timeline_logcat_count'] %} · {% endif %}
-        {% if step['timeline_logcat_count'] %}日志 {{ step['timeline_logcat_count'] }}{% endif %}
-        {% if step['timeline_events_count'] %} · 操作 {{ step['timeline_events_count'] }}{% endif %}
-        {% if step['screenshots'] %} · 截图 {{ step['screenshots'] | length }}{% endif %}
-      </span>
-    </summary>
-    <div class="node-body">
-      {% if step['error'] %}
-      <div class="error-text" style="margin-top:8px">{{ step['error'] }}</div>
-      {% endif %}
-
-      {% if step['timeline_network'] %}
-      <div class="block">
-        <div class="block-head">
-          请求（共 {{ step['timeline_network_count'] }} 条，显示末尾 {{ step['timeline_network'] | length }} 条）
-          {% if run_network_file %} · <a href="{{ run_network_file }}">完整域名文件</a>{% endif %}
-        </div>
-        <div class="table-scroll">
-          <table class="compact">
-            <thead>
-              <tr>
-                <th style="width:190px">时间</th>
-                <th>域名</th>
-                <th style="width:70px">端口</th>
-                <th style="width:64px">协议</th>
-                {% if network_http_meta %}
-                <th style="width:64px">方法</th>
-                <th>接口</th>
-                <th style="width:64px">状态</th>
-                {% endif %}
-              </tr>
-            </thead>
-            <tbody>
-              {% for record in step['timeline_network'] %}
-              <tr>
-                <td>{{ record['ts'] }}</td>
-                <td>{{ record['host'] }}</td>
-                <td>{{ record['port'] }}</td>
-                <td>{{ record['scheme'] }}</td>
-                {% if network_http_meta %}
-                <td>{{ record.get('method') or '—' }}</td>
-                <td>{{ record.get('path') or '—' }}</td>
-                <td>
-                  {% set code = record.get('status') %}
-                  {% if code is not none %}
-                  <span class="status-code {{ 'ok' if code < 400 else 'bad' }}">{{ code }}</span>
-                  {% else %}—{% endif %}
-                </td>
-                {% endif %}
-              </tr>
-              {% endfor %}
-            </tbody>
-          </table>
-        </div>
-        {% if not network_http_meta %}
-        <p class="hint">当前是域名模式：只记录 host / port / scheme，HTTPS 不解密，因此没有接口、方法、成功状态。</p>
-        {% endif %}
-      </div>
-      {% endif %}
-
-      {% if step['timeline_logcat'] %}
-      <div class="block">
-        <div class="block-head">
-          日志（共 {{ step['timeline_logcat_count'] }} 行，显示末尾 {{ step['timeline_logcat'] | length }} 行）
-          {% if run_logcat_file %} · <a href="{{ run_logcat_file }}">完整 logcat</a>{% endif %}
-        </div>
-        <pre class="logcat">{% for item in step['timeline_logcat'] %}{{ item['ts'] }} {{ item['level'] }}/{{ item['tag'] }}: {{ item['text'] }}
-{% endfor %}</pre>
-      </div>
-      {% endif %}
-
-      {% if step['timeline_events'] %}
-      <div class="block">
-        <div class="block-head">操作事件（{{ step['timeline_events_count'] }}）</div>
-        <ul class="events">
-          {% for item in step['timeline_events'] %}
-          <li>{{ item['ts'] }} · <code>{{ item['event_type'] }}</code> {{ item['text'] }}</li>
-          {% endfor %}
-        </ul>
-      </div>
-      {% endif %}
-
-      {% if step['screenshots'] %}
-      <div class="shots">
-        {% for file in step['screenshots'] %}
-        <div class="shot">
-          <a href="{{ file }}"><img src="{{ file }}" alt="截图：{{ step['name'] }}" loading="lazy" /></a>
-          <div class="caption">{{ file }}</div>
-        </div>
-        {% endfor %}
-      </div>
-      {% endif %}
-
-      {% if step['evidence'] %}
-      <div class="block">
-        <div class="block-head">失败现场文件</div>
-        <div class="evidence-links">
-          {% for item in step['evidence'] %}
-          <a href="{{ item['file'] }}">
-            {{ item['kind'] }} · {{ item['name'] }}
-            {% if item['kind'] == 'logcat' %}（{{ item['lines'] }} 行）{% else %}（{{ item['records'] }} 条域名）{% endif %}
-          </a>
-          {% endfor %}
-        </div>
-        {% for item in step['evidence'] %}
-          {% if item['kind'] == 'logcat' and item['preview'] %}
-          <details style="margin-top:6px">
-            <summary class="hint">logcat 末尾（{{ item['preview'] | length }} 行 / 共 {{ item['lines'] }} 行）</summary>
-            <pre class="logcat" style="margin-top:6px">{% for line in item['preview'] %}{{ line }}
-{% endfor %}</pre>
-          </details>
-          {% elif item['kind'] == 'network' and item['preview'] %}
-          <details style="margin-top:6px">
-            <summary class="hint">域名末尾（{{ item['preview'] | length }} 条 / 共 {{ item['records'] }} 条）</summary>
-            <div class="table-scroll" style="margin-top:6px">
-              <table class="compact">
-                <thead><tr><th>时间</th><th>域名</th><th>端口</th><th>协议</th></tr></thead>
-                <tbody>
-                  {% for record in item['preview'] %}
-                  <tr><td>{{ record['ts'] }}</td><td>{{ record['host'] }}</td><td>{{ record['port'] }}</td><td>{{ record['scheme'] }}</td></tr>
-                  {% endfor %}
-                </tbody>
-              </table>
-            </div>
-          </details>
-          {% endif %}
-        {% endfor %}
-      </div>
-      {% endif %}
-    </div>
-  </details>
-  {% endfor %}
-  {% else %}
-  <p class="empty">没有可归到节点时间窗的日志/请求/操作。请确认脚本里开启了 logcat / 域名抓包。</p>
-  {% endif %}
-
-  <details class="merged">
-    <summary>全局时间线（辅助排查）：共 {{ timeline_total }} 条（logcat {{ timeline_counts['logcat'] }} 行 / 域名 {{ timeline_counts['network'] }} 条 / 操作 {{ timeline_counts['event'] }} 条）</summary>
-    {% if timeline %}
-    <p class="hint">按时间排序，显示前 {{ timeline | length }} 条；已归到节点 {{ timeline_counts['assigned'] }} 条，节点外 {{ timeline_counts['unassigned'] }} 条。</p>
-    <div class="table-scroll">
+  <h2>节点外记录 <span class="hint">辅助排查</span></h2>
+  <p class="hint">
+    只列出落在所有节点时间窗之外的日志/请求/操作{% if unassigned_total %}（共 {{ unassigned_total }} 条{% if unassigned_total > unassigned | length %}，显示前 {{ unassigned | length }} 条{% endif %}）{% endif %}；
+    已归入各节点的记录只在对应节点的明细里出现一次。完整 logcat / 域名文件见 zip 包。
+  </p>
+  {% if unassigned %}
+  <details class="aux-box">
+    <summary class="hint">展开 {{ unassigned | length }} 条（共 {{ unassigned_total }} 条）</summary>
+    <div class="table-scroll" style="margin-top:6px">
       <table class="timeline">
-        <thead><tr><th style="width:150px">时间</th><th style="width:170px">节点</th><th style="width:70px">类型</th><th>内容</th></tr></thead>
+        <thead><tr><th style="width:96px">时间</th><th style="width:64px">类型</th><th>内容</th></tr></thead>
         <tbody>
-          {% for item in timeline %}
-          <tr class="timeline-{{ item['kind'] }}">
+          {% for item in unassigned %}
+          <tr>
             <td>{{ item['ts'] }}</td>
-            <td>{% if item['step_index'] %}#{{ item['step_index'] }} {{ item['step_name'] }}{% else %}<span class="empty">节点外</span>{% endif %}</td>
-            <td>{{ item['kind'] }}</td>
-            <td class="content">
-              {% if item['kind'] == 'logcat' %}<span class="level {{ item['level'] }}">{{ item['level'] }}</span><code>{{ item['tag'] }}</code> {{ item['text'] }}
-              {% elif item['kind'] == 'network' %}
-                <code>{{ item['host'] }}:{{ item['port'] }}{% if item.get('path') %}{{ item['path'] }}{% endif %}</code>
-                {% if item.get('method') %}{{ item['method'] }}{% endif %}
-                {% if item.get('status') is not none %} {{ item['status'] }}{% endif %}
-                {{ item['scheme'] }}
-              {% elif item['kind'] == 'event' %}<code>{{ item['event_type'] }}</code> {{ item['text'] }}
-              {% else %}{{ item['text'] }}{% endif %}
-            </td>
+            <td>{{ item['kind_label'] }}</td>
+            <td class="content">{{ item['text'] }}</td>
           </tr>
           {% endfor %}
         </tbody>
       </table>
     </div>
-    {% else %}
-    <p class="empty">没有 logcat / 域名 / 操作记录。</p>
-    {% endif %}
   </details>
+  {% else %}
+  <p class="empty">没有节点外记录。</p>
+  {% endif %}
 
   {% if videos %}
   <h2>视频</h2>

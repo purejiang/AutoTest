@@ -43,9 +43,49 @@ _EVIDENCE_KINDS = {"logcat", "network"}
 _FAILED_STATUSES = {"failed", "error"}
 _PREVIEW_LOG_LINES = 80
 _PREVIEW_NETWORK_RECORDS = 50
+# 节点路径分隔符：脚本内节点 id 不会含控制字符，用它拼接路径以区分不同脚本的同名节点。
+_NODE_PATH_SEP = "\x00"
 # 报告里每个节点默认只放末尾固定行数；完整文件仍在 zip 内。
 _STEP_LOG_PREVIEW_LINES = 80
 _STEP_NETWORK_PREVIEW_RECORDS = 50
+# 报告展示：状态/事件中文文案；节点内不再重复渲染“节点生命周期”事件（列表行已表达）。
+_STATUS_LABELS = {
+    "queued": "排队中",
+    "running": "运行中",
+    "paused": "已暂停",
+    "stopping": "停止中",
+    "stopped": "已停止",
+    "succeeded": "成功",
+    "failed": "失败",
+    "aborted": "已中止",
+    "interrupted": "已中断",
+    "passed": "通过",
+    "error": "错误",
+    "skipped": "跳过",
+}
+_EVENT_LABELS = {
+    "sub_script_started": "子脚本",
+    "when_started": "条件检查",
+    "when_result": "条件结果",
+    "step_retry": "重试",
+    "assert_result": "断言",
+    "log": "日志",
+    "screenshot": "截图",
+    "manual_intervention": "人工操作",
+    "run_paused": "暂停",
+    "run_resumed": "继续",
+    "run_stopped": "停止",
+}
+_HIDDEN_NODE_EVENTS = {
+    "step_started",
+    "step_finished",
+    "step_skipped",
+    "sub_script_started",
+    "run_started",
+    "run_finished",
+    "run_state",
+}
+_KIND_LABELS = {"logcat": "日志", "network": "域名", "event": "操作"}
 
 
 # ================================================================ 小工具
@@ -103,36 +143,145 @@ def _sub_script_meta(step: StepResult) -> dict[str, Any] | None:
     return meta
 
 
+def _parent_path(meta: dict[str, Any]) -> list[str]:
+    raw = meta.get("parent_path")
+    if not isinstance(raw, list):
+        return []
+    return [str(part) for part in raw if isinstance(part, str) and str(part)]
+
+
+def _step_path(step: StepResult) -> str:
+    """节点在本次运行里的完整路径（root 节点就是 step_id）。
+
+    节点 id 只在单个脚本内唯一；不同脚本的同名节点必须靠路径区分，否则子节点会挂错父节点。
+    """
+    meta = _sub_script_meta(step)
+    parts = _parent_path(meta) if meta is not None else []
+    return _NODE_PATH_SEP.join([*parts, str(step.step_id)])
+
+
 def _ordered_steps(steps: list[StepResult]) -> list[tuple[StepResult, int, str | None]]:
-    """父节点在前，子脚本内部节点紧跟父节点；旧运行无元数据时保持原顺序。"""
+    """父节点在前，子脚本内部节点紧跟父节点；旧运行无路径元数据时按 depth 回退。"""
     by_parent: dict[str, list[StepResult]] = {}
+    by_depth: dict[str, list[StepResult]] = {}
     roots: list[StepResult] = []
     for step in steps:
         meta = _sub_script_meta(step)
-        if meta is not None:
-            by_parent.setdefault(str(meta["parent_step_id"]), []).append(step)
-        else:
+        if meta is None:
             roots.append(step)
+            continue
+        parent_id = str(meta["parent_step_id"])
+        depth = int(meta.get("depth") or 1)
+        parent_path = _parent_path(meta)
+        if len(parent_path) == depth:
+            key = _NODE_PATH_SEP.join(parent_path)
+            by_parent.setdefault(key, []).append(step)
+        else:
+            by_depth.setdefault(f"{depth - 1}{_NODE_PATH_SEP}{parent_id}", []).append(step)
     ordered: list[tuple[StepResult, int, str | None]] = []
     seen: set[int] = set()
 
-    def visit(step: StepResult, depth: int, script_name: str | None) -> None:
+    def children_of(step: StepResult, depth: int) -> list[StepResult]:
+        children = by_parent.get(_step_path(step))
+        if children:
+            return children
+        return by_depth.get(f"{depth}{_NODE_PATH_SEP}{step.step_id}", [])
+
+    def visit(step: StepResult, depth: int) -> None:
         if int(step.id) in seen:
             return
         seen.add(int(step.id))
-        ordered.append((step, depth, script_name))
-        meta = _sub_script_meta(step)
-        for child in by_parent.get(step.step_id, []):
+        children = children_of(step, depth)
+        # 第三个字段给 sub_script 容器行用：它调用的子脚本名只显示一次，
+        # 子节点不再逐行重复同一个脚本名。
+        target_script: str | None = None
+        for child in children:
             child_meta = _sub_script_meta(child) or {}
-            visit(child, depth + 1, str(child_meta.get("script_name") or script_name or "") or None)
+            name = str(child_meta.get("script_name") or "")
+            if name:
+                target_script = name
+                break
+        ordered.append((step, depth, target_script))
+        for child in children:
+            visit(child, depth + 1)
 
     for step in roots:
-        visit(step, 0, None)
+        visit(step, 0)
     for step in steps:
         if int(step.id) not in seen:
             meta = _sub_script_meta(step) or {}
-            visit(step, int(meta.get("depth") or 1), str(meta.get("script_name") or "") or None)
+            visit(step, int(meta.get("depth") or 1))
     return ordered
+
+
+def _node_event_view(item: dict[str, Any]) -> dict[str, Any]:
+    """节点内事件只保留可读摘要：不再把 step_started/finished 的整段 payload 重复塞进报告。"""
+    event_type = str(item.get("event_type") or "")
+    payload = item.get("raw") if isinstance(item.get("raw"), dict) else {}
+    text = ""
+    if event_type == "sub_script_started":
+        name = payload.get("script_name") or payload.get("script_id") or "子脚本"
+        steps = payload.get("steps")
+        count = len(steps) if isinstance(steps, list) else 0
+        text = f"进入子脚本「{name}」" + (f"，共 {count} 个节点" if count else "")
+    elif event_type == "when_result":
+        text = str(payload.get("condition_summary") or payload.get("mode") or "")
+        met = payload.get("met")
+        if met is not None:
+            text = f"{text} · {'条件满足' if met else '条件未满足'}".strip(" ·")
+    elif event_type == "when_started":
+        text = str(payload.get("condition_summary") or payload.get("mode") or "")
+    elif event_type == "step_retry":
+        attempt = payload.get("attempt")
+        text = f"第 {attempt} 次尝试" if attempt else "重试"
+        error = payload.get("error")
+        if isinstance(error, dict) and error.get("message"):
+            text += f"：{error['message']}"
+    elif event_type == "assert_result":
+        kind = payload.get("kind") or "assert"
+        text = f"{kind} · {'通过' if payload.get('passed') else '失败'}"
+    elif event_type == "log":
+        text = str(payload.get("message") or "")
+    elif event_type == "screenshot":
+        text = str(payload.get("name") or "")
+    elif event_type == "manual_intervention":
+        text = str(payload.get("action") or payload.get("text") or "人工操作")
+    else:
+        text = str(item.get("text") or "")
+    text = " ".join(text.split())
+    if len(text) > 160:
+        text = text[:160] + "…"
+    return {
+        "ts": _clock_text(item.get("ts")),
+        "label": _EVENT_LABELS.get(event_type, event_type or "事件"),
+        "text": text or (event_type or "事件"),
+    }
+
+
+def _unassigned_view(item: dict[str, Any]) -> dict[str, Any]:
+    """节点外记录：每行一段可读文本，不再透出 JSON payload。"""
+    kind = str(item.get("kind") or "")
+    if kind == "logcat":
+        text = f"[{item.get('level') or '-'}] {item.get('tag') or ''}: {item.get('text') or ''}"
+    elif kind == "network":
+        target = f"{item.get('host') or ''}:{item.get('port') or ''}{item.get('path') or ''}"
+        extra = " ".join(
+            str(part)
+            for part in (item.get("method"), item.get("status"), item.get("scheme"))
+            if part not in (None, "")
+        )
+        text = f"{target} {extra}".strip()
+    else:
+        view = _node_event_view(item)
+        text = f"{view['label']} {view['text']}"
+    text = " ".join(text.split())
+    if len(text) > 200:
+        text = text[:200] + "…"
+    return {
+        "ts": _clock_text(item.get("ts")),
+        "kind_label": _KIND_LABELS.get(kind, kind or "事件"),
+        "text": text,
+    }
 
 
 def _resolve_artifact_path(artifact: Artifact) -> Path | None:
@@ -172,16 +321,73 @@ def _error_detail(error: Any) -> str:
     return _error_message(error)
 
 
-def _display_time(value: str | None) -> str:
+def _parse_dt(value: str | None) -> datetime | None:
     if not value:
-        return "-"
+        return None
     try:
         parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     except ValueError:
-        return str(value)
+        return None
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=UTC)
+    return parsed
+
+
+def _display_time(value: str | None) -> str:
+    parsed = _parse_dt(value)
+    if parsed is None:
+        return "-" if not value else str(value)
     return parsed.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _clock_text(value: str | None) -> str:
+    """只显示本地时分秒（日期在报告头/跨天时补出）。"""
+    parsed = _parse_dt(value)
+    if parsed is None:
+        return "—"
+    return parsed.astimezone().strftime("%H:%M:%S")
+
+
+def _clock_ms(value: str | None) -> str:
+    parsed = _parse_dt(value)
+    if parsed is None:
+        return "—"
+    local = parsed.astimezone()
+    return f"{local.strftime('%H:%M:%S')}.{local.microsecond // 1000:03d}"
+
+
+def _time_window(started_at: str | None, ended_at: str | None) -> str:
+    """节点时间窗：同日用 HH:MM:SS，跨天补 MM-DD，避免每行重复完整日期。"""
+    start = _parse_dt(started_at)
+    if start is None:
+        return "—"
+    start_local = start.astimezone()
+    end = _parse_dt(ended_at)
+    if end is None:
+        return f"{start_local.strftime('%H:%M:%S')} → —"
+    end_local = end.astimezone()
+    if end_local.date() != start_local.date():
+        return (
+            f"{start_local.strftime('%m-%d %H:%M:%S')} → "
+            f"{end_local.strftime('%m-%d %H:%M:%S')}"
+        )
+    return f"{start_local.strftime('%H:%M:%S')} → {end_local.strftime('%H:%M:%S')}"
+
+
+def _duration_text(ms: Any) -> str:
+    try:
+        total = max(0, int(ms or 0))
+    except (TypeError, ValueError):
+        return "—"
+    if total < 1000:
+        return f"{total} ms"
+    if total < 60_000:
+        return f"{total / 1000:.1f} s"
+    minutes, seconds = divmod(total // 1000, 60)
+    if minutes < 60:
+        return f"{minutes}m {seconds}s"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h {minutes}m"
 
 
 def _run_view(run: Run) -> dict[str, Any]:
@@ -243,7 +449,9 @@ def _evidence_view(artifact: Artifact, source: Path, arcname: str) -> dict[str, 
     else:
         preview, total = _read_network(source)
         entry["records"] = total
-        entry["preview"] = preview
+        entry["preview"] = [
+            {**record, "ts_short": _clock_ms(record.get("ts"))} for record in preview
+        ]
     return entry
 
 
@@ -448,7 +656,21 @@ def build_report(run_id: int, include_video: bool = False) -> dict[str, Any]:
         step_timeline = timeline_steps.get(int(step.id), {})
         step_logcat = step_timeline.get("logcat", [])
         step_network = step_timeline.get("network", [])
-        step_events = step_timeline.get("event", [])
+        node_events = [
+            item
+            for item in step_timeline.get("event", [])
+            if str(item.get("event_type") or "") not in _HIDDEN_NODE_EVENTS
+        ]
+        screenshots = screenshot_map.get(step.id, [])
+        evidence = evidence_map.get(step.id, [])
+        logcat_preview = [
+            {**item, "ts_short": _clock_ms(item.get("ts"))}
+            for item in step_logcat[-_STEP_LOG_PREVIEW_LINES:]
+        ]
+        network_preview = [
+            {**item, "ts_short": _clock_ms(item.get("ts"))}
+            for item in step_network[-_STEP_NETWORK_PREVIEW_RECORDS:]
+        ]
         steps_view.append(
             {
                 "index": step.step_index,
@@ -459,30 +681,22 @@ def build_report(run_id: int, include_video: bool = False) -> dict[str, Any]:
                 "name": step.step_name or step.step_id,
                 "type": step.step_type,
                 "status": step.status,
-                "started_at": step.started_at,
-                "ended_at": step.ended_at,
-                "started_at_local": _display_time(step.started_at),
-                "ended_at_local": _display_time(step.ended_at),
+                "status_label": _STATUS_LABELS.get(step.status, step.status),
                 "duration_ms": step.duration_ms,
+                "duration_text": _duration_text(step.duration_ms),
+                "time_window": _time_window(step.started_at, step.ended_at),
                 "attempts": step.attempts,
                 "error": _error_message(step.error),
-                "output": step.output,
-                "sub_script": (step.output or {}).get("sub_script") if isinstance(step.output, dict) else None,
-                "screenshots": screenshot_map.get(step.id, []),
-                "evidence": evidence_map.get(step.id, []),
-                "timeline_logcat": step_logcat[-_STEP_LOG_PREVIEW_LINES:],
+                "screenshots": screenshots,
+                "evidence": evidence,
+                "timeline_logcat": logcat_preview,
                 "timeline_logcat_count": len(step_logcat),
-                "timeline_network": step_network[-_STEP_NETWORK_PREVIEW_RECORDS:],
+                "timeline_network": network_preview,
                 "timeline_network_count": len(step_network),
-                "timeline_events": step_events[-50:],
-                "timeline_events_count": len(step_events),
+                "timeline_events": [_node_event_view(item) for item in node_events[-50:]],
+                "timeline_events_count": len(node_events),
                 "has_detail": bool(
-                    step_logcat
-                    or step_network
-                    or step_events
-                    or screenshot_map.get(step.id)
-                    or evidence_map.get(step.id)
-                    or step.error
+                    step_logcat or step_network or node_events or screenshots or evidence
                 ),
             }
         )
@@ -498,8 +712,23 @@ def build_report(run_id: int, include_video: bool = False) -> dict[str, Any]:
         for step in steps_view
         for item in step.get("timeline_network", [])
     )
+    # 域名模式的解释只出现一次（之前每个有请求的节点都重复一遍）。
+    network_domain_mode = (
+        any(step["timeline_network_count"] for step in steps_view) and not network_http_meta
+    )
+    # 节点生命周期事件（step_started/finished 等）已由节点行表达，不再在“节点外记录”里重复。
+    unassigned_entries = [
+        item
+        for item in timeline["unassigned"]
+        if not (
+            item.get("kind") == "event"
+            and str(item.get("event_type") or "") in _HIDDEN_NODE_EVENTS
+        )
+    ]
     html = _ENV.get_template("report.html").render(
         run=_run_view(run),
+        run_status_label=_STATUS_LABELS.get(run.status, run.status),
+        run_duration_text=_duration_text(duration_ms),
         summary=summary,
         steps=steps_view,
         videos=[
@@ -513,9 +742,9 @@ def build_report(run_id: int, include_video: bool = False) -> dict[str, Any]:
         run_logcat_file=run_logcat_file,
         run_network_file=run_network_file,
         network_http_meta=network_http_meta,
-        timeline=timeline["timeline"][:500],
-        timeline_total=len(timeline["timeline"]),
-        timeline_counts=timeline["counts"],
+        network_domain_mode=network_domain_mode,
+        unassigned=[_unassigned_view(item) for item in unassigned_entries[:300]],
+        unassigned_total=len(unassigned_entries),
     )
     junit = _junit_xml(run, steps, summary, evidence_map)
     steps_json = json.dumps(
