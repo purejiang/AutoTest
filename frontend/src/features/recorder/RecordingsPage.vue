@@ -15,6 +15,7 @@ import {
 import { notifyBulkDeleteResult } from '@/lib/bulk'
 import StatusTag from '@/components/StatusTag.vue'
 import CreateRecordingDialog from './CreateRecordingDialog.vue'
+import { parseRecordingVideoMeta } from './lib/recordingVideo'
 import Notice from '@/components/Notice.vue'
 
 type ModeFilter = 'all' | RecordingMode
@@ -53,6 +54,35 @@ const emptyDescription = computed(() => {
   if (modeFilter.value === 'web') return '还没有镜像录制，使用上方「去控制台录制」开始。'
   return '还没有录制草稿，使用上方「新建真机录制」或「去控制台录制」开始。'
 })
+
+function videoStatusOf(recording: Recording): string | null {
+  const meta = parseRecordingVideoMeta(recording)
+  if (!meta) return null
+  if (meta.segments.length > 0) return meta.status === 'partial' ? '部分' : '可回放'
+  switch (meta.status) {
+    case 'recording':
+      return '录屏中'
+    case 'paused':
+      return '暂停'
+    case 'failed':
+      return '失败'
+    case 'skipped':
+    case 'disabled':
+      return '未录屏'
+    case 'deleted':
+      return '已删除'
+    case 'disk_full':
+      return '磁盘满'
+    case 'capped':
+      return '达上限'
+    default:
+      return '准备中'
+  }
+}
+
+function videoSegmentsOf(recording: Recording): number {
+  return parseRecordingVideoMeta(recording)?.segments.length ?? 0
+}
 
 function isSelectableRecording(recording: Recording): boolean {
   return recording.status === 'stopped'
@@ -150,8 +180,8 @@ async function remove(recording: Recording): Promise<void> {
     <div class="recording-notice">
       <el-icon><InfoFilled /></el-icon>
       <span>
-        这里只列出<strong>操作录制</strong>（镜像录制 / 真机录制）；视频录屏不在此保存，
-        <strong>刷新页面即丢失</strong>。
+        这里列出<strong>操作录制</strong>（镜像录制 / 真机录制）；勾选「同时录屏」的视频会随录制保存，
+        在详情页回放。控制台里浏览器手动录制的视频仍是临时的，<strong>刷新页面即丢失</strong>。
       </span>
     </div>
 
@@ -233,6 +263,14 @@ async function remove(recording: Recording): Promise<void> {
         <el-table-column label="事件" width="70">
           <template #default="{ row }">{{ row.event_count ?? 0 }}</template>
         </el-table-column>
+        <el-table-column label="视频" width="104">
+          <template #default="{ row }">
+            <StatusTag v-if="videoStatusOf(row)" :tone="videoSegmentsOf(row) > 0 ? 'green' : 'gray'">
+              {{ videoStatusOf(row) }}
+            </StatusTag>
+            <span v-else class="muted small">—</span>
+          </template>
+        </el-table-column>
         <el-table-column label="开始时间" width="130">
           <template #default="{ row }"><span class="small muted">{{ formatShortDateTime(row.started_at) }}</span></template>
         </el-table-column>
@@ -275,7 +313,7 @@ async function remove(recording: Recording): Promise<void> {
           :page-size="PAGE_SIZE"
           :total="total"
           layout="prev, pager, next"
-          small
+          size="small"
           background
         />
       </div>

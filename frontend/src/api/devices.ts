@@ -275,6 +275,7 @@ export function useDeviceApps(
 }
 
 /** 截图是二进制 PNG，返回 Blob 由调用方转 objectURL。 */
+/** 只读目标探测：一次 dump 解析多个 target 的落点（脚本编辑器预览用）。 */
 export function useDeviceScreenshot(
   serial: MaybeRefOrGetter<string | null | undefined>,
   options: {

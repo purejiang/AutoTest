@@ -78,8 +78,6 @@ const filteredNodes = computed(() => {
 
 const truncated = computed(() => filteredNodes.value.length > MAX_OVERLAY_BOXES)
 
-const expandedKeys = computed(() => tree.value.flat.filter((item) => item.depth < 2).map((item) => item.key))
-
 function pruneRows(items: InspectorNode[], maxDepth: number): InspectorTreeRow[] {
   return items.map((item) => ({
     key: item.key,
@@ -249,6 +247,17 @@ const selectedNode = computed(() =>
   selectedKey.value ? (nodeByKey.value.get(selectedKey.value) ?? null) : null,
 )
 
+// 默认展开前两层；点截图选中的深层节点要把整条祖先链一起展开，树才会显示/滚到它。
+const expandedKeys = computed<string[]>(() => {
+  const keys = new Set(tree.value.flat.filter((item) => item.depth < 2).map((item) => item.key))
+  let current = selectedNode.value
+  while (current?.parentKey) {
+    keys.add(current.parentKey)
+    current = nodeByKey.value.get(current.parentKey) ?? null
+  }
+  return [...keys]
+})
+
 function flagsOf(node: HierarchyNode | undefined): string {
   if (!node) return ''
   const flags: string[] = []
@@ -339,7 +348,12 @@ function onOverlayClick(event: MouseEvent): void {
     return
   }
   const chain = chainAt(tree.value, point.x, point.y)
-  selectedKey.value = chain.length > 0 ? chain[chain.length - 1].key : null
+  const node = chain.length > 0 ? chain[chain.length - 1] : null
+  selectedKey.value = node?.key ?? null
+  if (node && node.depth > maxDepthShown.value) {
+    depthChosen.value = true
+    maxDepthShown.value = node.depth
+  }
 }
 
 function onOverlayDblClick(event: MouseEvent): void {
@@ -480,7 +494,6 @@ function onTreeLeave(): void {
 const modeHint = computed(() =>
   props.mode === 'pick' ? '单击截图拾取 · 双击直接采用推荐' : '悬停看信息 · 点击选中 · 树与图联动',
 )
-
 </script>
 
 <template>
@@ -895,5 +908,4 @@ const modeHint = computed(() =>
     grid-template-columns: minmax(0, 1fr);
   }
 }
-
 </style>

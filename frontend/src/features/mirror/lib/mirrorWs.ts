@@ -29,6 +29,10 @@ export interface MirrorHello {
   pps_b64?: string
   /** **已算过缩放的**实际长边（= max(编码宽, 编码高)），不是设置页的上限；不要直接和 scrcpy.max_size 比较 */
   max_size?: number
+  /** 新后端：设备当前显示方向尺寸 + 显示方向 crop 矩形 [x,y,w,h] */
+  display_width?: number
+  display_height?: number
+  crop_rect?: number[]
   /** 新后端：按设备长边缩放百分比；configured_max_size 是用户设置的上限 */
   scale_pct?: number
   configured_max_size?: number
@@ -51,6 +55,9 @@ export interface MirrorConfigControl {
   scale_pct?: number
   /** 本次启动时设置页的上限；老后端没有 */
   configured_max_size?: number
+  display_width?: number
+  display_height?: number
+  crop_rect?: number[]
   max_fps?: number
   video_bit_rate?: number
   [key: string]: unknown
@@ -76,13 +83,39 @@ export interface MirrorStatsControl {
   [key: string]: unknown
 }
 
+export interface MirrorPointerPoint {
+  nx: number
+  ny: number
+  dt_ms?: number
+}
+
+/** 脚本执行触控回显（server -> client，v0.2.8 additive）。 */
+export interface MirrorPointerControl {
+  kind: 'pointer'
+  source?: string
+  action?: 'tap' | 'long_press' | 'swipe' | 'drag' | string
+  step_id?: string | null
+  nx?: number
+  ny?: number
+  from?: MirrorPointerPoint
+  to?: MirrorPointerPoint
+  path?: MirrorPointerPoint[]
+  duration_ms?: number
+  [key: string]: unknown
+}
+
 export interface MirrorPongControl {
   kind: 'pong'
   [key: string]: unknown
 }
 
 export type MirrorControlMessage =
-  MirrorConfigControl | MirrorFlushControl | MirrorErrorControl | MirrorStatsControl | MirrorPongControl
+  | MirrorConfigControl
+  | MirrorFlushControl
+  | MirrorErrorControl
+  | MirrorStatsControl
+  | MirrorPointerControl
+  | MirrorPongControl
 
 export interface MirrorCloseInfo {
   code: number

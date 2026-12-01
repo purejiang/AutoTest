@@ -40,6 +40,31 @@ interface Ripple {
   kind: 'down' | 'up'
 }
 
+interface ScriptPoint {
+  x: number
+  y: number
+  /** 相对手势开始的毫秒偏移 */
+  t: number
+}
+
+export interface ScriptGestureInput {
+  action: 'tap' | 'long_press' | 'swipe' | 'drag'
+  nx?: number
+  ny?: number
+  from?: { nx: number; ny: number }
+  to?: { nx: number; ny: number }
+  path?: Array<{ nx: number; ny: number; dtMs?: number }>
+  durationMs?: number
+}
+
+interface ScriptAnimation {
+  action: ScriptGestureInput['action']
+  points: ScriptPoint[]
+  startedAt: number
+  durationMs: number
+  fadeMs: number
+}
+
 export interface TouchEffectRendererOptions {
   /** 松手后轨迹淡出时长（ms） */
   trailFadeMs?: number
@@ -72,6 +97,8 @@ export class TouchEffectRenderer {
   private tapEnabled = true
   private swipeEnabled = true
   private rippleEnabled = true
+  private scriptEnabled = true
+  private scriptAnimations: ScriptAnimation[] = []
   private destroyed = false
 
   constructor(canvas: HTMLCanvasElement, options: TouchEffectRendererOptions = {}) {
@@ -138,6 +165,67 @@ export class TouchEffectRenderer {
     }
   }
 
+  /** 脚本触控回显总闸：关闭后立即清掉正在播放的脚本手势，不影响用户手势。 */
+  setScriptEnabled(value: boolean): void {
+    if (this.destroyed || this.scriptEnabled === value) return
+    this.scriptEnabled = value
+    if (!value) {
+      this.scriptAnimations = []
+      if (!this.traces.length) this.paintEmpty()
+      else this.schedule()
+      return
+    }
+    if (this.scriptAnimations.length) this.schedule()
+  }
+
+  /**
+   * 播放一次脚本执行的触控回显（归一化坐标 0..1）。
+   * 颜色/标记与用户手势区分；只画在覆盖层，不发送任何输入。
+   */
+  playScriptGesture(input: ScriptGestureInput): void {
+    if (!this.enabled || !this.scriptEnabled || this.destroyed) return
+    if (this.cssWidth <= 0 || this.cssHeight <= 0) return
+    const toPx = (point: { nx: number; ny: number }): ScriptPoint => ({
+      x: point.nx * this.cssWidth,
+      y: point.ny * this.cssHeight,
+      t: 0,
+    })
+    let points: ScriptPoint[] = []
+    let durationMs = 0
+    if (input.action === 'tap' || input.action === 'long_press') {
+      if (typeof input.nx !== 'number' || typeof input.ny !== 'number') return
+      points = [toPx({ nx: input.nx, ny: input.ny })]
+      durationMs = input.action === 'tap' ? 460 : Math.max(650, input.durationMs ?? 800)
+    } else {
+      const raw: Array<{ nx: number; ny: number; dtMs?: number }> = input.path?.length
+        ? input.path
+        : input.from && input.to
+          ? [input.from, input.to]
+          : []
+      if (raw.length < 2) return
+      let elapsed = 0
+      const fallbackStep = Math.max(1, (input.durationMs ?? 300) / Math.max(1, raw.length - 1))
+      points = raw.map((point, index) => {
+        const dt = point.dtMs ?? (index === 0 ? 0 : fallbackStep)
+        elapsed += Math.max(0, dt)
+        return { ...toPx(point), t: index === 0 ? 0 : elapsed }
+      })
+      durationMs = Math.max(input.durationMs ?? 0, points[points.length - 1].t, 120)
+    }
+    const startedAt = nowMs()
+    this.scriptAnimations.push({
+      action: input.action,
+      points,
+      startedAt,
+      durationMs,
+      fadeMs: 520,
+    })
+    if (this.scriptAnimations.length > 24) {
+      this.scriptAnimations.splice(0, this.scriptAnimations.length - 24)
+    }
+    this.schedule()
+  }
+
   down(x: number, y: number): void {
     if (!this.enabled || this.destroyed) return
     const now = nowMs()
@@ -202,6 +290,7 @@ export class TouchEffectRenderer {
   clear(): void {
     this.traces = []
     this.ripples = []
+    this.scriptAnimations = []
     if (this.rafId) {
       if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this.rafId)
       this.rafId = 0
@@ -262,7 +351,147 @@ export class TouchEffectRenderer {
     }
     this.traces = alive
 
-    if (hasActive || this.traces.length > 0 || this.ripples.length > 0) this.schedule()
+    const hasScript = this.drawScriptAnimations(ctx, now)
+
+    if (hasActive || this.traces.length > 0 || this.ripples.length > 0 || hasScript) this.schedule()
+  }
+
+  private drawScriptAnimations(ctx: CanvasRenderingContext2D, now: number): boolean {
+    if (this.scriptAnimations.length === 0) return false
+    const alive: ScriptAnimation[] = []
+    for (const animation of this.scriptAnimations) {
+      const elapsed = Math.max(0, now - animation.startedAt)
+      if (elapsed > animation.durationMs + animation.fadeMs) continue
+      alive.push(animation)
+      if (elapsed > animation.durationMs + animation.fadeMs) continue
+      const fade = elapsed <= animation.durationMs
+        ? 1
+        : Math.max(0, 1 - (elapsed - animation.durationMs) / animation.fadeMs)
+      if (fade <= 0) continue
+      const head = this.scriptHead(animation, elapsed)
+      if (!head) continue
+      ctx.save()
+      ctx.globalAlpha = fade
+
+      if (animation.action === 'swipe' || animation.action === 'drag') {
+        // 完整路径淡淡铺底，已走过的一段用脚本强调色加粗。
+        this.drawScriptPath(ctx, animation.points, 'rgba(245, 158, 11, 0.25)', 5)
+        const traveled = animation.points.filter((point) => point.t <= elapsed)
+        if (lastPoint(traveled)?.x !== head.x || lastPoint(traveled)?.y !== head.y) {
+          traveled.push({ ...head, t: elapsed })
+        }
+        this.drawScriptPath(ctx, traveled, 'rgba(245, 158, 11, 0.9)', 4)
+      } else {
+        const phase = Math.min(1, elapsed / Math.max(1, animation.durationMs))
+        if (animation.action === 'long_press' && elapsed <= animation.durationMs) {
+          const pulse = 0.5 + 0.5 * Math.sin(elapsed / 160)
+          ctx.strokeStyle = 'rgba(245, 158, 11, 0.9)'
+          ctx.lineWidth = 2
+          ctx.beginPath()
+          ctx.arc(head.x, head.y, 15 + 4 * pulse, 0, Math.PI * 2)
+          ctx.stroke()
+        } else {
+          ctx.strokeStyle = 'rgba(245, 158, 11, 0.85)'
+          ctx.lineWidth = 2
+          ctx.beginPath()
+          ctx.arc(head.x, head.y, 8 + 18 * phase, 0, Math.PI * 2)
+          ctx.stroke()
+        }
+      }
+
+      ctx.fillStyle = 'rgba(245, 158, 11, 0.28)'
+      ctx.beginPath()
+      ctx.arc(head.x, head.y, 9, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.fillStyle = '#ffffff'
+      ctx.beginPath()
+      ctx.arc(head.x, head.y, 4.5, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.strokeStyle = 'rgba(180, 83, 9, 0.95)'
+      ctx.lineWidth = 1.5
+      ctx.stroke()
+
+      const label = '脚本'
+      ctx.font = '9px system-ui, -apple-system, sans-serif'
+      const labelWidth = ctx.measureText(label).width + 10
+      const labelX = Math.min(this.cssWidth - labelWidth - 2, Math.max(2, head.x + 10))
+      const labelY = Math.max(12, head.y - 12)
+      ctx.fillStyle = 'rgba(180, 83, 9, 0.92)'
+      this.roundRect(ctx, labelX, labelY - 10, labelWidth, 14, 4)
+      ctx.fill()
+      ctx.fillStyle = '#fff7ed'
+      ctx.fillText(label, labelX + 5, labelY)
+      ctx.restore()
+    }
+    this.scriptAnimations = alive
+    return alive.length > 0
+  }
+
+  private drawScriptPath(
+    ctx: CanvasRenderingContext2D,
+    points: ScriptPoint[],
+    color: string,
+    width: number,
+  ): void {
+    if (points.length < 2) return
+    ctx.save()
+    ctx.lineCap = 'round'
+    ctx.lineJoin = 'round'
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.35)'
+    ctx.lineWidth = width + 4
+    this.strokePath(ctx, points)
+    ctx.strokeStyle = color
+    ctx.lineWidth = width
+    this.strokePath(ctx, points)
+    ctx.restore()
+  }
+
+  private strokePath(ctx: CanvasRenderingContext2D, points: ScriptPoint[]): void {
+    ctx.beginPath()
+    ctx.moveTo(points[0].x, points[0].y)
+    for (let index = 1; index < points.length; index += 1) {
+      ctx.lineTo(points[index].x, points[index].y)
+    }
+    ctx.stroke()
+  }
+
+  private roundRect(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    radius: number,
+  ): void {
+    const r = Math.min(radius, width / 2, height / 2)
+    ctx.beginPath()
+    ctx.moveTo(x + r, y)
+    ctx.arcTo(x + width, y, x + width, y + height, r)
+    ctx.arcTo(x + width, y + height, x, y + height, r)
+    ctx.arcTo(x, y + height, x, y, r)
+    ctx.arcTo(x, y, x + width, y, r)
+    ctx.closePath()
+  }
+
+  private scriptHead(animation: ScriptAnimation, elapsed: number): ScriptPoint | null {
+    const points = animation.points
+    if (points.length === 0) return null
+    if (points.length === 1) return points[0]
+    const time = Math.min(elapsed, animation.durationMs)
+    for (let index = 1; index < points.length; index += 1) {
+      const previous = points[index - 1]
+      const current = points[index]
+      if (time <= current.t) {
+        const span = Math.max(1, current.t - previous.t)
+        const ratio = Math.min(1, Math.max(0, (time - previous.t) / span))
+        return {
+          x: previous.x + (current.x - previous.x) * ratio,
+          y: previous.y + (current.y - previous.y) * ratio,
+          t: time,
+        }
+      }
+    }
+    return points[points.length - 1]
   }
 
   private drawRipple(ctx: CanvasRenderingContext2D, ripple: Ripple, now: number): void {
@@ -358,4 +587,9 @@ export class TouchEffectRenderer {
     }
     ctx.restore()
   }
+}
+
+
+function lastPoint(points: ScriptPoint[]): ScriptPoint | undefined {
+  return points.length > 0 ? points[points.length - 1] : undefined
 }

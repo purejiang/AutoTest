@@ -13,7 +13,7 @@ import { CaretRight, RefreshLeft, SwitchButton, VideoCamera, VideoPause } from '
 import { ElMessage } from 'element-plus'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
-import { formatBytes } from '@/lib/format'
+import { formatBytes, formatElapsedClock } from '@/lib/format'
 import Notice from '@/components/Notice.vue'
 
 const props = withDefaults(
@@ -62,7 +62,7 @@ const error = ref<string | null>(null)
 const stopping = ref(false)
 
 const recording = computed(() => phase.value === 'recording' || phase.value === 'paused')
-const elapsedText = computed(() => formatClock(durationMs.value / 1000))
+const elapsedText = computed(() => formatElapsedClock(durationMs.value))
 const formatLabel = computed(() => (mimeType.value.includes('mp4') ? 'MP4' : 'WebM'))
 
 let recorder: MediaRecorder | null = null
@@ -75,12 +75,6 @@ let timerId: ReturnType<typeof setInterval> | null = null
 let segmentStartedAt = 0
 let accumulatedMs = 0
 let disposed = false
-
-function formatClock(seconds: number): string {
-  const total = Math.max(0, Math.floor(Number(seconds) || 0))
-  const minutes = Math.floor(total / 60)
-  return `${String(minutes).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`
-}
 
 function ensureEven(value: number): number {
   const even = Math.round(value)
@@ -149,7 +143,7 @@ function startTimer(): void {
   timerId = setInterval(() => {
     if (phase.value !== 'recording') return
     durationMs.value = accumulatedMs + (performance.now() - segmentStartedAt)
-  }, 200)
+  }, 1000)
 }
 
 function stopTimer(): void {

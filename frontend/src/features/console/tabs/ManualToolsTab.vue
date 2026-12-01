@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 手动控制 → 工具：层级树 / logcat / 网络抓包 / 设备信息抽屉 + shell 命令。
+// 手动控制 → 工具：镜像层级 / logcat / 网络抓包 / 设备信息抽屉 + shell 命令。
 import { DataLine, Document, Grid, InfoFilled, Monitor, Refresh } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { computed, ref } from 'vue'
@@ -50,6 +50,13 @@ function runShell(): void {
   )
 }
 
+function emitTool(name: 'hierarchy' | 'logcat' | 'network'): void {
+  infoOpen.value = false
+  if (name === 'hierarchy') emit('hierarchy')
+  else if (name === 'logcat') emit('logcat')
+  else emit('network')
+}
+
 function refreshDeviceInfo(): void {
   void infoQuery.refetch()
   void mirrorQuery.refetch()
@@ -68,23 +75,23 @@ function refreshDeviceInfo(): void {
       <div class="tool-item">
         <span class="tool-ico"><el-icon><Document /></el-icon></span>
         <div class="tool-main">
-          <strong>层级树</strong><small>截屏上叠加元素层级，悬停看信息，点击复制选择器</small>
+          <strong>镜像层级</strong><small>直接在镜像上叠加层级框、查看结构树、冻结检查</small>
         </div>
-        <el-button size="small" @click="emit('hierarchy')">打开</el-button>
+        <el-button size="small" @click="emitTool('hierarchy')">在镜像查看</el-button>
       </div>
       <div class="tool-item">
         <span class="tool-ico"><el-icon><Monitor /></el-icon></span>
         <div class="tool-main">
           <strong>logcat</strong><small>查看最近日志，支持自动刷新与复制</small>
         </div>
-        <el-button size="small" @click="emit('logcat')">打开</el-button>
+        <el-button size="small" @click="emitTool('logcat')">打开</el-button>
       </div>
       <div class="tool-item">
         <span class="tool-ico"><el-icon><DataLine /></el-icon></span>
         <div class="tool-main">
           <strong>网络抓包</strong><small>只记录访问域名，不含 Header 与正文</small>
         </div>
-        <el-button size="small" @click="emit('network')">打开</el-button>
+        <el-button size="small" @click="emitTool('network')">打开</el-button>
       </div>
       <div class="tool-item">
         <span class="tool-ico"><el-icon><InfoFilled /></el-icon></span>
@@ -113,7 +120,14 @@ function refreshDeviceInfo(): void {
     <pre v-if="shellOutput" class="pre-block" style="margin-top: 8px">{{ shellOutput }}</pre>
     <div class="section-sub">以上工具都作用于当前选中设备。</div>
 
-    <el-drawer v-model="infoOpen" title="设备信息" size="min(420px, 94vw)" append-to-body>
+    <el-drawer
+      v-model="infoOpen"
+      title="设备信息"
+      size="min(400px, 94vw)"
+      append-to-body
+      :modal="false"
+      :lock-scroll="false"
+    >
       <div class="info-grid">
         <div class="kv">
           <span>serial</span><strong class="code-text">{{ info?.serial ?? serial }}</strong>

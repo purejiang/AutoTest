@@ -41,6 +41,15 @@ export function useRecordingEventsWs(
       confidence: normalizeConfidence(message.confidence),
       created_at: message.ts ?? new Date().toISOString(),
     }),
+    onEventUpdate: (message) => {
+      const index = stream.events.value.findIndex((event) => event.seq === message.seq)
+      if (index < 0) return
+      stream.events.value[index] = {
+        ...stream.events.value[index],
+        payload: message.payload ?? stream.events.value[index].payload,
+        confidence: normalizeConfidence(message.confidence),
+      }
+    },
     onState: (message, context) => {
       if (typeof message.event_count === 'number') context.setEventCount(message.event_count)
     },

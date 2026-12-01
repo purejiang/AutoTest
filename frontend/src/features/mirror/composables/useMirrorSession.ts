@@ -20,6 +20,7 @@ import {
 } from 'vue'
 
 import { base64ToBytes, bytesEqual, inspectAnnexB } from '../lib/h264'
+import { parseCropRect, parsePointerEvent } from '../lib/pointer'
 import {
   createMirrorSocket,
   type MirrorCloseInfo,
@@ -31,7 +32,14 @@ import { MirrorDecoder, type MirrorDecoderMode } from '../lib/webcodecs'
 import { formatMirrorDiag, measureDisplayHz, recordMirrorDiag } from '../lib/diag'
 import { CanvasRenderer } from '../render/canvasRenderer'
 import { errorMessage, get, post } from '../lib/api'
-import type { MirrorHelloInfo, MirrorStats, MirrorStatusInfo, MirrorUiStatus } from '../types'
+import type {
+  MirrorHelloInfo,
+  MirrorPointerEvent,
+  MirrorPointerPoint,
+  MirrorStats,
+  MirrorStatusInfo,
+  MirrorUiStatus,
+} from '../types'
 
 const INITIAL_STATS: MirrorStats = { fps: 0, dropped: 0, decoded: 0, queueSize: 0, drawMs: 0 }
 const CONFIGURE_RETRY_GAP_MS = 2000
@@ -40,6 +48,8 @@ export interface UseMirrorSessionOptions {
   serial: MaybeRefOrGetter<string>
   token?: MaybeRefOrGetter<string | undefined>
   canvasRef: Ref<HTMLCanvasElement | null>
+  /** 服务端脚本执行触控回显（归一化坐标）。 */
+  onPointer?: (event: MirrorPointerEvent) => void
 }
 
 export interface MirrorSession {
@@ -64,6 +74,9 @@ function toHelloInfo(msg: MirrorHello, fallbackSerial: string): MirrorHelloInfo 
     height: Number(msg.height) || 0,
     rotation: Number(msg.rotation) || 0,
     codec: typeof msg.codec === 'string' ? msg.codec : '',
+    displayWidth: typeof msg.display_width === 'number' ? msg.display_width : undefined,
+    displayHeight: typeof msg.display_height === 'number' ? msg.display_height : undefined,
+    cropRect: parseCropRect(msg.crop_rect),
     maxSize: typeof msg.max_size === 'number' ? msg.max_size : undefined,
     scalePct: typeof msg.scale_pct === 'number' ? msg.scale_pct : undefined,
     configuredMaxSize: typeof msg.configured_max_size === 'number' ? msg.configured_max_size : undefined,
@@ -378,6 +391,10 @@ export function useMirrorSession(options: UseMirrorSessionOptions): MirrorSessio
             if (typeof msg.width === 'number') next.width = msg.width
             if (typeof msg.height === 'number') next.height = msg.height
             if (typeof msg.rotation === 'number') next.rotation = msg.rotation
+            if (typeof msg.display_width === 'number') next.displayWidth = msg.display_width
+            if (typeof msg.display_height === 'number') next.displayHeight = msg.display_height
+            const cropRect = parseCropRect(msg.crop_rect)
+            if (cropRect) next.cropRect = cropRect
             if (typeof msg.codec === 'string') next.codec = msg.codec
             if (typeof msg.max_size === 'number') next.maxSize = msg.max_size
             if (typeof msg.scale_pct === 'number') next.scalePct = msg.scale_pct
@@ -409,6 +426,11 @@ export function useMirrorSession(options: UseMirrorSessionOptions): MirrorSessio
           const message = typeof msg.message === 'string' ? msg.message : '镜像服务错误'
           reportError(`${code}：${message}`)
           setStatusSafe('error')
+          break
+        }
+        case 'pointer': {
+          const event = parsePointerEvent(msg)
+          if (event) options.onPointer?.(event)
           break
         }
         case 'stats': {

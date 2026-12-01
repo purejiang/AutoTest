@@ -47,11 +47,13 @@ function download(): void {
 </script>
 
 <template>
-  <el-dialog
+  <el-drawer
     :model-value="open"
     :title="`截图 · ${serial ?? ''}`"
-    width="780px"
+    size="min(400px, 94vw)"
     append-to-body
+    :modal="false"
+    :lock-scroll="false"
     @update:model-value="!$event && emit('close')"
   >
     <Notice v-if="query.isError.value" severity="danger" title="截图失败">
@@ -65,5 +67,5 @@ function download(): void {
       <el-button :icon="Refresh" :loading="query.isFetching.value" @click="nonce += 1">刷新</el-button>
       <el-button type="primary" :icon="Download" :disabled="!objectUrl" @click="download">下载</el-button>
     </template>
-  </el-dialog>
+  </el-drawer>
 </template>

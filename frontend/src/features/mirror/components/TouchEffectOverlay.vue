@@ -4,7 +4,8 @@
 
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
-import { TouchEffectRenderer } from '../render/touchEffectRenderer'
+import { TouchEffectRenderer, type ScriptGestureInput } from '../render/touchEffectRenderer'
+import type { MirrorPointerEvent } from '../types'
 
 const props = withDefaults(
   defineProps<{
@@ -16,10 +17,12 @@ const props = withDefaults(
     swipeEnabled?: boolean
     /** 只控制按下/松手的扩散波纹；关闭后仍保留触点和滑动轨迹 */
     rippleEnabled?: boolean
+    /** 脚本执行触控回显开关（与用户手势特效独立） */
+    scriptEnabled?: boolean
     /** 需要对齐的镜像 canvas（父组件的 canvasRef） */
     target?: HTMLCanvasElement | null
   }>(),
-  { enabled: true, tapEnabled: true, swipeEnabled: true, rippleEnabled: true, target: null },
+  { enabled: true, tapEnabled: true, swipeEnabled: true, rippleEnabled: true, scriptEnabled: true, target: null },
 )
 
 const overlayRef = ref<HTMLCanvasElement | null>(null)
@@ -99,6 +102,19 @@ function clear(): void {
   pointerOrigin = null
 }
 
+function playScriptGesture(event: MirrorPointerEvent): void {
+  const input: ScriptGestureInput = {
+    action: event.action,
+    nx: event.nx,
+    ny: event.ny,
+    from: event.from,
+    to: event.to,
+    path: event.path?.map((point) => ({ nx: point.nx, ny: point.ny, dtMs: point.dtMs })),
+    durationMs: event.durationMs,
+  }
+  renderer?.playScriptGesture(input)
+}
+
 onMounted(() => {
   const canvas = overlayRef.value
   if (!canvas) return
@@ -107,6 +123,7 @@ onMounted(() => {
   renderer.setTapEnabled(props.tapEnabled)
   renderer.setSwipeEnabled(props.swipeEnabled)
   renderer.setRippleEnabled(props.rippleEnabled)
+  renderer.setScriptEnabled(props.scriptEnabled)
   bindTarget(props.target)
   window.addEventListener('resize', refreshLayout)
   windowListenersBound = true
@@ -140,6 +157,11 @@ watch(
   (rippleEnabled) => renderer?.setRippleEnabled(rippleEnabled),
 )
 
+watch(
+  () => props.scriptEnabled,
+  (scriptEnabled) => renderer?.setScriptEnabled(scriptEnabled),
+)
+
 onBeforeUnmount(() => {
   resizeObserver?.disconnect()
   resizeObserver = null
@@ -157,6 +179,7 @@ defineExpose({
   up,
   cancel,
   clear,
+  playScriptGesture,
   /** 供浏览器端视频录制合成特效层用 */
   getCanvas: () => overlayRef.value,
 })

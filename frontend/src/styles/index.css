@@ -1428,3 +1428,13 @@ html.dark .el-descriptions {
   white-space: pre-wrap;
   word-break: break-all;
 }
+
+/* Element Plus 非模态抽屉：外层 wrapper 覆盖全屏，只让面板本身接收指针。
+   用于手动控制工具；这样镜像仍可操作，右侧抽屉也能操作。 */
+div.el-modal-drawer.is-drawer {
+  pointer-events: none;
+}
+
+div.el-modal-drawer.is-drawer > .el-drawer {
+  pointer-events: auto;
+}

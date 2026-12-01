@@ -1,5 +1,5 @@
 // 录制 hooks（契约 §7.4）
-import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
 import { computed, toValue, type MaybeRefOrGetter } from 'vue'
 
 import type { BulkDeleteResult, Recording, RecordingEvent, RecordingStatus, Script } from '@/types/api'
@@ -27,6 +27,8 @@ export interface CreateRecordingPayload {
   serial: string
   mode?: 'web' | 'physical'
   name?: string
+  /** None = 跟随设置；false = 只录事件不录屏 */
+  video?: boolean | null
 }
 
 export interface ConvertRecordingPayload {
@@ -81,6 +83,8 @@ export function useRecordings(
       })
       return { items: itemsOf(raw), total: totalOf(raw) }
     },
+    // 翻页时保留上一页 data/total，避免 total 瞬时为 0 让 el-pagination 把页码夹回 1。
+    placeholderData: keepPreviousData,
     enabled: computed(() => toValue(options.enabled ?? true)),
     refetchInterval: options.refetchInterval ?? 5000,
     staleTime: 2000,
@@ -179,6 +183,17 @@ export function useDeleteRecordingEvent(id: MaybeRefOrGetter<string | undefined>
   return useMutation({
     mutationFn: (seq: number) => del<unknown>(`${base(requireId(toValue(id)))}/events/${seq}`),
     onSuccess: () => invalidateRecording(queryClient, id),
+  })
+}
+
+export function useDeleteRecordingVideo() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) => del<unknown>(`${base(requireId(id))}/video`),
+    onSuccess: (_data, id) => {
+      queryClient.invalidateQueries({ queryKey: recordingKeys.detail(id) })
+      queryClient.invalidateQueries({ queryKey: recordingKeys.lists() })
+    },
   })
 }
 

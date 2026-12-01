@@ -1,0 +1,451 @@
+<script setup lang="ts">
+// 录制回放：分段 mp4 自动续播 + 一条内容时间轴 + 事件刻度。
+// 段间空隙已压缩；事件墙钟通过 meta.video.segments 映射到内容时间。
+import { CaretRight, Delete, Download, VideoPause } from '@element-plus/icons-vue'
+import { computed, ref, watch } from 'vue'
+
+import type { Recording, RecordingEvent } from '@/types/api'
+import { formatBytes, formatElapsedClock } from '@/lib/format'
+import StatusTag from '@/components/StatusTag.vue'
+
+import EventMap from './EventMap.vue'
+import {
+  buildRecordingTimeline,
+  findEventPoint,
+  formatVideoStatus,
+  parseRecordingVideoMeta,
+  segmentAtContent,
+} from './lib/recordingVideo'
+
+const props = withDefaults(
+  defineProps<{
+    recording: Recording
+    events: RecordingEvent[]
+    selectedSeq?: number | null
+  }>(),
+  { selectedSeq: null },
+)
+
+const emit = defineEmits<{
+  'select-event': [seq: number]
+  'delete-video': []
+}>()
+
+const videoRef = ref<HTMLVideoElement | null>(null)
+const meta = computed(() => parseRecordingVideoMeta(props.recording))
+const timeline = computed(() => buildRecordingTimeline(meta.value?.segments ?? [], props.events))
+const segments = computed(() => timeline.value.segments)
+const totalMs = computed(() => timeline.value.totalMs)
+const currentIndex = ref(0)
+const currentSegment = computed(() => segments.value[currentIndex.value] ?? null)
+const currentUrl = computed(() => currentSegment.value?.url ?? null)
+const currentContentMs = ref(0)
+const playing = ref(false)
+const error = ref<string | null>(null)
+const pendingSeekMs = ref<number | null>(null)
+const pendingPlay = ref(false)
+
+const hasVideo = computed(() => segments.value.length > 0 && Boolean(currentUrl.value))
+const statusText = computed(() => (meta.value ? formatVideoStatus(meta.value.status) : '无视频'))
+const canDelete = computed(
+  () => Boolean(meta.value && meta.value.segments.length > 0) && !['recording', 'paused', 'starting'].includes(meta.value?.status ?? ''),
+)
+const progressPercent = computed(() =>
+  totalMs.value > 0 ? Math.min(100, Math.max(0, (currentContentMs.value / totalMs.value) * 100)) : 0,
+)
+const segmentLabel = computed(() =>
+  segments.value.length > 0 ? `第 ${currentIndex.value + 1} / ${segments.value.length} 段` : '',
+)
+
+function clampIndex(index: number): number {
+  return Math.min(Math.max(0, index), Math.max(0, segments.value.length - 1))
+}
+
+function updateContent(): void {
+  const video = videoRef.value
+  const segment = currentSegment.value
+  if (!video || !segment) return
+  const localMs = Number.isFinite(video.currentTime) ? video.currentTime * 1000 : 0
+  currentContentMs.value = Math.min(totalMs.value, segment.media_start_ms + Math.max(0, localMs))
+}
+
+function playVideo(): void {
+  const video = videoRef.value
+  if (!video) return
+  const promise = video.play()
+  if (promise) void promise.catch(() => undefined)
+}
+
+function togglePlay(): void {
+  const video = videoRef.value
+  if (!video) return
+  if (video.paused) playVideo()
+  else video.pause()
+}
+
+function onLoadedMetadata(): void {
+  const video = videoRef.value
+  if (!video) return
+  if (pendingSeekMs.value !== null) {
+    const seconds = pendingSeekMs.value / 1000
+    try {
+      video.currentTime = Math.max(0, Math.min(seconds, Math.max(0, video.duration || seconds)))
+    } catch {
+      // 某些浏览器 metadata 尚未可 seek，timeupdate 会继续校正
+    }
+    pendingSeekMs.value = null
+  }
+  updateContent()
+  if (pendingPlay.value) {
+    pendingPlay.value = false
+    playVideo()
+  }
+}
+
+function onTimeUpdate(): void {
+  updateContent()
+}
+
+function onEnded(): void {
+  const next = currentIndex.value + 1
+  if (next < segments.value.length) {
+    currentIndex.value = next
+    pendingSeekMs.value = 0
+    pendingPlay.value = true
+    currentContentMs.value = segments.value[next].media_start_ms
+    return
+  }
+  playing.value = false
+}
+
+function onPlay(): void {
+  playing.value = true
+  error.value = null
+}
+
+function onPause(): void {
+  playing.value = false
+}
+
+function onVideoError(): void {
+  error.value = '该分段视频无法播放（文件可能被删除或编码不受支持）'
+  playing.value = false
+}
+
+function seekContent(contentMs: number, autoplay = true): void {
+  const position = segmentAtContent(timeline.value, contentMs)
+  if (!position) return
+  const index = segments.value.findIndex((segment) => segment.index === position.segment.index)
+  if (index < 0) return
+  if (index === currentIndex.value) {
+    const video = videoRef.value
+    if (video) {
+      video.currentTime = position.localMs / 1000
+      if (autoplay) playVideo()
+    }
+    currentContentMs.value = position.segment.media_start_ms + position.localMs
+    return
+  }
+  currentIndex.value = index
+  currentContentMs.value = position.segment.media_start_ms + position.localMs
+  pendingSeekMs.value = position.localMs
+  pendingPlay.value = autoplay
+}
+
+function seekFromBar(event: MouseEvent): void {
+  const target = event.currentTarget as HTMLElement | null
+  if (!target || totalMs.value <= 0) return
+  const rect = target.getBoundingClientRect()
+  const percent = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
+  seekContent(percent * totalMs.value)
+}
+
+function selectEvent(seq: number): void {
+  const point = findEventPoint(timeline.value, seq)
+  emit('select-event', seq)
+  if (point) seekContent(point.contentMs)
+}
+
+function seekToSeq(seq: number): void {
+  const point = findEventPoint(timeline.value, seq)
+  if (!point) return
+  seekContent(point.contentMs)
+}
+
+function previousSegment(): void {
+  if (currentIndex.value <= 0) return
+  const index = currentIndex.value - 1
+  currentIndex.value = index
+  currentContentMs.value = segments.value[index].media_start_ms
+  pendingSeekMs.value = 0
+  pendingPlay.value = true
+}
+
+function nextSegment(): void {
+  if (currentIndex.value >= segments.value.length - 1) return
+  const index = currentIndex.value + 1
+  currentIndex.value = index
+  currentContentMs.value = segments.value[index].media_start_ms
+  pendingSeekMs.value = 0
+  pendingPlay.value = true
+}
+
+function redownloadCurrent(): void {
+  const url = currentUrl.value
+  if (!url) return
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = `recording-${props.recording.id}-seg-${currentIndex.value}.mp4`
+  anchor.click()
+}
+
+watch(
+  () => segments.value.length,
+  (length) => {
+    if (length === 0) {
+      currentIndex.value = 0
+      currentContentMs.value = 0
+      return
+    }
+    currentIndex.value = clampIndex(currentIndex.value)
+  },
+)
+
+watch(
+  () => props.recording.id,
+  () => {
+    currentIndex.value = 0
+    currentContentMs.value = 0
+    playing.value = false
+    error.value = null
+  },
+)
+
+defineExpose({ seekToSeq, seekContent, play: playVideo })
+</script>
+
+<template>
+  <section class="recording-playback card">
+    <div class="card-head">
+      <h2>视频回放</h2>
+      <StatusTag class="video-status" :tone="hasVideo ? 'green' : 'gray'">{{ statusText }}</StatusTag>
+      <span v-if="meta && meta.total_bytes > 0" class="hint">{{ formatBytes(meta.total_bytes) }}</span>
+      <span class="spacer" />
+      <el-button size="small" text :icon="Download" :disabled="!currentUrl" @click="redownloadCurrent">
+        下载本段
+      </el-button>
+      <el-button v-if="canDelete" size="small" text type="danger" :icon="Delete" @click="emit('delete-video')">
+        删除视频
+      </el-button>
+    </div>
+
+    <div v-if="hasVideo" class="playback-body">
+      <div class="playback-stage">
+        <video
+          ref="videoRef"
+          class="playback-video"
+          :src="currentUrl ?? undefined"
+          controls
+          preload="metadata"
+          playsinline
+          @loadedmetadata="onLoadedMetadata"
+          @timeupdate="onTimeUpdate"
+          @ended="onEnded"
+          @play="onPlay"
+          @pause="onPause"
+          @error="onVideoError"
+        />
+        <div class="playback-controls">
+          <el-button size="small" circle :icon="playing ? VideoPause : CaretRight" @click="togglePlay" />
+          <span class="mono playback-time">{{ formatElapsedClock(currentContentMs) }} / {{ formatElapsedClock(totalMs) }}</span>
+          <span class="hint">{{ segmentLabel }}</span>
+          <span class="spacer" />
+          <el-button size="small" text :disabled="currentIndex <= 0" @click="previousSegment">上一段</el-button>
+          <el-button size="small" text :disabled="currentIndex >= segments.length - 1" @click="nextSegment">下一段</el-button>
+        </div>
+        <div v-if="error" class="playback-error">{{ error }}</div>
+      </div>
+
+      <div class="content-track" role="slider" :aria-valuenow="Math.round(currentContentMs)" aria-valuemin="0" :aria-valuemax="totalMs" @click="seekFromBar">
+        <div class="content-fill" :style="{ width: `${progressPercent}%` }" />
+        <button
+          v-for="point in timeline.events"
+          :key="point.event.seq"
+          type="button"
+          class="event-tick"
+          :class="{ selected: point.event.seq === selectedSeq }"
+          :style="{ left: `${point.percent}%` }"
+          :title="`事件 #${point.event.seq}`"
+          @click.stop="selectEvent(point.event.seq)"
+        />
+      </div>
+
+      <div class="playback-foot">
+        <span class="hint">段间空隙已压缩 · 事件刻度可点击跳转 · 事件行点击也会定位</span>
+        <span v-if="meta?.status === 'partial'" class="playback-warn">部分分段失败，已保留可播放片段</span>
+        <span v-if="meta?.status === 'disk_full'" class="playback-warn">磁盘不足，录屏已提前停止</span>
+        <span v-if="meta?.status === 'capped'" class="playback-warn">达到录屏时长上限</span>
+      </div>
+    </div>
+
+    <div v-else class="playback-empty">
+      <div class="playback-status">
+        <strong>{{ statusText }}</strong>
+        <span v-if="meta?.error" class="hint">{{ meta.error }}</span>
+        <span v-else-if="meta?.status === 'recording' || meta?.status === 'paused'" class="hint">
+          录屏分段正在生成；停止录制后可完整回放。
+        </span>
+        <span v-else class="hint">没有可播放的视频分段，使用坐标示意图查看点击位置。</span>
+      </div>
+      <EventMap :events="events" :selected-seq="selectedSeq" @select="selectEvent" />
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.recording-playback {
+  min-width: 0;
+}
+
+.video-status {
+  flex: none;
+}
+
+.playback-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.playback-stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 180px;
+  background: #0a0c10;
+  border-radius: 7px;
+  overflow: hidden;
+}
+
+.playback-video {
+  width: 100%;
+  max-height: 440px;
+  background: #000;
+}
+
+.playback-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 5px 7px;
+  border-top: 1px solid rgba(148, 163, 184, 0.18);
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.playback-time {
+  font-size: 10px;
+  color: var(--ink);
+}
+
+.playback-controls .hint {
+  color: var(--muted-2);
+  font-size: 9.5px;
+}
+
+.playback-error {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  right: 8px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  background: rgba(127, 29, 29, 0.85);
+  color: #fecaca;
+  font-size: 10px;
+}
+
+.content-track {
+  position: relative;
+  height: 16px;
+  flex: none;
+  margin: 2px 2px 0;
+  border-radius: 8px;
+  background: var(--surface-3);
+  cursor: pointer;
+}
+
+.content-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: 8px;
+  background: var(--accent);
+  opacity: 0.75;
+  pointer-events: none;
+}
+
+.event-tick {
+  position: absolute;
+  top: -3px;
+  width: 5px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: var(--amber);
+  transform: translateX(-50%);
+  cursor: pointer;
+  opacity: 0.85;
+}
+
+.event-tick.selected {
+  width: 7px;
+  background: var(--red);
+  opacity: 1;
+}
+
+.playback-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.playback-foot .hint {
+  color: var(--muted-2);
+  font-size: 9.5px;
+}
+
+.playback-warn {
+  color: var(--amber);
+  font-size: 9.5px;
+}
+
+.playback-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.playback-status {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.playback-status strong {
+  color: var(--ink);
+}
+
+.playback-status .hint {
+  color: var(--muted-2);
+  font-size: 9.5px;
+}
+</style>

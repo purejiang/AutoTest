@@ -2,6 +2,8 @@
 import { CaretRight, EditPen, SwitchButton, VideoPause } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+
+import { useElapsedClock } from '@/composables/useElapsedClock'
 import { useRouter } from 'vue-router'
 
 import { useRecordingEventsWs } from '@/api/useRecordingEventsWs'
@@ -9,6 +11,7 @@ import type { Recording, RecordingEvent } from '@/types/api'
 import { get, post } from '../lib/api'
 import { errorMessage } from '../lib/api'
 import StatusTag from '@/components/StatusTag.vue'
+import { useLiveMarkersStore } from '@/stores/liveMarkers'
 import Notice from '@/components/Notice.vue'
 
 const props = withDefaults(
@@ -27,9 +30,7 @@ const recording = ref<Recording | null>(null)
 const busy = ref<'start' | 'pause' | 'resume' | 'stop' | null>(null)
 const error = ref<string | null>(null)
 const stoppedId = ref<string | null>(null)
-const elapsedText = ref('00:00')
 let pollTimer: ReturnType<typeof setInterval> | null = null
-let elapsedTimer: ReturnType<typeof setInterval> | null = null
 
 const STATUS_TAG: Record<string, { tone: 'red' | 'amber' | 'gray'; text: string }> = {
   recording: { tone: 'red', text: '录制中' },
@@ -50,13 +51,70 @@ const EVENT_KIND_META: Record<string, { label: string; tone: 'blue' | 'violet' |
 
 const recordingId = computed(() => recording.value?.id ?? null)
 const isLive = computed(() => recording.value?.status === 'recording' || recording.value?.status === 'paused')
+const elapsed = useElapsedClock({
+  startedAt: computed(() => recording.value?.started_at ?? null),
+  running: computed(() => recording.value?.status === 'recording'),
+})
+const elapsedText = elapsed.text
 const recordingWs = useRecordingEventsWs(recordingId, { enabled: isLive, maxEvents: 200 })
+const liveMarkers = useLiveMarkersStore()
+let markerLastSeq: number | null = null
 // 最新事件在上，避免新事件把用户正在看的内容顶走；列表自身滚动看历史。
 const liveEvents = computed(() => recordingWs.events.value.slice().reverse())
 const headerEventCount = computed(() => {
   if (recording.value?.status === 'stopped') return recording.value.event_count ?? 0
   return Math.max(recording.value?.event_count ?? 0, recordingWs.eventCount.value, recordingWs.events.value.length)
 })
+
+function pointOf(value: unknown): { x: number; y: number } | null {
+  if (!value || typeof value !== 'object') return null
+  const raw = value as { x?: unknown; y?: unknown }
+  const x = Number(raw.x)
+  const y = Number(raw.y)
+  return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null
+}
+
+function pushLiveMarker(event: RecordingEvent): void {
+  if (!props.serial) return
+  const payload = event.payload
+  const from = pointOf(payload.from)
+  const to = pointOf(payload.to)
+  const point = pointOf(payload) ?? pointOf(payload.node)
+  if (!from && !to && !point) return
+  liveMarkers.push(props.serial, {
+    kind: event.kind,
+    from: from ?? undefined,
+    to: to ?? undefined,
+    x: point?.x,
+    y: point?.y,
+    label: kindMeta(event.kind).label,
+  })
+}
+
+watch(
+  () => recordingWs.lastSeq.value,
+  (seq) => {
+    if (markerLastSeq === null) {
+      markerLastSeq = seq
+      return
+    }
+    if (seq <= markerLastSeq) return
+    for (const event of recordingWs.events.value) {
+      if (event.seq > markerLastSeq) pushLiveMarker(event)
+    }
+    markerLastSeq = seq
+  },
+)
+
+watch(
+  () => [props.serial, recording.value?.id] as const,
+  ([serial], previous) => {
+    const previousSerial = previous?.[0]
+    if (previousSerial && previousSerial !== serial) liveMarkers.clear(previousSerial)
+    if (serial) liveMarkers.clear(serial)
+    markerLastSeq = null
+  },
+)
 
 function kindMeta(kind: string): { label: string; tone: 'blue' | 'violet' | 'cyan' | 'amber' | 'gray' } {
   return EVENT_KIND_META[kind] ?? { label: kind, tone: 'gray' }
@@ -89,18 +147,6 @@ function stopPolling(): void {
     clearInterval(pollTimer)
     pollTimer = null
   }
-}
-
-function tickElapsed(): void {
-  const startedAt = recording.value?.started_at
-  const startedMs = startedAt ? Date.parse(startedAt) : Number.NaN
-  if (!Number.isFinite(startedMs)) {
-    elapsedText.value = '00:00'
-    return
-  }
-  const total = Math.max(0, Math.floor((Date.now() - startedMs) / 1000))
-  const minutes = Math.floor(total / 60)
-  elapsedText.value = `${String(minutes).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`
 }
 
 function startPolling(): void {
@@ -157,15 +203,9 @@ watch(
 
 onMounted(() => {
   void recoverActive(props.serial)
-  elapsedTimer = setInterval(tickElapsed, 1000)
-  tickElapsed()
 })
 onBeforeUnmount(() => {
   stopPolling()
-  if (elapsedTimer !== null) {
-    clearInterval(elapsedTimer)
-    elapsedTimer = null
-  }
 })
 
 async function startRecording(): Promise<void> {

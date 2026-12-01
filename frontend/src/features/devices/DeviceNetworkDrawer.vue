@@ -58,7 +58,14 @@ async function stopCapture(): Promise<void> {
 </script>
 
 <template>
-  <el-drawer :model-value="open" size="560px" append-to-body @update:model-value="!$event && emit('close')">
+  <el-drawer
+    :model-value="open"
+    size="min(400px, 94vw)"
+    append-to-body
+    :modal="false"
+    :lock-scroll="false"
+    @update:model-value="!$event && emit('close')"
+  >
     <template #header>
       <div class="network-drawer-title">
         <el-icon><Connection /></el-icon>

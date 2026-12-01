@@ -10,6 +10,9 @@ export interface MirrorHelloInfo {
   height: number
   rotation: number
   codec: string
+  displayWidth?: number
+  displayHeight?: number
+  cropRect?: [number, number, number, number]
   maxSize?: number
   scalePct?: number
   configuredMaxSize?: number
@@ -23,6 +26,9 @@ export interface MirrorStatusInfo {
   width?: number
   height?: number
   rotation?: number
+  display_width?: number
+  display_height?: number
+  crop_rect?: number[]
   codec?: string
   max_size?: number
   scale_pct?: number
@@ -31,6 +37,25 @@ export interface MirrorStatusInfo {
   video_bit_rate?: number
   session_id?: string
   [key: string]: unknown
+}
+
+export interface MirrorPointerPoint {
+  nx: number
+  ny: number
+  dtMs?: number
+}
+
+/** 服务端脚本执行触控回显（归一化坐标，0..1）。 */
+export interface MirrorPointerEvent {
+  source: 'run'
+  action: 'tap' | 'long_press' | 'swipe' | 'drag'
+  stepId?: string
+  nx?: number
+  ny?: number
+  from?: MirrorPointerPoint
+  to?: MirrorPointerPoint
+  path?: MirrorPointerPoint[]
+  durationMs?: number
 }
 
 /** 面板状态机 */

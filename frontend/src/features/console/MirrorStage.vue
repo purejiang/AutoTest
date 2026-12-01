@@ -2,20 +2,26 @@
 import { Lock, VideoPause, VideoPlay } from '@element-plus/icons-vue'
 import { onClickOutside } from '@vueuse/core'
 import { ElMessage } from 'element-plus'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
-import { useDevices, useDeviceKey } from '@/api/devices'
+import { useDeviceHierarchy, useDevices, useDeviceKey, useDeviceSnapshot } from '@/api/devices'
 import { useSettings } from '@/api/settings'
 import { usePersistentFlag } from '@/composables/usePersistentFlag'
 import type { Device } from '@/types/api'
+import DeviceHierarchyPanel from '@/features/devices/DeviceHierarchyPanel.vue'
+import { buildInspectorTree, labelOf, nodesWithinDepth } from '@/features/devices/lib/hierarchy'
 
 import { useKeyboardInput } from '../mirror/composables/useKeyboardInput'
 import { useMirrorSession } from '../mirror/composables/useMirrorSession'
 import { usePointerGestures } from '../mirror/composables/usePointerGestures'
 import { describeConfigMismatch } from '../mirror/lib/configMismatch'
+import { boundsToBox, cropViewBox, geometryFromHello, normalizedToDevice } from '../mirror/lib/geometry'
+import { useLiveMarkersStore } from '@/stores/liveMarkers'
 import type { MirrorUiStatus } from '../mirror/types'
 import MirrorStatusLine from '../mirror/components/MirrorStatusLine.vue'
 import MirrorStatusOverlay from '../mirror/components/MirrorStatusOverlay.vue'
+import LiveMarkersOverlay from '../mirror/components/LiveMarkersOverlay.vue'
+import MirrorOverlay from '../mirror/components/MirrorOverlay.vue'
 import TouchEffectOverlay from '../mirror/components/TouchEffectOverlay.vue'
 import UnsupportedNotice from '../mirror/components/UnsupportedNotice.vue'
 import '../mirror/mirror.css'
@@ -25,6 +31,7 @@ import MirrorDeviceHeader from './MirrorDeviceHeader.vue'
 const TOUCH_EFFECT_STORAGE_KEY = 'autotest.mirror.touch-effect'
 const TOUCH_SWIPE_STORAGE_KEY = 'autotest.mirror.swipe-effect'
 const TOUCH_RIPPLE_STORAGE_KEY = 'autotest.mirror.touch-ripple'
+const TOUCH_SCRIPT_STORAGE_KEY = 'autotest.mirror.script-effect'
 
 interface TouchEffectHandle {
   down: (clientX: number, clientY: number) => void
@@ -32,6 +39,7 @@ interface TouchEffectHandle {
   up: (clientX: number, clientY: number) => void
   cancel: () => void
   clear: () => void
+  playScriptGesture: (event: import('../mirror/types').MirrorPointerEvent) => void
   getCanvas: () => HTMLCanvasElement | null
 }
 
@@ -67,6 +75,7 @@ const effectPopoverOpen = ref(false)
 const tapEffectEnabled = usePersistentFlag(TOUCH_EFFECT_STORAGE_KEY)
 const swipeEffectEnabled = usePersistentFlag(TOUCH_SWIPE_STORAGE_KEY)
 const rippleEnabled = usePersistentFlag(TOUCH_RIPPLE_STORAGE_KEY)
+const scriptEffectEnabled = usePersistentFlag(TOUCH_SCRIPT_STORAGE_KEY)
 const actionError = ref<string | null>(null)
 let errorTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -74,9 +83,162 @@ const session = useMirrorSession({
   serial: computed(() => props.serial),
   token: computed(() => props.token),
   canvasRef,
+  onPointer: (event) => {
+    if (!scriptEffectEnabled.value) return
+    touchEffectRef.value?.playScriptGesture(event)
+  },
 })
 const keyMutation = useDeviceKey(props.serial)
 const devicesQuery = useDevices({ refetchInterval: 5000 })
+
+// ---------------------------------------------------------------- 层级叠加/冻结检查
+const hierarchyOpen = ref(false)
+const hierarchyDepth = ref(3)
+const onlyClickable = ref(false)
+const selectedHierarchyKey = ref<string | null>(null)
+const hoveredHierarchyKey = ref<string | null>(null)
+const frozen = ref(false)
+const frozenNonce = ref(0)
+const pointerReadout = ref<{ x: number; y: number } | null>(null)
+
+const liveMarkers = useLiveMarkersStore()
+const liveMarkerItems = computed(() => liveMarkers.markersFor(props.serial))
+
+const liveHierarchy = useDeviceHierarchy(computed(() => props.serial), {
+  raw: true,
+  enabled: computed(() => hierarchyOpen.value && !frozen.value),
+  suppressError: true,
+})
+const snapshot = useDeviceSnapshot(computed(() => props.serial), {
+  enabled: computed(() => frozen.value),
+  raw: true,
+  nonce: computed(() => frozenNonce.value),
+})
+
+const liveTree = computed(() => buildInspectorTree(liveHierarchy.data.value?.node))
+const frozenTree = computed(() => buildInspectorTree(snapshot.hierarchy.value?.node))
+const hierarchyTree = computed(() => (frozen.value ? frozenTree.value : liveTree.value))
+const hierarchyGeometry = computed(() => geometryFromHello(session.hello.value))
+const hierarchyViewBox = computed(() =>
+  hierarchyGeometry.value ? cropViewBox(hierarchyGeometry.value) : '0 0 1 1',
+)
+
+function updatePointerReadout(event: { clientX: number; clientY: number }): void {
+  const canvas = canvasRef.value
+  const geometry = hierarchyGeometry.value
+  if (!canvas || !geometry) return
+  const rect = canvas.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) return
+  const nx = (event.clientX - rect.left) / rect.width
+  const ny = (event.clientY - rect.top) / rect.height
+  if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return
+  pointerReadout.value = normalizedToDevice(nx, ny, geometry)
+}
+
+function onOverlayPointer(payload: { clientX: number; clientY: number; type: 'move' | 'click' }): void {
+  updatePointerReadout(payload)
+}
+
+function onCanvasPointer(event: PointerEvent): void {
+  if (hierarchyOpen.value) updatePointerReadout(event)
+}
+const overlayBoxes = computed(() => {
+  if (!hierarchyOpen.value || !hierarchyGeometry.value) return []
+  return nodesWithinDepth(hierarchyTree.value, hierarchyDepth.value)
+    .filter((item) => item.node.visible !== false)
+    .filter((item) => !onlyClickable.value || item.node.clickable)
+    .slice(0, 3000)
+    .flatMap((item) => {
+      const box = boundsToBox(item.node.bounds)
+      if (!box) return []
+      return [
+        {
+          key: item.key,
+          label: labelOf(item.node, 48),
+          x1: box.x,
+          y1: box.y,
+          x2: box.x + box.width,
+          y2: box.y + box.height,
+          clickable: item.node.clickable,
+          visible: item.node.visible,
+          depth: item.depth,
+        },
+      ]
+    })
+})
+const hierarchyLoading = computed(() =>
+  frozen.value ? snapshot.isFetching.value : liveHierarchy.isFetching.value,
+)
+const hierarchyError = computed(() => {
+  const error = frozen.value ? snapshot.error.value : liveHierarchy.error.value
+  if (!error) return null
+  return error instanceof Error ? error.message : String(error)
+})
+const hierarchyRaw = computed(() =>
+  frozen.value ? snapshot.hierarchy.value?.raw ?? null : liveHierarchy.data.value?.raw ?? null,
+)
+
+function openHierarchy(): void {
+  hierarchyOpen.value = true
+}
+
+function closeHierarchy(): void {
+  hierarchyOpen.value = false
+  frozen.value = false
+  selectedHierarchyKey.value = null
+  hoveredHierarchyKey.value = null
+  pointerReadout.value = null
+}
+
+function onHierarchyDrawerClosed(): void {
+  frozen.value = false
+  selectedHierarchyKey.value = null
+  hoveredHierarchyKey.value = null
+  pointerReadout.value = null
+}
+
+async function freezeInspect(): Promise<void> {
+  hierarchyOpen.value = true
+  frozen.value = true
+  await nextTick()
+  await snapshot.refetch()
+}
+
+function unfreeze(): void {
+  frozen.value = false
+}
+
+function refreshHierarchy(): void {
+  if (frozen.value) void snapshot.refetch()
+  else void liveHierarchy.refetch()
+}
+
+function selectHierarchy(key: string): void {
+  selectedHierarchyKey.value = key
+}
+
+function setHierarchyDepth(value: number): void {
+  hierarchyDepth.value = Math.max(0, Math.min(hierarchyTree.value.maxDepth, Math.round(value)))
+}
+
+watch(
+  () => props.serial,
+  () => closeHierarchy(),
+)
+
+watch(hierarchyTree, (tree) => {
+  if (selectedHierarchyKey.value && !tree.flat.some((item) => item.key === selectedHierarchyKey.value)) {
+    selectedHierarchyKey.value = null
+  }
+  if (hierarchyDepth.value > tree.maxDepth) hierarchyDepth.value = tree.maxDepth
+})
+
+watch(frozen, (value) => {
+  if (!value) return
+  gestures.abortGesture()
+  touchEffectRef.value?.clear()
+  effectPopoverOpen.value = false
+})
 
 watch(
   () => session.status.value,
@@ -131,7 +293,7 @@ async function restartMirrorForConfig(): Promise<void> {
 const gestures = usePointerGestures({
   serial: computed(() => props.serial),
   canvasRef,
-  enabled: computed(() => session.status.value === 'streaming' && !props.runLocked),
+  enabled: computed(() => session.status.value === 'streaming' && !props.runLocked && !frozen.value),
   onError: (message) => {
     actionError.value = message
   },
@@ -141,7 +303,7 @@ const gestures = usePointerGestures({
 const keyboard = useKeyboardInput({
   serial: computed(() => props.serial),
   enabled: computed(
-    () => session.status.value === 'streaming' && session.isSupported && !props.runLocked,
+    () => session.status.value === 'streaming' && session.isSupported && !props.runLocked && !frozen.value,
   ),
   onError: (message) => {
     actionError.value = message
@@ -229,7 +391,8 @@ const effectCount = computed(
   () =>
     (tapEffectEnabled.value ? 1 : 0) +
     (tapEffectEnabled.value && rippleEnabled.value ? 1 : 0) +
-    (swipeEffectEnabled.value ? 1 : 0),
+    (swipeEffectEnabled.value ? 1 : 0) +
+    (scriptEffectEnabled.value ? 1 : 0),
 )
 
 function focusPanel(): void {
@@ -245,13 +408,15 @@ function getCanvas(): HTMLCanvasElement | null {
 }
 
 function handlePointerDown(event: PointerEvent): void {
-  if (props.runLocked) return
+  onCanvasPointer(event)
+  if (props.runLocked || frozen.value) return
   focusPanel()
   touchEffectRef.value?.down(event.clientX, event.clientY)
   gestures.handlers.onPointerDown(event)
 }
 
 function handlePointerMove(event: PointerEvent): void {
+  onCanvasPointer(event)
   if (props.runLocked) return
   // 鼠标/笔在“没按键”的情况下还在移动 = 上一次 pointerup 丢了（在手机区域外松手、
   // 浏览器丢掉了指针捕获、或在窗口外松开）：先用当前位置补一条 UP 收尾，
@@ -265,6 +430,7 @@ function handlePointerMove(event: PointerEvent): void {
 }
 
 function handlePointerUp(event: PointerEvent): void {
+  onCanvasPointer(event)
   if (props.runLocked) return
   touchEffectRef.value?.up(event.clientX, event.clientY)
   gestures.handlers.onPointerUp(event)
@@ -350,7 +516,7 @@ function refreshMirror(): void {
 }
 
 function sendKeySilent(key: string): void {
-  if (props.runLocked) return
+  if (props.runLocked || frozen.value) return
   keyMutation.mutate({ key })
 }
 
@@ -358,9 +524,13 @@ function toggleAllEffects(value: boolean): void {
   tapEffectEnabled.value = value
   swipeEffectEnabled.value = value
   rippleEnabled.value = value
+  scriptEffectEnabled.value = value
 }
 
 defineExpose({
+  openHierarchy,
+  closeHierarchy,
+  hierarchyActive: hierarchyOpen,
   getCanvas,
   getOverlayCanvas,
   startMirror: () => session.startMirror(),
@@ -392,6 +562,15 @@ defineExpose({
 
       <div class="mirror-toolbar">
         <span class="spacer" />
+        <el-button
+          v-if="hierarchyOpen"
+          size="small"
+          text
+          :disabled="!streaming && !frozen"
+          @click="frozen ? unfreeze() : freezeInspect()"
+        >
+          {{ frozen ? '继续' : '冻结检查' }}
+        </el-button>
         <div ref="effectMenuRef" class="effect-menu-wrap">
           <el-button
             size="small"
@@ -420,6 +599,12 @@ defineExpose({
             <div class="effect-row">
               <span class="effect-label"><strong>滑动特效</strong><small>拖动轨迹和跟随终点圆点</small></span>
               <el-switch v-model="swipeEffectEnabled" size="small" />
+            </div>
+            <div class="effect-row">
+              <span class="effect-label"
+                ><strong>脚本触控</strong><small>脚本执行时显示点击/滑动落点，带「脚本」标记</small></span
+              >
+              <el-switch v-model="scriptEffectEnabled" size="small" />
             </div>
             <div class="effect-actions">
               <el-button size="small" text @click="toggleAllEffects(true)">全开</el-button>
@@ -463,12 +648,68 @@ defineExpose({
           />
           <TouchEffectOverlay
             ref="touchEffectRef"
-            :enabled="(tapEffectEnabled || swipeEffectEnabled) && streaming && !runLocked"
+            :enabled="streaming && (tapEffectEnabled || swipeEffectEnabled || scriptEffectEnabled)"
             :tap-enabled="tapEffectEnabled"
             :swipe-enabled="swipeEffectEnabled"
             :ripple-enabled="rippleEnabled"
+            :script-enabled="scriptEffectEnabled"
             :target="canvasRef"
           />
+          <LiveMarkersOverlay
+            v-if="liveMarkerItems.length > 0 && hierarchyGeometry"
+            :markers="liveMarkerItems"
+            :view-box="hierarchyViewBox"
+            :target="canvasRef"
+          />
+          <img
+            v-if="frozen && snapshot.imageUrl.value"
+            class="mirror-freeze-img"
+            :src="snapshot.imageUrl.value"
+            alt="冻结检查画面"
+          />
+          <div v-if="frozen && snapshot.isFetching.value" class="mirror-freeze-loading">读取快照…</div>
+          <MirrorOverlay
+            v-if="hierarchyOpen"
+            :boxes="overlayBoxes"
+            :view-box="hierarchyViewBox"
+            :selected-key="selectedHierarchyKey"
+            :hovered-key="hoveredHierarchyKey"
+            :target="canvasRef"
+            @hover="hoveredHierarchyKey = $event"
+            @select="selectHierarchy"
+            @pointer="onOverlayPointer"
+          />
+          <el-drawer
+            v-model="hierarchyOpen"
+            :with-header="false"
+            size="min(400px, 94vw)"
+            append-to-body
+            :modal="false"
+            :lock-scroll="false"
+            class="hierarchy-side-drawer"
+            @closed="onHierarchyDrawerClosed"
+          >
+            <DeviceHierarchyPanel
+              embedded
+              :tree="hierarchyTree"
+              :selected-key="selectedHierarchyKey"
+              :depth="hierarchyDepth"
+              :only-clickable="onlyClickable"
+              :loading="hierarchyLoading"
+              :error="hierarchyError"
+              :raw-xml="hierarchyRaw"
+              @update:selected-key="selectedHierarchyKey = $event"
+              @update:depth="setHierarchyDepth"
+              @update:only-clickable="onlyClickable = $event"
+              @hover="hoveredHierarchyKey = $event"
+              @refresh="refreshHierarchy"
+              @close="closeHierarchy"
+            />
+          </el-drawer>
+          <div v-if="frozen" class="stage-freeze-hint">
+            <span>冻结检查 · 画面与层级来自同一快照</span>
+            <el-button size="small" text @click="unfreeze">继续</el-button>
+          </div>
           <MirrorStatusOverlay
             :status="status"
             :error="session.error.value"
@@ -480,6 +721,9 @@ defineExpose({
           <div v-if="showFps" class="stage-fps" aria-live="off" :title="fpsHint">
             <span class="dot" :class="streaming ? 'live' : 'offline'" />
             <span class="mono">{{ fps }} fps</span>
+          </div>
+          <div v-if="hierarchyOpen && pointerReadout" class="hierarchy-cursor-readout">
+            X {{ pointerReadout.x }} · Y {{ pointerReadout.y }}
           </div>
           <div
             v-if="runLocked || runPaused"
@@ -496,7 +740,7 @@ defineExpose({
           </div>
         </div>
 
-        <MirrorActionRail :locked="runLocked" @key="sendKeySilent" @screenshot="emit('screenshot')" />
+        <MirrorActionRail :locked="runLocked || frozen" @key="sendKeySilent" @screenshot="emit('screenshot')" />
       </div>
 
       <MirrorStatusLine
@@ -667,6 +911,53 @@ defineExpose({
   min-width: 180px;
 }
 
+.mirror-toolbar .el-button.is-on {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.mirror-freeze-img {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+.mirror-freeze-loading {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 5;
+  padding: 4px 8px;
+  border-radius: 5px;
+  background: rgba(15, 23, 42, 0.72);
+  color: #e2e8f0;
+  font-size: 10px;
+}
+
+.stage-freeze-hint {
+  position: absolute;
+  bottom: 10px;
+  left: 10px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px 3px 9px;
+  border: 1px solid rgba(245, 158, 11, 0.5);
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.78);
+  color: #fcd34d;
+  font-size: 10px;
+}
+
+.stage-freeze-hint .el-button {
+  color: #fcd34d;
+}
+
 .stage-wrap {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 58px;
@@ -705,6 +996,21 @@ defineExpose({
 /* 脚本运行中：镜像锁定，鼠标显示禁止。 */
 .mirror-canvas.is-locked {
   cursor: not-allowed;
+}
+
+.hierarchy-cursor-readout {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  z-index: 7;
+  padding: 3px 7px;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 5px;
+  background: rgba(10, 14, 20, 0.82);
+  color: #7dd3fc;
+  font-family: var(--mono);
+  font-size: 10px;
+  pointer-events: none;
 }
 
 .stage-run-hint {

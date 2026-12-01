@@ -23,6 +23,7 @@ const emit = defineEmits<{
 
 const serial = ref('')
 const name = ref('')
+const recordVideo = ref(true)
 const countdown = ref(0)
 const error = ref<string | null>(null)
 const countdownTimer = ref<number | null>(null)
@@ -61,6 +62,7 @@ function reset(): void {
   clearCountdown()
   serial.value = ''
   name.value = ''
+  recordVideo.value = true
   error.value = null
 }
 
@@ -81,6 +83,7 @@ async function handleCreate(): Promise<void> {
       serial: serial.value,
       mode: props.mode,
       name: name.value.trim() || undefined,
+      video: recordVideo.value,
     })
     ElMessage.success('录制已开始')
     emit('created', recording)
@@ -173,6 +176,11 @@ onBeforeUnmount(clearCountdown)
 
       <el-form-item label="名称（可选）">
         <el-input v-model="name" placeholder="例如：登录流程录制" :disabled="busy" />
+      </el-form-item>
+
+      <el-form-item label="视频">
+        <el-checkbox v-model="recordVideo" :disabled="busy">同时录屏（停止后可回放）</el-checkbox>
+        <div class="hint">约 170s 内部分段，用户看到一条连续时间轴；磁盘不足时自动停录屏，事件继续。</div>
       </el-form-item>
 
       <Notice v-if="devicesQuery.isError.value" severity="warning" title="设备列表加载失败">
