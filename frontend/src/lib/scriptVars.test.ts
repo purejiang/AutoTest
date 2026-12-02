@@ -5,6 +5,7 @@ import {
   collectUsedVariables,
   declaredVariables,
   diffOverrides,
+  findVariableCycle,
   insertToken,
   loadRememberedRunVars,
   mergeVariableValues,
@@ -13,6 +14,9 @@ import {
   runParamNames,
   saveRememberedRunVars,
   clearRememberedRunVars,
+  GLOBAL_VARS_STORAGE_KEY,
+  loadGlobalVarsText,
+  saveGlobalVarsText,
   validVariableName,
 } from './scriptVars'
 
@@ -104,5 +108,26 @@ describe('remembered run vars', () => {
   it('ignores blank ids', () => {
     expect(loadRememberedRunVars('')).toEqual({})
     expect(() => saveRememberedRunVars('', { a: '1' })).not.toThrow()
+  })
+})
+
+
+describe('global vars persistence', () => {
+  it('persists raw text and clears empty values', () => {
+    window.localStorage.removeItem(GLOBAL_VARS_STORAGE_KEY)
+    saveGlobalVarsText('{"base":"alice","full":"{{base}}/x"}')
+    expect(loadGlobalVarsText()).toBe('{"base":"alice","full":"{{base}}/x"}')
+    saveGlobalVarsText('   ')
+    expect(loadGlobalVarsText()).toBe('')
+  })
+})
+
+
+describe('findVariableCycle', () => {
+  it('detects self references and multi-variable cycles', () => {
+    expect(findVariableCycle({ name: '{{name}}' })).toEqual(['name', 'name'])
+    expect(findVariableCycle({ a: '{{b}}', b: '{{a}}' })).toEqual(['a', 'b', 'a'])
+    expect(findVariableCycle({ a: 'x', b: '{{a}}/y' })).toBeNull()
+    expect(findVariableCycle({ a: '{{unknown}}' })).toBeNull()
   })
 })

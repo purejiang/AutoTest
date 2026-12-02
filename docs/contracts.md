@@ -110,14 +110,17 @@ recording_events/reports，索引见 models.py。
 - `scripts` / `settings` 两张表只作为旧库迁移来源：启动时 `migrate_db_scripts_to_files()` /
   `migrate_db_settings_to_file()` 写入文件后清空表；文件已存在时不覆盖。
 状态枚举：
-- run.status：`queued|running|paused|stopping|succeeded|failed|aborted|stopped|interrupted`
+- run.status：`queued|running|paused|stopping|succeeded|partial|failed|aborted|stopped|interrupted`
+  - `partial`（部分通过）：运行正常跑完，存在失败节点但都按 `on_fail=continue/goto` 或子脚本 `handled` 处理；`Run.error` 保留最后一次已处理错误并带 `handled=true`，节点仍为 `failed`。
 - step_results.status：`passed|failed|skipped|error`
 - recording.status：`recording|paused|stopped`
 - artifact.kind：`screenshot|video|logcat|hierarchy|report|screenrecord|network`
-- 失败节点会额外写两类证据 artifact（`step_result_id` 关联）：
+- 失败节点会按需写两类证据 artifact（`step_result_id` 关联）：
   - `kind=logcat`：节点失败时的活跃 logcat 采集尾部（未开启采集则跳过，不额外等 adb dump）；
   - `kind=network`：节点开始时间窗内的域名记录（需网络抓包处于活跃状态）。
-  这是失败现场快照，不做全量节点归类和逐请求归因。
+  当 run 自己启动了全量采集时，节点切片与运行级 artifact 重叠，**不再重复写**节点文件；
+  由运行级 artifact + 报告时间线按节点时间窗归类。采集来自手动/别的 run 时才写节点切片，
+  `meta.derived=true`、`meta.capture_owner="manual"`。两种情况下都不会额外 adb dump/重新抓包。
 
 ### 2.1 v0.2 数据库与来源字段（不兼容 v0.1.x）
 
@@ -144,22 +147,45 @@ goto 目标、sub_script 存在性 warning）用 `schemas.validate_script()`。
   `sub_script` 节点的 `variables` 显式映射（映射值先在父上下文插值，优先级最高）；原始值为空字符串的
   映射项视为“不传”，回退子脚本默认。嵌套子脚本需要逐层显式映射。
   子脚本用到但未声明、且没有显式传值的变量，运行时保持 `{{name}}` 字面量并 emit 一条 `log` warn。
-  插值（`{{name}}`，变量名 `[A-Za-z0-9_.-]+`，单遍替换不递归）作用范围：
+  **变量值自身允许引用其他变量**：运行开始时对生效变量（脚本默认 + 本次覆盖，含控制台全局面板）
+  做一次递归解析，例如全局面板 `{"base": "alice", "full": "{{base}}/x"}` 会把 `full` 解析为
+  `alice/x`。未知引用保留 `{{name}}` 字面量并告警；**自引用/循环引用是非法输入**：运行参数弹窗会
+  直接提示并阻止开始，`POST /api/runs` 返回 `VALIDATION_ERROR`（循环链如 `name → name`）。解析只发生在
+  变量值层面，节点字段插值仍保持**单遍替换**，避免把用户文本里的 `{{...}}` 无限展开。
+  节点字段插值（`{{name}}`，变量名 `[A-Za-z0-9_.-]+`）作用范围：
   - 所有 target 的 `value`（click / long_click / swipe / drag / wait / assert / when 条件）；
   - `input.text`、`input.target.value`；`app.package|activity`；`shell.command`；`assert.value`；
     `sub_script.script_id|variables 的值`；`screenshot.name`；`when` 里 app 条件的 package/activity。
   - **不插值**：target 的 `point.x/y`、`index`、`by`、`key/keycode`、节点 name/description/tags、
     `on_fail.target_id`、wait 的时长等数字/枚举字段。
   未知变量（未声明且未覆盖）运行时原样保留并 emit 一条 `log` warn。
-  前端编辑器对上述可插值字段提供「{{ }}」变量选择器（插入到光标处），并在节点用到未声明变量时提示。
+  前端编辑器对上述可插值字段提供「{{ }}」变量选择器（插入到光标处），并在节点用到未声明变量时提示；
+  控制台「变量覆盖」全局面板与运行参数弹窗的输入框同样提供「{{ }}」选择器，可把已有参数插入变量值；
+  运行参数弹窗会列出**所有全局面板参数**（即使当前脚本未声明/使用），方便在任意参数值里引用全局值。
+  全局面板原文持久化在浏览器 `localStorage`（key `autotest.globalVars.v1`），不写入后端/DB；
+  换浏览器或清缓存会丢失。按脚本记忆的上次运行参数同样在 localStorage。
 - 存储位置：脚本 JSON（含 steps）是**文件**，`<scripts_dir>/<id>.json`；DB 只存运行记录和
   `runs.script_snapshot`（运行时的脚本快照，改脚本不影响历史记录）。
 - 子脚本内部节点的 `step_results.output.sub_script` 带
   `{parent_step_id, parent_path, depth, script_id, script_name}`：节点 id 只在单个脚本内唯一，
   `parent_path` 是从 root 起的 sub_script 节点 id 链（不含本节点），前端/报告据此区分不同脚本的
   同名节点并缩进到正确层级；旧运行缺该字段时按 `(depth-1, parent_step_id)` 回退。
-  `sub_script_started` 事件带子脚本完整步骤计划（含调用节点路径 `node_path`），前端据此展开未执行节点。
+  `sub_script_started` 事件带子脚本完整步骤计划（含调用节点路径 `node_path` 与每个计划节点的 `address`），
+  前端据此展开未执行节点。
   运行进度只统计非 `sub_script` 的叶子节点（含子脚本内部节点），不把容器节点算入分母。
+- **运行内节点地址**：持久化的 `step_results.output.node_address`（以及 step 事件、子脚本计划的
+  `node_address/address`）是从 root 起的 1-based 位置链：root 节点 `1`/`2`，子脚本第 12 个子节点
+  `2-12`，三层 `2-3-1`，四层 `2-3-1-4`。它只用于展示/产物命名，不写回脚本 JSON；
+  `step_results.step_id` 仍是原始 `id`，`goto/run_from/深链` 继续使用它。旧运行没有该字段时，
+  前端/报告按 `step_index + 树层级` 计算同样格式。产物名统一为
+  `<address>_<step_id>_<名称>`（失败截图/日志加 `-fail` 后缀），允许中文。
+- Target 匹配：先按显式 `by` 匹配；`by=resource_id` 始终按**本地 ID**匹配（`com.a:id/btn` 与
+  `com.b:id/btn` 都规范为 `btn`，同一 SDK 可跨宿主包复用）。不存在完整 ID 精确模式；
+  `android:id/button1` 这类系统命名空间保留完整形式，避免和 App 自己的同名 ID 混淆。
+  `executors` 的选择器降级路径同样支持。
+  读取旧脚本时在内存里把完整 ID 规范化为本地 ID（不立刻改写文件）；保存/更新时落盘。
+  一次性迁移工具：`python scripts/migrate_resource_ids.py --apply`（默认预览，会备份到
+  `scripts_dir/.resource-id-migration-<时间戳>/`）。
 - 节点公共字段：id/name/type/description/enabled/when/timeout_ms/delay_before_ms/delay_after_ms/
   retry/on_fail/screenshot_on_fail/rerun_safety/tags/params。
 - 父子脚本配置边界：父脚本 `settings`（默认重试/停顿/失败策略/失败截图/默认超时）只作用于本脚本节点；
@@ -174,8 +200,9 @@ goto 目标、sub_script 存在性 warning）用 `schemas.validate_script()`。
 - 失败处理顺序（与 UI 文案一致）：
   1. `when` 条件：`require` 不满足 → 节点直接 failed，**不重试**；`optional` 不满足 → skipped。
   2. 动作异常：可重试且已有重试次数未用完 → 等待 `interval_ms` 后重试同一动作；`retry.count` 是
-     **额外重试次数**（1 = 最多执行 2 次）。断言失败、when 不满足、运行被停止、超时后线程未收尾等
-     属于不可重试。
+     **额外重试次数**（1 = 最多执行 2 次）。断言失败、when 不满足、运行被停止、**所有节点超时**
+     （含执行线程在 200ms 内退出的普通 `STEP_TIMEOUT`）都属于不可重试：动作可能已经注入，重试会重复
+     点击/滑动；需要继续/跳转请显式配置 `on_fail`。
   3. 重试用尽 / 不可重试 → 节点 failed。
   4. `on_fail`（节点优先，其次脚本 `settings.on_fail`）：`abort` 中止整个运行 / `continue` 继续下一
      节点 / `goto` 跳到目标节点（重入会重置目标及之后节点的重试计数）。
@@ -186,8 +213,12 @@ goto 目标、sub_script 存在性 warning）用 `schemas.validate_script()`。
   6. 子脚本传播：子脚本内部有失败节点但**没有中断**（失败节点按 `on_fail=continue/goto` 处理，
      子脚本跑到最后）时，父级 `sub_script` 节点仍记为失败（`SUB_SCRIPT_FAILED`，
      `error.handled=true`，消息 `sub script <id> completed with N failed step(s)`），但父脚本
-     不再中止，后续节点照常执行，运行最终状态仍为 failed；子脚本内部真正 `abort` 中断时，父级仍按
-     父节点 `on_fail`（默认 abort）处理。父节点显式设置 `on_fail` 时以显式配置为准。
+     不再中止，后续节点照常执行；运行最终状态为 `partial`（没有未处理失败时），而不是 failed。
+     子脚本内部真正 `abort` 中断时，父级仍按父节点 `on_fail`（默认 abort）处理；父节点显式设置
+     `on_fail` 时以显式配置为准。节点级 `on_fail=continue/goto` 同样让该失败计入
+     `handled_failed_steps`，运行状态为 partial。
+     保护环错误 `TOTAL_TIMEOUT` / `MAX_STEPS_EXCEEDED` 例外：它们始终是 run 级终止，不会被父级
+     `on_fail=continue` 或子脚本 `SUB_SCRIPT_FAILED` 转换吞掉。
   节点 `retry=null` 表示继承脚本默认；节点 `retry={count:0}` 表示显式不重试；脚本
   `settings.retry=null` 表示默认不重试。旧字段 `defaults.retry` 在读取/落盘时折叠进
   `settings.retry`（`ScriptData` validator + `script_service`），不再作为第二个来源。
@@ -198,7 +229,8 @@ goto 目标、sub_script 存在性 warning）用 `schemas.validate_script()`。
   运行时不做第三层兜底，所以全局值改动不会影响已有脚本与录制脚本。
 - 脚本 `settings.default_rerun_safety`（safe/stateful/destructive）：新建节点的 `rerun_safety` 初值，
   只影响之后新增的节点；已有节点保持自己的值，不参与运行时继承。
-- Target：`{"by": "...", "value": "...", "index": 0}` 或 `{"by": "point", "x": 540, "y": 1200}`。
+- Target：`{"by": "...", "value": "...", "index": 0}` 或 `{"by": "point", "x": 540, "y": 1200}`；
+  `resource_id` 的 value 只保存本地 ID（`android:id/...` 保留命名空间）。
 - `source` / `origin_recording_id` 是 DB 资源元数据（见 §2.1），不属于脚本 JSON。
 - when：`null` 或一个新的条件树对象；**不接受** v0.1 的 `when.target/state` 结构。
   ```json
@@ -243,18 +275,18 @@ goto 目标、sub_script 存在性 warning）用 `schemas.validate_script()`。
 | run_state | {status, step_index?} |
 | when_started | {step_id, mode, timeout_ms, poll_interval_ms, condition_summary} |
 | when_result | {step_id, mode, met, waited_ms, condition_summary} |
-| step_started | {step_id, name, type, index, attempt, sub_script?} |
-| step_finished | {step_id, status, duration_ms, attempts, error?, output?, when?, sub_script?} |
-| sub_script_started | {step_id, node_path?, script_id, script_name, steps: [{id,name,type}]}（进入子脚本时先广播完整计划，前端展开未执行节点；node_path 是调用节点从 root 起的 id 链，用于区分不同脚本的同名节点） |
-| step_skipped | {step_id, reason: when_not_met\|disabled\|after_fail, when?} |
+| step_started | {step_id, name, type, index, attempt, node_address?, sub_script?} |
+| step_finished | {step_id, status, duration_ms, attempts, node_address, error?, output?, when?, sub_script?} |
+| sub_script_started | {step_id, node_path?, node_address?, script_id, script_name, steps: [{id,name,type,address?}]}（进入子脚本时先广播完整计划，前端展开未执行节点；node_path 是调用节点从 root 起的 id 链，node_address 是运行内层级地址） |
+| step_skipped | {step_id, reason: when_not_met\|disabled\|after_fail, node_address, when?} |
 | step_retry | {step_id, attempt, error} |
 | assert_result | {step_id, kind, passed, detail} |
 | log | {level, message} |
-| screenshot | {artifact_id, step_id, name} |
+| screenshot | {artifact_id, step_id, node_address?, name} |
 | run_paused | {reason: user, at_step_id} |
 | run_resumed | {resume_kind: hot, warnings: []} |
 | manual_intervention | {kind, payload} |
-| run_finished | {status, duration_ms, passed_steps, failed_steps, skipped_steps} |
+| run_finished | {status, duration_ms, passed_steps, failed_steps, skipped_steps, handled_failed_steps, unhandled_failed_steps} |
 | error | {code, message, step_id?} |
 seq：同一 run 单调递增，由 `SELECT MAX(seq)+1` 在短事务内分配，`(run_id, seq)` 唯一约束兜底（冲突重试≤3）。
 WS 订阅者从内存 pubsub 收实时事件；断线用 `?since_seq=n` 从 DB 补。
@@ -370,14 +402,16 @@ GET /api/runs?status=&script_id=&limit=&offset=；GET /api/runs/{id}（含 steps
 `[{id,kind,name,path,url,size,created_at}]`，url 为 `/artifacts/<相对 artifacts_dir 路径>`，无直链为 null）；
 运行资源 additive 字段：`variables`（本次请求的覆盖，只含与脚本默认不同的项）与
 `effective_variables`（脚本快照 variables + 覆盖，即本次运行实际生效值），用于回查运行参数；
-DELETE /api/runs/{id}；GET /api/runs/{id}/events?since_seq=&limit=；
+DELETE /api/runs/{id}（只允许终态，或没有活跃 future 的 stopping 僵尸；queued/running/paused 与
+active stopping → 409 CONFLICT，需先停止并等终态）；GET /api/runs/{id}/events?since_seq=&limit=；
 POST /api/runs/{id}/pause；**POST** /api/runs/{id}/resume-check（返回 §7.3 预检字段）；
 POST /api/runs/{id}/resume {ack,resume_kind:"hot"}；POST /api/runs/{id}/stop；
 POST /api/runs/{id}/debug {action:"step"|"continue"|"run_from", step_id?}。
 （v0.2.8 前端运行详情暂时隐藏 `run_from` 入口；后端 API 与 controls 状态机保留，后续需要再开。）
 暂停期间的手动控制放行，并必须 emit `manual_intervention` 运行事件（见 §5）。
+- 单删/批量删除成功后释放该 run 的 `run` 设备占用；产物文件只删除 `artifacts_dir` 内的路径。
 - `POST /api/runs/bulk-delete {ids: [int]}（≤200）` → `{deleted, failed:[{id,code,message}]}`；
-  ids 去重，空列表 400 INVALID_ARGUMENT；只允许 terminal 状态（succeeded/failed/aborted/stopped/
+  ids 去重，空列表 400 INVALID_ARGUMENT；只允许 terminal 状态（succeeded/partial/failed/aborted/stopped/
   interrupted），进行中/暂停中等非终态 → failed CONFLICT，**不自动 stop**；终态删除复用单删清理逻辑
   （step/events/artifacts/产物目录）。不存在 → failed NOT_FOUND；单条失败不影响其他条。
 
@@ -483,10 +517,14 @@ v0.2.5 手势回放补充：
 - 节点 timeout_ms（默认 settings.default_timeout_ms，上限 600s）→ StepTimeout；
 - 节点停顿 `delay_before_ms` / `delay_after_ms` 在动作前/后执行，实际值 = 节点值（>0）否则脚本默认
   `settings.default_delay_*_ms`；停顿同样可被 pause/stop 打断（`sleep_interruptible`），且录制脚本的默认停顿为 0；
-- 节点超时三条规则：① 显式 `timeout_ms` 永远是硬上限；② 未显式设置时，`wait` 节点按
+- 节点超时规则：① 显式 `timeout_ms` 永远是硬上限；② 未显式设置时，`wait` 节点按
   「等待时长（sleep 的 ms / until 的 timeout_ms）+ 2s」自动抬升，避免继承的 8s 默认值静默截断；
   ③ `sub_script` 节点未显式设置时不再用脚本默认 8s 切整段子脚本，最多到 step_max_timeout_ms/总预算
-  （子脚本内部各节点仍有自己的节点超时）。
+  （子脚本内部各节点仍有自己的节点超时）；④ 截图节点未显式设置时按
+  `engine.screenshot_timeout_ms`（默认 60000ms）抬升，避免 adb screencap 大图/重试被 8s 误杀。
+  截图在超时/停止后才返回时直接丢弃，不落盘；失败现场截图由旁路线程采集，主引擎最多等
+  `engine.failure_screenshot_timeout_ms`（默认 5000ms），超时后取消并丢弃，不能阻塞 stop/最终状态；
+  stop / worker 仍在运行 / 保护环失败不采集失败截图。失败现场截图不会与仍卡在设备调用里的旧线程并发。
   UI：wait 节点未显式设置节点超时时，输入框占位符显示「自动 N ms（等待 + 2s）」；显式值小于该下限时
   显示黄色提醒，避免用户把节点超时误当成等待超时。撞到引擎上限时错误信息会写明「等待 X ms 超过节点超时上限
   Y ms，已按上限截断」；
@@ -496,10 +534,17 @@ v0.2.5 手势回放补充：
 - stop 优先级最高：正在执行的动作最多等 5s 后强切（节点 failed，error.code=STOPPED）；
 - 节点级取消令牌：节点超时/stop 强切时置位，执行线程在定位轮询与每次注入前检查；
   scrcpy 轨迹回放中止时补一个 UP 并抛错，**不**回落到 u2 两点 swipe；
-- 节点超时后若执行线程在 200ms 收尾窗口内仍未退出（卡在设备调用里），本轮**不重试**
-  （错误码仍为 STEP_TIMEOUT），避免同一节点产生两个并发执行；
+- 节点超时（无论执行线程是否在 200ms 收尾窗口内退出）本轮都**不自动重试**
+  （错误码仍为 STEP_TIMEOUT），避免动作已注入后重复执行；重试只用于目标解析/设备瞬时错误等
+  快速失败场景。
 - 镜像流式触摸按 WS 订阅者 owner 隔离（一个 serial 同时只有一个 owner 的手势）；
   WS 断开时为该 owner 补 UP，超过 30s 的陈旧手势在下一次 down 前释放；
+- 取消链：父 sub_script 节点超时/强切会沿所有祖先链传播，子/孙引擎立即退出，不再写子步骤结果；
+  子级等待（wait/when/暂停）同样可被父级取消打断。
+- `when` 求值在引擎线程同步执行；轮询间检查 stop/父级取消/总超时，但单次 `dump_hierarchy/current_app`
+  仍受驱动自身超时约束，可能超过 `when.timeout_ms`（已知限制，硬 watchdog 留后续）。
+- 断点与 `run_from` 只作用于 root 脚本；子脚本同名 step id 不会误命中，子上下文也不会消费 root 的
+  `pending_run_from`。
 - pause/resume/step/run_from 由 controls 状态机管，run 从线程池执行（asyncio.to_thread 包同步引擎）。
 
 ## 10. scrcpy 镜像（be-media 必做）
@@ -545,6 +590,8 @@ v0.2.5 手势回放补充：
   （`{"engine":{"default_timeout_ms":5000}}` ↔ `engine.default_timeout_ms`）。
 - 设置页保存 = **原子写配置文件 + 立即 `reload_file_layer()`**（临时文件 + `os.replace`），
   所以保存后即时生效；其余 key 的生效时机见 §9/§12.1（engine 下一次运行、scrcpy 重启镜像）。
+- `engine.screenshot_timeout_ms`（默认 60000）：截图节点未显式设置 `timeout_ms` 时的下限；
+  显式节点超时优先，最终受 `engine.step_max_timeout_ms` 限制。
 - 手改配置文件后：`POST /api/settings/reload` 重载，或重启；非法 JSON 时保存接口直接 400，
   **绝不覆盖用户手写的文件**。
 - 环境变量：`ENV_MAP` 白名单（`AUTOTEST_DATA_DIR` / `AUTOTEST_ARTIFACTS_DIR` / `AUTOTEST_ADB` /

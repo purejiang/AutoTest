@@ -26,10 +26,11 @@ from ..errors import ApiError
 from ..events import RunEventBus
 from ..logs import logger
 from ..models import Artifact, Run, RunEvent, StepResult, now_iso
+from ..run_status import ACTIVE_RUN_STATUSES, TERMINAL_RUN_STATUSES
 from ..runner import controls, engine
-from ..runner.engine import TERMINAL_STATUSES
 from ..schemas import validate_script
 from ..services import script_service
+from ..variables import find_variable_cycle
 
 router = APIRouter(prefix="/api/runs", tags=["runs"])
 
@@ -66,6 +67,19 @@ def create_run(
             f"子脚本不存在，无法启动运行：{detail}{more}",
             {"missing_sub_scripts": missing_sub_scripts},
         )
+    merged_variables: dict[str, str] = {}
+    raw_defaults = script["data"].get("variables") if isinstance(script["data"], dict) else None
+    if isinstance(raw_defaults, dict):
+        merged_variables.update({str(key): str(value) for key, value in raw_defaults.items()})
+    merged_variables.update({str(key): str(value) for key, value in (variables or {}).items()})
+    cycle = find_variable_cycle(merged_variables)
+    if cycle:
+        raise ApiError(
+            "VALIDATION_ERROR",
+            f"变量循环引用：{' → '.join(cycle)}；变量值不能引用自己",
+            {"cycle": cycle, "variables": merged_variables},
+        )
+
     resolved_serial = _resolve_serial(serial)
     if _is_recording(resolved_serial):
         raise ApiError(
@@ -94,7 +108,18 @@ def create_run(
             f"device busy: {resolved_serial}",
             {"serial": resolved_serial, "reason": str(exc)},
         ) from exc
-    engine.start_run(run_id)
+    try:
+        engine.start_run(run_id)
+    except Exception as exc:  # pragma: no cover - 线程池关闭等极端情况
+        try:
+            engine.release(resolved_serial, "run", str(run_id))
+        finally:
+            _delete_run_rows(run_id)
+        raise ApiError(
+            "INTERNAL",
+            "run created but failed to start",
+            {"run_id": run_id, "reason": str(exc)},
+        ) from exc
     created = get_run(run_id) if _run_exists(run_id) else None
     if created is None:  # pragma: no cover - 极端情况下 run 行被并发删除
         raise ApiError("INTERNAL", "run created but not readable", {"run_id": run_id})
@@ -145,7 +170,7 @@ def get_active_run(serial: str | None = None) -> dict[str, Any]:
     with session_scope() as session:
         stmt = (
             select(Run)
-            .where(Run.status.in_(("queued", "running", "paused", "stopping")))
+            .where(Run.status.in_(ACTIVE_RUN_STATUSES))
             .order_by(Run.id.desc())
             .limit(1)
         )
@@ -189,7 +214,23 @@ def get_run(run_id: int) -> dict[str, Any]:
 @router.delete("/{run_id}")
 def delete_run(run_id: int) -> dict[str, Any]:
     run = _get_run_or_404(run_id)
-    if run["status"] not in TERMINAL_STATUSES:
+    run_id = int(run_id)
+    status = str(run["status"])
+    # 运行中删除会让引擎继续写孤儿 step/event，并可能删掉正在写入的产物目录；
+    # 只允许终态或“没有活跃 future 的 stopping 僵尸”。
+    if status in {"queued", "running", "paused"}:
+        raise ApiError(
+            "CONFLICT",
+            f"run {run_id} is {status}; stop it and wait for a terminal status before deleting",
+            {"id": run_id, "status": status},
+        )
+    if status == "stopping" and engine.is_active(run_id):
+        raise ApiError(
+            "CONFLICT",
+            f"run {run_id} is still executing; wait for stopped before deleting",
+            {"id": run_id, "status": status},
+        )
+    if status == "stopping":
         try:
             controls.request_stop(run_id)
         except ApiError:
@@ -210,6 +251,12 @@ def delete_run(run_id: int) -> dict[str, Any]:
     run_dir = config.artifacts_dir() / f"run_{int(run_id)}"
     if run_dir.is_dir():
         shutil.rmtree(run_dir, ignore_errors=True)
+    serial = str(run.get("device_serial") or "")
+    if serial:
+        try:
+            engine.release(serial, "run", str(run_id))
+        except Exception:  # pragma: no cover - 释放失败不能阻止删除
+            logger.exception("failed to release device %s for deleted run %s", serial, run_id)
     RunEventBus.drop_subscribers(run_id)
     controls.cleanup(run_id)
     return {"deleted": True, "run_id": int(run_id)}
@@ -226,7 +273,7 @@ def bulk_delete_runs(payload: RunBulkDeleteRequest) -> dict[str, Any]:
     for run_id in ids:
         try:
             run = _get_run_or_404(run_id)
-            if run["status"] not in TERMINAL_STATUSES and run["status"] != "stopping":
+            if run["status"] not in TERMINAL_RUN_STATUSES and run["status"] != "stopping":
                 raise ApiError(
                     "CONFLICT",
                     f"run {run_id} is {run['status']}, only terminal/stopping runs can be deleted",
@@ -507,8 +554,13 @@ def _reject_cold_resume(payload: dict[str, Any] | None) -> None:
 def _unlink_artifact(path: str) -> None:
     try:
         target = Path(path)
-        if target.is_file():
-            target.unlink()
+        artifacts_root = config.artifacts_dir().resolve()
+        resolved = target.resolve()
+        if not resolved.is_relative_to(artifacts_root):
+            logger.warning("skip artifact outside artifacts dir: %s", resolved)
+            return
+        if resolved.is_file():
+            resolved.unlink()
     except OSError:
         logger.warning("failed to remove artifact file: %s", path)
 
@@ -568,11 +620,6 @@ def _step_dict(row: StepResult) -> dict[str, Any]:
     }
 
 
-def _artifact_url(path: str) -> str | None:
-    """产物直链：/artifacts/<相对 artifacts_dir 的路径>（main.py 已挂载静态目录）。"""
-    return config.artifact_url(path)
-
-
 def _artifact_dict(row: Artifact) -> dict[str, Any]:
     return {
         "id": int(row.id),
@@ -581,7 +628,7 @@ def _artifact_dict(row: Artifact) -> dict[str, Any]:
         "kind": row.kind,
         "name": row.name,
         "path": row.path,
-        "url": _artifact_url(row.path),
+        "url": config.artifact_url(row.path),
         "size": row.size,
         "created_at": row.created_at,
     }

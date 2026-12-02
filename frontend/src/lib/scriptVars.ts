@@ -11,6 +11,8 @@ export const VARIABLE_RE = new RegExp(VARIABLE_RE_SOURCE, 'g')
 /** 变量名允许的字符（与插值正则的捕获组一致）。 */
 export const VARIABLE_NAME_RE = /^[A-Za-z0-9_.-]+$/
 export const RUN_VARS_STORAGE_PREFIX = 'autotest.runVars.v1.'
+/** 控制台「变量覆盖」全局面板的原文；仅浏览器本地持久化，不写后端。 */
+export const GLOBAL_VARS_STORAGE_KEY = 'autotest.globalVars.v1'
 
 export function buildToken(name: string): string {
   return `{{${name}}}`
@@ -88,6 +90,41 @@ export function runParamNames(declared: Record<string, string>, used: Iterable<s
 }
 
 /** 脚本默认值 + 覆盖值合并（覆盖优先）。 */
+/**
+ * 找出变量值之间的循环引用（含自引用），返回 cycle 路径：`['name','name']`。
+ * 只检查 values 里存在的变量；未知引用留给运行时保留字面量，不算循环。
+ */
+export function findVariableCycle(values: Record<string, string>): string[] | null {
+  const state = new Map<string, 1 | 2>()
+  const stack: string[] = []
+
+  const visit = (name: string): string[] | null => {
+    if (!(name in values)) return null
+    const current = state.get(name)
+    if (current === 1) {
+      const start = stack.indexOf(name)
+      return [...stack.slice(start), name]
+    }
+    if (current === 2) return null
+    state.set(name, 1)
+    stack.push(name)
+    for (const ref of parseVariableNames(values[name] ?? '')) {
+      if (!(ref in values)) continue
+      const cycle = visit(ref)
+      if (cycle) return cycle
+    }
+    stack.pop()
+    state.set(name, 2)
+    return null
+  }
+
+  for (const name of Object.keys(values)) {
+    const cycle = visit(name)
+    if (cycle) return cycle
+  }
+  return null
+}
+
 export function mergeVariableValues(
   defaults: Record<string, string>,
   overrides: Record<string, string>,
@@ -130,6 +167,29 @@ export function insertToken(value: string, name: string, start?: number, end?: n
 }
 
 // ---------------------------------------------------------------- 按脚本记忆
+
+/** 读取全局面板原文；没有/隐私模式返回空串。 */
+export function loadGlobalVarsText(): string {
+  const store = storage()
+  if (!store) return ''
+  try {
+    return store.getItem(GLOBAL_VARS_STORAGE_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+/** 保存全局面板原文；留空清掉 key。原文保留（即使暂时是非法 JSON，避免编辑内容丢失）。 */
+export function saveGlobalVarsText(text: string): void {
+  const store = storage()
+  if (!store) return
+  try {
+    if (!text.trim()) store.removeItem(GLOBAL_VARS_STORAGE_KEY)
+    else store.setItem(GLOBAL_VARS_STORAGE_KEY, text)
+  } catch {
+    // 配额/禁用：忽略
+  }
+}
 
 function storage(): Storage | null {
   try {

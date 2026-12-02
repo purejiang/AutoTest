@@ -20,7 +20,6 @@
 from __future__ import annotations
 
 import json
-import re
 import socket
 import socketserver
 import threading
@@ -32,12 +31,12 @@ from typing import Any, TextIO
 from urllib.parse import urlsplit
 
 from .. import config
+from ..artifacts import artifact_row, safe_serial
 from ..db import session_scope
 from ..errors import ApiError, device_unavailable
 from ..logs import logger
-from ..models import Artifact, now_iso
+from ..models import now_iso
 
-_SAFE_RE = re.compile(r"[^A-Za-z0-9_.-]+")
 _ACTIVE: dict[str, NetworkCapture] = {}
 _LAST: dict[str, dict[str, Any]] = {}
 _LOCK = threading.RLock()
@@ -50,9 +49,6 @@ _HEADER_LIMIT = 64 * 1024
 _SOCKET_TIMEOUT_S = 30.0
 _PROXY_HOST = "127.0.0.1"
 
-
-def _safe_serial(serial: str) -> str:
-    return _SAFE_RE.sub("_", str(serial or "")) or "device"
 
 
 def enabled() -> bool:
@@ -586,7 +582,7 @@ class NetworkCapture:
             directory = config.artifacts_dir() / "network"
             directory.mkdir(parents=True, exist_ok=True)
             timestamp = time.strftime("%Y%m%d_%H%M%S", time.localtime())
-            self.path = directory / f"network_{_safe_serial(self.serial)}_{timestamp}.jsonl"
+            self.path = directory / f"network_{safe_serial(self.serial)}_{timestamp}.jsonl"
             self._file = self.path.open("a", encoding="utf-8")
         except OSError as exc:  # pragma: no cover - 磁盘异常
             _stop_proxy_if_idle()
@@ -790,12 +786,12 @@ class NetworkCapture:
         try:
             with session_scope() as db:
                 db.add(
-                    Artifact(
+                    artifact_row(
                         run_id=self.run_id,
                         step_result_id=None,
                         kind="network",
                         name=f"network {self.serial}",
-                        path=str(self.path),
+                        path=self.path,
                         size=int(result.get("size") or 0),
                         meta={
                             "serial": self.serial,
@@ -807,7 +803,6 @@ class NetworkCapture:
                             "started_at": self.started_at,
                             "duration_ms": int((time.monotonic() - self._started_monotonic) * 1000),
                         },
-                        created_at=now_iso(),
                     )
                 )
         except Exception as exc:  # pragma: no cover - 落库失败不丢文件
@@ -938,15 +933,21 @@ def stop_run_capture(run_id: int, serial: str | None = None) -> dict[str, Any] |
     return _stop_capture(target_serial)
 
 
+def active_capture(serial: str) -> NetworkCapture | None:
+    """当前活跃的域名采集会话（没有则 None）。"""
+    with _LOCK:
+        capture = _ACTIVE.get(str(serial))
+    return capture if capture is not None and capture.active else None
+
+
 def recent_records(
     serial: str,
     limit: int = 200,
     since_iso: str | None = None,
 ) -> list[dict[str, Any]]:
     """当前活跃采集的最近域名记录；没有活跃采集时返回空列表。"""
-    with _LOCK:
-        capture = _ACTIVE.get(str(serial))
-    if capture is None or not capture.active:
+    capture = active_capture(serial)
+    if capture is None:
         return []
     return capture.recent_records(limit=limit, since_iso=since_iso)
 

@@ -20,7 +20,8 @@ from app.api import reports as reports_api
 from app.db import session_scope
 from app.errors import ApiError, install_error_handlers
 from app.models import Artifact, Report, Run, RunEvent, StepResult, now_iso
-from app.report.builder import _duration_text, _ordered_steps, _time_window, build_report
+from app.report.builder import _duration_text, _time_window, build_report
+from app.report.node_tree import ordered_steps
 
 RUN_ID = 11
 
@@ -455,13 +456,16 @@ def test_ordered_steps_keeps_duplicate_node_ids_under_own_parent() -> None:
         _step_row(4, "c4", name="子脚本B的节点", index=0, parent_step_id="s3", depth=1),
     ]
 
-    ordered = _ordered_steps(steps)
+    ordered = ordered_steps(steps)
 
-    assert [(step.step_name, depth) for step, depth, _ in ordered] == [
-        ("s2", 0),
-        ("子脚本A里的s3", 1),
-        ("s3", 0),
-        ("子脚本B的节点", 1),
+    assert [
+        (step.step_name, depth, address)
+        for step, depth, _target, address in ordered
+    ] == [
+        ("s2", 0, "1"),
+        ("子脚本A里的s3", 1, "1-1"),
+        ("s3", 0, "2"),
+        ("子脚本B的节点", 1, "2-1"),
     ]
 
 
@@ -494,16 +498,25 @@ def test_ordered_steps_uses_parent_path_to_split_same_node_ids() -> None:
         _step_row(6, "w1", index=0, parent_step_id="s5", depth=2, parent_path=["s2", "s5"]),
     ]
 
-    ordered = _ordered_steps(steps)
+    ordered = ordered_steps(steps)
 
-    assert [(step.step_name, depth) for step, depth, _ in ordered] == [
-        ("s1", 0),
-        ("X子脚本", 1),
-        ("z1", 2),
-        ("s2", 0),
-        ("Y子脚本", 1),
-        ("w1", 2),
+    assert [
+        (step.step_name, depth, address)
+        for step, depth, _target, address in ordered
+    ] == [
+        ("s1", 0, "1"),
+        ("X子脚本", 1, "1-1"),
+        ("z1", 2, "1-1-1"),
+        ("s2", 0, "2"),
+        ("Y子脚本", 1, "2-1"),
+        ("w1", 2, "2-1-1"),
     ]
+
+
+def test_status_labels_include_partial() -> None:
+    from app.report.builder import _STATUS_LABELS
+
+    assert _STATUS_LABELS["partial"] == "部分通过"
 
 
 # ================================================================ 展示格式 / 去重
@@ -536,9 +549,9 @@ def test_ordered_steps_attaches_child_script_name_to_container() -> None:
         _step_row(2, "c1", name="子节点", index=0, parent_step_id="s1", depth=1),
     ]
 
-    ordered = _ordered_steps(steps)
+    ordered = ordered_steps(steps)
 
-    assert [(step.step_id, depth, target) for step, depth, target in ordered] == [
+    assert [(step.step_id, depth, target) for step, depth, target, _address in ordered] == [
         ("s1", 0, "脚本1"),
         ("c1", 1, None),
     ]
@@ -572,3 +585,46 @@ def test_build_report_hides_node_lifecycle_events(report_env, tmp_path) -> None:
         html = archive.read("index.html").decode("utf-8")
         assert "step_started" not in html
         assert "慢节点" in html
+
+
+def test_build_report_partial_status_and_node_address(report_env, tmp_path) -> None:
+    with session_scope() as db:
+        db.add(
+            Run(
+                id=12,
+                script_name="部分通过",
+                device_serial="fake-1",
+                status="partial",
+                started_at=now_iso(),
+                ended_at=now_iso(),
+                total_steps=1,
+                error={"code": "STEP_TIMEOUT", "message": "截图超时", "handled": True},
+                summary={
+                    "duration_ms": 100,
+                    "passed_steps": 0,
+                    "failed_steps": 1,
+                    "handled_failed_steps": 1,
+                    "unhandled_failed_steps": 0,
+                },
+            )
+        )
+        db.add(
+            StepResult(
+                run_id=12,
+                step_id="s6",
+                step_name="截图1",
+                step_type="screenshot",
+                step_index=0,
+                status="failed",
+                error={"code": "STEP_TIMEOUT", "message": "截图超时", "handled": True},
+                output={"node_address": "1-1"},
+            )
+        )
+
+    result = build_report(12)
+    with zipfile.ZipFile(result["path"]) as archive:
+        html = archive.read("index.html").decode("utf-8")
+        steps = json.loads(archive.read("steps.json").decode("utf-8"))
+    assert "部分通过" in html
+    assert steps[0]["node_address"] == "1-1"
+    assert steps[0]["handled"] is True

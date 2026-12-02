@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import json
 import math
-import re
 import threading
 import time
 from collections.abc import Iterable
@@ -29,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import config
+from ..artifacts import safe_serial
 from ..errors import ApiError
 from ..logs import logger
 
@@ -105,12 +105,8 @@ def _fit_axis(raw: list[float], target: list[float]) -> tuple[float, float]:
 
 
 # ---------------------------------------------------------------- TouchMapper
-def _safe_name(serial: str) -> str:
-    return re.sub(r"[^A-Za-z0-9._-]+", "_", str(serial or "")) or "default"
-
-
 def default_touchmap_path(serial: str) -> Path:
-    return config.data_dir() / f"touchmap_{_safe_name(serial)}.json"
+    return config.data_dir() / f"touchmap_{safe_serial(serial, 'default')}.json"
 
 
 @dataclass

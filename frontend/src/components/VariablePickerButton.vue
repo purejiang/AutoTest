@@ -28,6 +28,7 @@ const variables = computed<Array<{ name: string; value: string }>>(() => {
 })
 
 const missing = computed(() => store?.missing.value ?? [])
+const canManage = computed(() => store?.showManage !== false)
 
 function matches(name: string, value = ''): boolean {
   const text = keyword.value.trim().toLowerCase()
@@ -98,7 +99,13 @@ function openSettings(): void {
           <span class="var-value" :title="item.value">{{ item.value || '（空）' }}</span>
         </button>
         <div v-if="shownVariables.length === 0" class="hint var-empty">
-          {{ variables.length === 0 ? '还没有脚本变量，先在脚本设置里添加。' : '没有匹配的变量' }}
+          {{
+            variables.length === 0
+              ? canManage
+                ? '还没有脚本变量，先在脚本设置里添加。'
+                : '暂无可用变量'
+              : '没有匹配的变量'
+          }}
         </div>
       </div>
 
@@ -112,7 +119,7 @@ function openSettings(): void {
 
       <div class="var-foot">
         <span class="hint">插入到光标处</span>
-        <el-button text size="small" @click="openSettings">管理变量 →</el-button>
+        <el-button v-if="canManage" text size="small" @click="openSettings">管理变量 →</el-button>
       </div>
     </div>
   </el-popover>

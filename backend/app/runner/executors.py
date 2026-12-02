@@ -17,10 +17,12 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..android.resource_id import resource_id_matches
 from ..errors import ApiError
 from ..logs import logger
 from .context import (
     MAX_SUB_DEPTH,
+    PROTECTION_ERROR_CODES,
     NonRetryableError,
     RunContext,
     RunFailed,
@@ -96,7 +98,7 @@ if resolve_target is None:
             elif by == "text_contains":
                 matched = bool(value) and value in text
             elif by == "resource_id":
-                matched = rid == value or rid.endswith(":id/" + value)
+                matched = resource_id_matches(rid, value)
             elif by == "content_desc":
                 matched = desc == value
             elif by == "class_name":
@@ -621,15 +623,27 @@ def execute_sub_script(ctx: RunContext, step: Any) -> dict[str, Any]:
         raise NonRetryableError(f"invalid sub script {script_id}: {exc}") from exc
 
     # 进入子脚本时先广播完整计划，前端才能把未执行的子节点也展开出来。
+    calling_address = ctx.current_node_address
     plan_payload: dict[str, Any] = {
         "step_id": step.id,
         "script_id": script_id,
         "script_name": snapshot.name,
         "steps": [
-            {"id": child_step.id, "name": child_step.name or child_step.id, "type": child_step.type}
-            for child_step in snapshot.steps
+            {
+                "id": child_step.id,
+                "name": child_step.name or child_step.id,
+                "type": child_step.type,
+                **(
+                    {"address": f"{calling_address}-{index + 1}"}
+                    if calling_address
+                    else {}
+                ),
+            }
+            for index, child_step in enumerate(snapshot.steps)
         ],
     }
+    if calling_address:
+        plan_payload["node_address"] = calling_address
     # 调用节点自身的完整路径（同层不同脚本可能有同名节点），前端据此把计划挂到正确的父节点。
     node_path = ctx.node_path()
     if node_path:
@@ -648,6 +662,9 @@ def execute_sub_script(ctx: RunContext, step: Any) -> dict[str, Any]:
     try:
         summary = run_script_with_context(child)
     except RunFailed as exc:
+        # 总超时/步骤预算是整个 run 的终止条件，不能被父级 on_fail 当成普通子脚本失败。
+        if exc.code in PROTECTION_ERROR_CODES:
+            raise
         # 只指出失败发生在哪个内部节点；原始错误消息留在子节点结果里，避免同一句错误
         # 同时出现在子节点和容器节点（运行级错误也会跟着重复）。
         failed_step = str(exc.error.get("step_id") or "")
@@ -672,7 +689,8 @@ def execute_sub_script(ctx: RunContext, step: Any) -> dict[str, Any]:
 def execute_screenshot(ctx: RunContext, step: Any) -> dict[str, Any]:
     name = ctx.interpolate(step.params.name) if getattr(step.params, "name", None) else None
     name = name or step.name or step.id
-    info = ctx.save_screenshot(str(name))
+    # 节点 id 也放进名称；context 会再补运行内地址前缀，产物名形如 `1-2_s6_区服信息`。
+    info = ctx.save_screenshot(f"{step.id}_{name}")
     return {
         "artifact_id": info.get("artifact_id"),
         "name": info.get("name"),

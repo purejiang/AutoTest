@@ -2,7 +2,8 @@
 
 匹配优先级（拿到一棵层级树后）：
 1. ``by="point"``：直接返回坐标，不查树；
-2. 先按 ``target.by`` 显式指定的方式匹配（尊重契约里 by 的本意）；
+2. 先按 ``target.by`` 显式指定的方式匹配（尊重契约里 by 的本意）；``resource_id`` 按本地 ID
+   匹配（忽略宿主包前缀）；
 3. 显式方式无命中时，按 ``text > text_contains > resource_id > content_desc > class_name > xpath``
    顺序降级兜底（录制/手写脚本里 by 与实际属性不符时仍能定位）；
 4. 取命中列表的 ``target.index`` 项（0 基），越界 -> ``TargetNotFound``。
@@ -23,6 +24,7 @@ from ..logs import logger
 from ..schemas import Target
 from .driver import HierarchyNode
 from .hierarchy import flatten
+from .resource_id import resource_id_matches
 
 # 降级兜底顺序（显式 by 无命中时才用到）
 _FALLBACK_ORDER: tuple[str, ...] = (
@@ -90,7 +92,11 @@ def _class_matches(node: HierarchyNode, value: str) -> bool:
     return class_name.endswith("." + value)
 
 
-def _match_by(nodes: Sequence[HierarchyNode], by: str, value: str) -> list[HierarchyNode]:
+def _match_by(
+    nodes: Sequence[HierarchyNode],
+    by: str,
+    value: str,
+) -> list[HierarchyNode]:
     if by == "text":
         wanted = value.strip()
         return [node for node in nodes if (node.text or "").strip() == wanted]
@@ -100,8 +106,7 @@ def _match_by(nodes: Sequence[HierarchyNode], by: str, value: str) -> list[Hiera
             return []
         return [node for node in nodes if wanted in (node.text or "").lower()]
     if by == "resource_id":
-        wanted = value.strip()
-        return [node for node in nodes if (node.resource_id or "").strip() == wanted]
+        return [node for node in nodes if resource_id_matches(node.resource_id, value)]
     if by == "content_desc":
         wanted = value.strip()
         return [node for node in nodes if (node.content_desc or "").strip() == wanted]

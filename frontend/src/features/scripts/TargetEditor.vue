@@ -35,7 +35,7 @@ const options = computed(() =>
 const PLACEHOLDERS: Record<TargetBy, string> = {
   text: '文本，例如：登录',
   text_contains: '包含的文本片段',
-  resource_id: 'com.example.app:id/btn_login',
+  resource_id: 'login_button（本地 ID），或 android:id/button1',
   content_desc: '内容描述',
   class_name: 'android.widget.Button',
   xpath: '//android.widget.Button[@text="登录"]',
@@ -190,6 +190,9 @@ function toggleEnabled(checked: boolean): void {
   </div>
   <div v-if="emptyValue" class="hint target-empty">
     定位值不能为空：保存会被校验拦截（填上目标值，或把定位方式改成坐标 point）
+  </div>
+  <div v-else-if="target.by === 'resource_id'" class="hint target-rid-hint">
+    resource_id 只保存本地 ID，忽略宿主包前缀（适配同一 SDK 不同宿主包）。
   </div>
 
   <TargetPickerDialog

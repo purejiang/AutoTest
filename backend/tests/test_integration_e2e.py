@@ -72,7 +72,7 @@ FAKE_SERIAL = "fake-1"  # 设备注册表默认 fake 设备（见 device_registr
 
 def _wait_run(client: TestClient, run_id: int, timeout_s: float = 30.0) -> dict:
     deadline = time.time() + timeout_s
-    terminal = {"succeeded", "failed", "aborted", "stopped", "interrupted"}
+    terminal = {"succeeded", "partial", "failed", "aborted", "stopped", "interrupted"}
     last = {}
     while time.time() < deadline:
         resp = client.get(f"/api/runs/{run_id}")

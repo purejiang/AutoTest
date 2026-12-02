@@ -157,17 +157,14 @@ export interface StatusMeta {
   tone: Tone
 }
 
-export const RUN_STATUS_OPTIONS: { value: string; label: string }[] = [
-  { value: 'queued', label: '排队中' },
-  { value: 'running', label: '运行中' },
-  { value: 'paused', label: '已暂停' },
-  { value: 'stopping', label: '停止中' },
-  { value: 'succeeded', label: '成功' },
-  { value: 'failed', label: '失败' },
-  { value: 'aborted', label: '中止' },
-  { value: 'stopped', label: '已停止' },
-  { value: 'interrupted', label: '被中断' },
-]
+export {
+  ACTIVE_RUN_STATUSES,
+  TERMINAL_RUN_STATUSES,
+  isActiveRunStatus,
+  isTerminalRunStatus,
+  runProgressTone,
+  runTerminalTitle,
+} from './runStatus'
 
 const RUN_STATUS_META: Record<string, StatusMeta> = {
   queued: { label: '排队中', tone: 'gray' },
@@ -175,11 +172,29 @@ const RUN_STATUS_META: Record<string, StatusMeta> = {
   paused: { label: '已暂停', tone: 'amber' },
   stopping: { label: '停止中', tone: 'amber' },
   succeeded: { label: '成功', tone: 'green' },
+  partial: { label: '部分通过', tone: 'amber' },
   failed: { label: '失败', tone: 'red' },
   aborted: { label: '中止', tone: 'red' },
   stopped: { label: '已停止', tone: 'gray' },
   interrupted: { label: '被中断', tone: 'amber' },
 }
+
+const RUN_STATUS_ORDER: string[] = [
+  'queued',
+  'running',
+  'paused',
+  'stopping',
+  'succeeded',
+  'partial',
+  'failed',
+  'aborted',
+  'stopped',
+  'interrupted',
+]
+
+export const RUN_STATUS_OPTIONS: { value: string; label: string }[] = RUN_STATUS_ORDER.map(
+  (value) => ({ value, label: RUN_STATUS_META[value].label }),
+)
 
 export function runStatusMeta(status?: string | null): StatusMeta {
   if (!status) return { label: '未知', tone: 'gray' }
@@ -239,18 +254,19 @@ export function confidenceMeta(confidence?: string | null): StatusMeta {
   }
 }
 
+const ARTIFACT_KIND_META: Record<string, StatusMeta> = {
+  screenshot: { label: '截图', tone: 'blue' },
+  video: { label: '视频', tone: 'violet' },
+  screenrecord: { label: '录屏', tone: 'violet' },
+  logcat: { label: '日志', tone: 'cyan' },
+  hierarchy: { label: '层级', tone: 'blue' },
+  report: { label: '报告', tone: 'green' },
+  network: { label: '网络', tone: 'amber' },
+}
+
 export function artifactKindMeta(kind?: string | null): StatusMeta {
-  const map: Record<string, StatusMeta> = {
-    screenshot: { label: '截图', tone: 'blue' },
-    video: { label: '视频', tone: 'violet' },
-    screenrecord: { label: '录屏', tone: 'violet' },
-    logcat: { label: '日志', tone: 'cyan' },
-    hierarchy: { label: '层级', tone: 'blue' },
-    report: { label: '报告', tone: 'green' },
-    network: { label: '网络', tone: 'amber' },
-  }
   if (!kind) return { label: '未知', tone: 'gray' }
-  return map[kind] ?? { label: kind, tone: 'gray' }
+  return ARTIFACT_KIND_META[kind] ?? { label: kind, tone: 'gray' }
 }
 
 /** v0.2 脚本来源：手动 / 镜像录制 / 真机录制 / 导入。 */
@@ -282,20 +298,6 @@ export function settingSourceMeta(source?: string | null): StatusMeta {
   }
 }
 
-export function isActiveRunStatus(status?: string | null): boolean {
-  return status === 'queued' || status === 'running' || status === 'paused' || status === 'stopping'
-}
-
-export function isTerminalRunStatus(status?: RunStatus | string | null): boolean {
-  return (
-    status === 'succeeded' ||
-    status === 'failed' ||
-    status === 'aborted' ||
-    status === 'stopped' ||
-    status === 'interrupted'
-  )
-}
-
 // ---------------------------------------------------------------- 运行事件
 const EVENT_TONE: Record<string, Tone> = {
   run_started: 'green',
@@ -317,6 +319,13 @@ const EVENT_TONE: Record<string, Tone> = {
 }
 
 export function runEventTone(type: string, payload?: Record<string, unknown> | null): Tone {
+  if (
+    (type === 'run_finished' || type === 'run_state') &&
+    payload &&
+    payload.status === 'partial'
+  ) {
+    return 'amber'
+  }
   if (
     type === 'step_finished' &&
     payload &&

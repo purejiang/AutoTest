@@ -1,28 +1,29 @@
 <script setup lang="ts">
 import { ArrowLeft, CaretRight, CircleClose, Refresh, VideoPause } from '@element-plus/icons-vue'
 import { useQueryClient } from '@tanstack/vue-query'
-import { ElMessage, ElMessageBox } from 'element-plus'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
-import { runKeys, usePauseRun, useResumeRun, useRun, useStopRun } from '@/api/runs'
+import { runKeys, useRun } from '@/api/runs'
 import { useScript } from '@/api/scripts'
 import { useRunEventsWs } from '@/api/useRunEventsWs'
-import { buildLiveStepRows, leafProgress, subScriptPlansFromEvents, type LiveStepRow } from '@/lib/runSteps'
-import type { StepResult } from '@/types/api'
+import type { LiveStepRow } from '@/lib/runSteps'
 import {
   formatDuration,
+  isActiveRunStatus,
   isTerminalRunStatus,
   runDurationMs,
   runStatusMeta,
   stepStatusMeta,
-  stepSubScriptContext,
 } from '@/lib/format'
 import StatusTag from '@/components/StatusTag.vue'
 import Notice from '@/components/Notice.vue'
 import { useElapsedClock } from '@/composables/useElapsedClock'
 import { describeNodeParams, describeRunStepOutput } from '@/lib/nodeSummary'
 import RunStepRow from './RunStepRow.vue'
+import { useRunActions } from './useRunActions'
+import { useRunProgress } from './useRunProgress'
+import { useRunStepRows } from './useRunStepRows'
 
 const props = defineProps<{
   runId: number
@@ -56,20 +57,20 @@ const runVariableTitle = computed(() =>
 const scriptQuery = useScript(computed(() => props.scriptId ?? run.value?.script_id ?? undefined))
 const ws = useRunEventsWs(computed(() => props.runId))
 
-const pauseMutation = usePauseRun(computed(() => props.runId))
-const resumeMutation = useResumeRun(computed(() => props.runId))
-const stopMutation = useStopRun(computed(() => props.runId))
+const { pauseMutation, resumeMutation, stopMutation, pause, resume, stop } = useRunActions(
+  computed(() => props.runId),
+)
 
 const liveStatus = computed(() => ws.status.value ?? run.value?.status ?? '')
 const statusMeta = computed(() => runStatusMeta(liveStatus.value))
-const active = computed(() => ['queued', 'running', 'paused', 'stopping'].includes(liveStatus.value))
+const active = computed(() => isActiveRunStatus(liveStatus.value))
 const isPaused = computed(() => liveStatus.value === 'paused')
 const isRunning = computed(() => liveStatus.value === 'running' || liveStatus.value === 'queued')
 
 watch(
   liveStatus,
   (status) => {
-    emit('runningChange', ['queued', 'running', 'paused', 'stopping'].includes(status))
+    emit('runningChange', isActiveRunStatus(status))
     // 首次加载时 status 为空，保留 AutoPanel 刚创建运行时的 queued 状态，避免徽标闪一下。
     if (status) emit('statusChange', status)
   },
@@ -100,12 +101,11 @@ watch(
   },
 )
 
-const subScriptPlans = computed(() => subScriptPlansFromEvents(ws.events.value))
-const stepRows = computed<LiveStepRow[]>(() => {
-  const data = run.value
-  if (!data) return []
-  return buildLiveStepRows(scriptQuery.data.value?.data?.steps ?? [], data.steps ?? [], subScriptPlans.value)
-})
+const { plans: subScriptPlans, rows: stepRows } = useRunStepRows(
+  computed(() => scriptQuery.data.value?.data?.steps ?? []),
+  computed(() => run.value?.steps ?? []),
+  computed(() => ws.events.value),
+)
 
 const scriptStepById = computed(() => {
   const map = new Map((scriptQuery.data.value?.data?.steps ?? []).map((step) => [step.id, step] as const))
@@ -208,20 +208,11 @@ onMounted(() => {
   void scrollToCurrent(true)
 })
 
-const progress = computed(() => leafProgress(stepRows.value, liveStatus.value))
-const totalSteps = computed(() => progress.value.total || run.value?.total_steps || 0)
-const currentIndex = computed(() => progress.value.current)
-const percent = computed(() => progress.value.percent)
-
-const counts = computed(() => {
-  // 进度按“可执行叶子节点”统计（子脚本容器不计）；计数与进度保持一致。
-  const leaves = stepRows.value.filter((row) => row.type !== 'sub_script')
-  const passed = leaves.filter((row) => row.result?.status === 'passed').length
-  const failed = leaves.filter(
-    (row) => row.result?.status === 'failed' || row.result?.status === 'error',
-  ).length
-  return { passed, failed }
-})
+const { totalSteps, currentIndex, percent, progressTone, terminalTitle, counts } = useRunProgress(
+  stepRows,
+  computed(() => liveStatus.value),
+  computed(() => run.value?.total_steps ?? 0),
+)
 
 const elapsed = useElapsedClock({
   startedAt: computed(() => run.value?.started_at ?? null),
@@ -229,23 +220,6 @@ const elapsed = useElapsedClock({
   fixedMs: computed(() => (run.value ? runDurationMs(run.value) : null)),
 })
 const elapsedText = computed(() => (run.value ? elapsed.text.value : '—'))
-
-const terminalTitle = computed(() => {
-  switch (liveStatus.value) {
-    case 'succeeded':
-      return '运行完成'
-    case 'failed':
-      return '运行失败'
-    case 'aborted':
-      return '运行中止'
-    case 'stopped':
-      return '运行已停止'
-    case 'interrupted':
-      return '运行被中断'
-    default:
-      return '运行结束'
-  }
-})
 
 function stepStatus(row: LiveStepRow): { label: string; tone: 'gray' | 'blue' | 'green' | 'red' | 'amber' } {
   if (row.result) {
@@ -269,27 +243,6 @@ const currentStepClock = useElapsedClock({
   running: computed(() => liveStatus.value === 'running' && Boolean(currentStepKey.value)),
 })
 const currentStepElapsedText = computed(() => currentStepClock.text.value)
-
-function pause(): void {
-  pauseMutation.mutate(undefined, { onSuccess: () => ElMessage.success('已请求暂停') })
-}
-
-function resume(): void {
-  resumeMutation.mutate({ ack: true }, { onSuccess: () => ElMessage.success('已请求继续运行') })
-}
-
-async function stop(): Promise<void> {
-  try {
-    await ElMessageBox.confirm('停止运行？正在执行的动作最多等待 5s 后强制中断。', '停止运行', {
-      type: 'warning',
-      confirmButtonText: '停止',
-      cancelButtonText: '取消',
-    })
-  } catch {
-    return
-  }
-  stopMutation.mutate(undefined, { onSuccess: () => ElMessage.success('已请求停止') })
-}
 
 function openDetail(): void {
   void router.push(`/runs/${props.runId}`)
@@ -316,7 +269,7 @@ function openDetail(): void {
         <span class="spacer" />
         <span class="mono small muted">{{ elapsedText }}</span>
       </div>
-      <div class="progress" :class="{ green: liveStatus === 'succeeded', red: liveStatus === 'failed' }">
+      <div class="progress" :class="progressTone">
         <span :style="{ width: `${percent}%` }" />
       </div>
       <div class="run-meta">
@@ -332,6 +285,9 @@ function openDetail(): void {
         >
         <span
           >失败 <b>{{ counts.failed }}</b></span
+        >
+        <span v-if="counts.handled > 0" class="muted"
+          >已忽略 <b>{{ counts.handled }}</b></span
         >
       </div>
     </div>
@@ -407,6 +363,9 @@ function openDetail(): void {
         >
         <span
           >失败 <b>{{ counts.failed }}</b></span
+        >
+        <span v-if="counts.handled > 0" class="muted"
+          >已忽略 <b>{{ counts.handled }}</b></span
         >
         <span
           >耗时 <b>{{ elapsedText }}</b></span

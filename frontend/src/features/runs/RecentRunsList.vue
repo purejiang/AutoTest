@@ -7,6 +7,7 @@ import {
   formatDateTime,
   formatDuration,
   formatRelative,
+  isActiveRunStatus,
   runDurationMs,
   runStatusMeta,
 } from '@/lib/format'
@@ -42,10 +43,6 @@ function timeText(run: Run): string {
 
 function absoluteTimeText(run: Run): string {
   return formatDateTime(run.started_at || run.created_at)
-}
-
-function isActive(run: Run): boolean {
-  return run.status === 'queued' || run.status === 'running' || run.status === 'paused' || run.status === 'stopping'
 }
 </script>
 
@@ -91,7 +88,7 @@ function isActive(run: Run): boolean {
           </span>
           <span class="run-row-time" :title="absoluteTimeText(run)">{{ timeText(run) }}</span>
         </span>
-        <span v-if="isActive(run)" class="run-row-live">
+        <span v-if="isActiveRunStatus(run.status)" class="run-row-live">
           <el-button text size="small" type="primary" @click.stop="emit('open-live', run)">实时</el-button>
         </span>
       </div>

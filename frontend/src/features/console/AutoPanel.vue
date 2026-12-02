@@ -7,14 +7,16 @@ import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { describeApiError, get } from '@/api/client'
-import { isActiveRun, runKeys, useActiveRun, useRuns, useStartRun } from '@/api/runs'
+import { runKeys, useActiveRun, useRuns, useStartRun } from '@/api/runs'
 import { useScripts } from '@/api/scripts'
 import type { Device, Run, Script } from '@/types/api'
-import { runStatusMeta, safeParseJson } from '@/lib/format'
+import { isActiveRunStatus, runStatusMeta, safeParseJson } from '@/lib/format'
 import {
   collectUsedVariables,
   declaredVariables,
+  loadGlobalVarsText,
   loadRememberedRunVars,
+  saveGlobalVarsText,
 } from '@/lib/scriptVars'
 import { useUiStore } from '@/stores/ui'
 import StatusTag from '@/components/StatusTag.vue'
@@ -22,6 +24,8 @@ import StatusTag from '@/components/StatusTag.vue'
 import RecentRunsCard from '@/features/runs/RecentRunsCard.vue'
 import RecentRunsList from '@/features/runs/RecentRunsList.vue'
 import RunMonitor from '@/features/runs/RunMonitor.vue'
+import VariableField from '@/components/VariableField.vue'
+
 import RunParamsDialog from './RunParamsDialog.vue'
 import Notice from '@/components/Notice.vue'
 
@@ -70,7 +74,7 @@ function openScript(script: Script): void {
 
 // ---------------------------------------------------------------- 变量面板（默认覆盖）
 const varsOpen = ref(false)
-const variablesText = ref('')
+const variablesText = ref(loadGlobalVarsText())
 
 interface VarsParseOk {
   ok: true
@@ -97,6 +101,8 @@ function parseGlobalVariables(text: string): VarsParseOk | VarsParseFail {
   }
   return { ok: true, value: result }
 }
+
+watch(variablesText, (value) => saveGlobalVarsText(value))
 
 const globalParse = computed(() => parseGlobalVariables(variablesText.value))
 const globalVariables = computed<Record<string, string>>(() =>
@@ -148,7 +154,7 @@ const runId = ref<number | null>(ui.activeRunId)
 const runScriptId = ref<string | null>(ui.activeRunScriptId)
 const runStatus = ref(ui.activeRunStatus)
 const view = ref<AutoView>(
-  ui.activeRunId !== null && ui.monitorVisible && isActiveRun(ui.activeRunStatus) ? 'monitor' : 'scripts',
+  ui.activeRunId !== null && ui.monitorVisible && isActiveRunStatus(ui.activeRunStatus) ? 'monitor' : 'scripts',
 )
 
 const runMeta = computed(() => runStatusMeta(runStatus.value))
@@ -170,13 +176,13 @@ const activeScriptName = computed(() => {
 
 // 刷新页面后 Pinia 会重置，但后端运行还在；重新挂载时按当前设备找回活跃运行并恢复监控。
 const activeRunQuery = useActiveRun(computed(() => props.serial), {
-  enabled: computed(() => !isActiveRun(runStatus.value)),
+  enabled: computed(() => !isActiveRunStatus(runStatus.value)),
 })
 watch(
   () => activeRunQuery.data.value?.run ?? null,
   (active) => {
     if (!active || runId.value === active.id) return
-    if (runId.value !== null && isActiveRun(runStatus.value)) return
+    if (runId.value !== null && isActiveRunStatus(runStatus.value)) return
     runId.value = active.id
     runScriptId.value = active.script_id
     runStatus.value = active.status
@@ -187,7 +193,7 @@ watch(
 )
 
 function emitRunningState(status: string): void {
-  emit('running-change', isActiveRun(status), status === 'paused')
+  emit('running-change', isActiveRunStatus(status), status === 'paused')
 }
 
 // 暂停/运行中切到别的页面再回来，控制台组件会重新挂载；把当前 run 和监控可见性写进
@@ -195,7 +201,7 @@ function emitRunningState(status: string): void {
 watch(
   [runId, runScriptId, runStatus] as const,
   ([id, scriptId, status]) => {
-    if (id === null || !isActiveRun(status)) {
+    if (id === null || !isActiveRunStatus(status)) {
       ui.setActiveRun(null, null, '')
       return
     }
@@ -215,7 +221,7 @@ async function startScript(scriptId: string, variables: Record<string, string>):
     ElMessage.warning('请先在控制台选择一台设备')
     return false
   }
-  if (runId.value !== null && isActiveRun(runStatus.value)) {
+  if (runId.value !== null && isActiveRunStatus(runStatus.value)) {
     ElMessage.warning('已有运行进行中，请先停止或等待其结束。')
     view.value = 'monitor'
     return false
@@ -278,7 +284,7 @@ async function startFromParams(overrides: Record<string, string>): Promise<void>
 function handleRunStatusChange(status: string): void {
   runStatus.value = status
   emitRunningState(status)
-  if (isActiveRun(status)) return
+  if (isActiveRunStatus(status)) return
 
   const finishedId = runId.value
   runId.value = null
@@ -322,7 +328,7 @@ function refreshRecent(): void {
 }
 
 function openLive(run: Run): void {
-  if (!isActiveRun(run.status)) return
+  if (!isActiveRunStatus(run.status)) return
   runId.value = run.id
   runScriptId.value = run.script_id
   runStatus.value = run.status
@@ -399,20 +405,22 @@ watch(
 
       <div v-if="varsOpen" class="vars-panel">
         <label class="vars-label">变量覆盖（JSON，可选）</label>
-        <el-input
+        <VariableField
           v-model="variablesText"
-          type="textarea"
+          :variables="globalVariables"
+          multiline
           :rows="4"
           class="code-text"
           placeholder='{ "user": "alice" }'
         />
         <div class="hint">
-          默认覆盖：对所有脚本生效；运行参数弹窗会基于它预填并允许逐次修改。留空表示不覆盖，值按字符串发送。
+          默认覆盖：对所有脚本生效；运行参数弹窗会基于它预填并允许逐次修改。留空表示不覆盖，值按字符串发送；
+          值里可用 <code v-pre>{{参数名}}</code> 引用其他全局参数。
         </div>
         <div v-if="varsError" class="inline-error vars-error">{{ varsError }}</div>
       </div>
 
-      <div v-if="runId !== null && isActiveRun(runStatus)" class="active-run-bar">
+      <div v-if="runId !== null && isActiveRunStatus(runStatus)" class="active-run-bar">
         <StatusTag :tone="runMeta.tone">{{ runMeta.label }}</StatusTag>
         <span class="active-run-text" :title="activeScriptName">
           当前运行 #{{ runId }}<template v-if="activeScriptName"> · {{ activeScriptName }}</template>

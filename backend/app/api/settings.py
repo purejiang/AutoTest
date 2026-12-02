@@ -22,11 +22,11 @@ from ..api_schemas import CleanupRequest, SettingsOut, SettingsUpdateRequest
 from ..build_info import build_info
 from ..deps import get_db
 from ..logs import logger
+from ..run_status import ACTIVE_RUN_STATUSES
 from ..services import settings_service
 
 router = APIRouter(prefix="/api", tags=["settings"])
 
-_ACTIVE_RUN_STATUSES: tuple[str, ...] = ("queued", "running", "paused", "stopping")
 
 
 # ---------------------------------------------------------------- 设置
@@ -220,7 +220,7 @@ def maintenance_cleanup(
         session.execute(
             select(models.Run).where(
                 models.Run.created_at < cutoff,
-                models.Run.status.notin_(_ACTIVE_RUN_STATUSES),
+                models.Run.status.notin_(ACTIVE_RUN_STATUSES),
             )
         )
         .scalars()

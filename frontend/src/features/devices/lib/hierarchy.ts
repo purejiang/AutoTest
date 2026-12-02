@@ -7,10 +7,12 @@
 //
 // 与后端的一致性依据（backend/app/android/selectors.py）：
 // - 匹配只考虑 visible 节点，按先序遍历（文档顺序）取第 index 个；
-// - text / resource_id / content_desc 都是 trim 后精确相等；
+// - text / content_desc 都是 trim 后精确相等；resource_id 默认按本地 ID 比较（忽略宿主包前缀）；
 // - 录制归因的选择器优先级是 text > content_desc > resource_id（recorder/convert.py）。
 
 import type { HierarchyNode, Target, TargetBy } from '@/types/api'
+
+import { canonicalResourceId, resourceIdMatches } from './resourceId'
 
 /** 可作为元素定位的属性（point 是坐标，不在此列）。 */
 export type SelectorBy = 'text' | 'content_desc' | 'resource_id'
@@ -192,11 +194,13 @@ export function selectorsOf(node: HierarchyNode): Array<{ by: SelectorBy; value:
 
 export function valueOf(node: HierarchyNode, by: SelectorBy): string {
   const raw = node[SELECTOR_FIELD[by]] as string | undefined
-  return typeof raw === 'string' ? raw : ''
+  const value = typeof raw === 'string' ? raw : ''
+  return by === 'resource_id' ? canonicalResourceId(value) : value
 }
 
 function matches(nodes: HierarchyNode, by: SelectorBy, wanted: string): boolean {
   const current = (nodes[SELECTOR_FIELD[by]] as string | undefined) ?? ''
+  if (by === 'resource_id') return resourceIdMatches(current, wanted)
   return String(current).trim() === wanted
 }
 
@@ -276,7 +280,7 @@ export function boundsText(node: HierarchyNode): string {
 
 /** 浏览模式的「复制选择器」文本：沿用层级抽屉原有优先级（resource_id → text → content_desc → class_name）。 */
 export function selectorText(node: HierarchyNode): string {
-  const id = String(node.resource_id ?? '').trim()
+  const id = canonicalResourceId(node.resource_id)
   if (id) return `resource_id=${id}`
   const text = String(node.text ?? '').trim()
   if (text) return `text=${text}`

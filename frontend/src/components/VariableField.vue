@@ -3,6 +3,7 @@
 // 变量按钮插入到光标处（保留选区），无 provider 时按钮自动隐藏（退化成普通 el-input）。
 import { computed, nextTick, ref, useAttrs, type StyleValue } from 'vue'
 
+import { provideScriptVariables } from '@/composables/useScriptVariables'
 import { insertToken } from '@/lib/scriptVars'
 
 import VariablePickerButton from './VariablePickerButton.vue'
@@ -15,9 +16,26 @@ const props = withDefaults(
     /** 多行（textarea）：变量按钮放输入框下方。 */
     multiline?: boolean
     disabled?: boolean
+    /**
+     * 显式提供可插入变量（运行参数弹窗/全局面板用）。
+     * 不传时沿用 ScriptEditorPage 的变量上下文；传了则在本字段内建立本地上下文。
+     */
+    variables?: Record<string, string>
   }>(),
   { modelValue: '', multiline: false, disabled: false },
 )
+
+const localVariables = computed(() => props.variables ?? {})
+if (props.variables !== undefined) {
+  provideScriptVariables({
+    variables: localVariables,
+    used: computed(() => Object.keys(props.variables ?? {})),
+    missing: computed<string[]>(() => []),
+    addVariable: () => {},
+    openSettings: () => {},
+    showManage: false,
+  })
+}
 
 const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
 

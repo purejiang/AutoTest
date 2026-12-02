@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 
 import type { Artifact } from '@/types/api'
 import { artifactHref, artifactKindMeta, formatBytes } from '@/lib/format'
+import { artifactDisplayName, artifactPreviewItems } from '@/lib/artifacts'
 import ImageViewer from '@/components/ImageViewer.vue'
 import StatusTag from '@/components/StatusTag.vue'
 
@@ -10,11 +11,7 @@ const props = defineProps<{ artifacts: Artifact[] }>()
 
 const screenshots = computed(() => props.artifacts.filter((artifact) => artifact.kind === 'screenshot'))
 // 可在当前页用蒙版查看的截图（排除没有直链的）。
-const previewable = computed(() =>
-  screenshots.value
-    .map((artifact) => ({ artifact, href: artifactHref(artifact) }))
-    .filter((item): item is { artifact: Artifact; href: string } => Boolean(item.href)),
-)
+const previewable = computed(() => artifactPreviewItems(screenshots.value))
 const previewUrls = computed(() => previewable.value.map((item) => item.href))
 const previewIndex = ref<number | null>(null)
 const videos = computed(() =>
@@ -33,7 +30,7 @@ const others = computed(() =>
 )
 
 function nameOf(artifact: Artifact): string {
-  return artifact.name || artifact.path.split(/[\\/]/).pop() || String(artifact.id)
+  return artifactDisplayName(artifact)
 }
 
 function hrefOf(artifact: Artifact): string | null {

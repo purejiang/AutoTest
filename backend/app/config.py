@@ -79,6 +79,11 @@ DEFAULTS: dict[str, Any] = {
     "runtime.scripts_dir": "",  # 空 = ~/.autotest/scripts（脚本 JSON 文件的家）
     "engine.poll_interval_ms": 350,
     "engine.default_timeout_ms": 8000,
+    # 截图节点专用下限：截图走 adb screencap，大图/高负载设备可能远超默认 8s。
+    # 只在节点没有显式 timeout_ms 时生效，仍受 step_max_timeout_ms 限制。
+    "engine.screenshot_timeout_ms": 60_000,
+    # 失败截图是旁路证据：主引擎最多等这么久，超时后取消并丢弃，不能阻塞 stop/最终状态。
+    "engine.failure_screenshot_timeout_ms": 5_000,
     # 新建脚本的默认停顿初值：只在 create_script 时写入脚本 settings，运行时不兜底
     # （录制转换/复制的脚本保留自己的值，回放节奏不受影响）。
     "engine.default_delay_before_ms": 0,
@@ -160,6 +165,15 @@ SETTINGS_SCHEMA: list[dict[str, Any]] = [
         "max": 600000,
         "desc": "节点未单独设置超时时使用",
         "help": "脚本设置里的「默认节点超时」会覆盖此值。",
+    },
+    {
+        "key": "engine.screenshot_timeout_ms",
+        "type": "int",
+        "title": "截图节点默认超时（ms）",
+        "min": 1000,
+        "max": 600000,
+        "desc": "截图节点未显式设置超时时使用",
+        "help": "截图走 adb screencap，大图/高负载设备可能较慢；显式节点超时优先。",
     },
     {
         "key": "engine.default_delay_before_ms",

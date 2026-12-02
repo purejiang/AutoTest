@@ -40,7 +40,10 @@ def _jsonable(payload: Any) -> dict[str, Any]:
         json.dumps(payload)
         return payload
     except (TypeError, ValueError):
-        return json.loads(json.dumps(payload, default=str))
+        try:
+            return json.loads(json.dumps(payload, default=str))
+        except (TypeError, ValueError):
+            return {"value": repr(payload)}
 
 
 def _safe_put(queue: asyncio.Queue, frame: dict[str, Any]) -> None:

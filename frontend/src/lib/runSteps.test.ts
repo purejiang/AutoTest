@@ -34,9 +34,9 @@ describe('buildLiveStepRows', () => {
 
     const rows = buildLiveStepRows(steps, results)
 
-    expect(rows.map((row) => [row.id, row.depth])).toEqual([
-      ['p1', 0],
-      ['p2', 0],
+    expect(rows.map((row) => [row.id, row.depth, row.address])).toEqual([
+      ['p1', 0, '1'],
+      ['p2', 0, '2'],
     ])
   })
 
@@ -65,10 +65,10 @@ describe('buildLiveStepRows', () => {
 
     const rows = buildLiveStepRows(steps, results)
 
-    expect(rows.map((row) => [row.id, row.depth, row.subScriptName ?? null])).toEqual([
-      ['p1', 0, null],
-      ['c1', 1, '子脚本'],
-      ['p2', 0, null],
+    expect(rows.map((row) => [row.id, row.depth, row.address, row.subScriptName ?? null])).toEqual([
+      ['p1', 0, '1', null],
+      ['c1', 1, '1-1', '子脚本'],
+      ['p2', 0, '2', null],
     ])
   })
 })
@@ -93,10 +93,10 @@ describe('sub_script plan expansion', () => {
 
     const rows = buildLiveStepRows(steps, [], plans)
 
-    expect(rows.map((row) => [row.id, row.depth, row.result !== null])).toEqual([
-      ['p1', 0, false],
-      ['c1', 1, false],
-      ['c2', 1, false],
+    expect(rows.map((row) => [row.id, row.depth, row.address, row.result !== null])).toEqual([
+      ['p1', 0, '1', false],
+      ['c1', 1, '1-1', false],
+      ['c2', 1, '1-2', false],
     ])
   })
 
@@ -234,6 +234,35 @@ describe('buildResultStepRows', () => {
     ])
     expect(rows).toHaveLength(steps.length)
     expect(Math.max(...rows.map((row) => row.depth))).toBe(1)
+  })
+
+  it('优先使用后端 node_address，三层嵌套地址为 1-1-1', () => {
+    const steps = [
+      result({ id: 1, step_id: 's1', step_name: '子脚本1', step_type: 'sub_script' }),
+      child(2, 'c1', 's1', '子脚本2', '子脚本2', {
+        type: 'sub_script',
+        parentPath: ['s1'],
+      }),
+      child(3, 'g1', 'c1', '孙节点', '孙脚本', {
+        depth: 2,
+        parentPath: ['s1', 'c1'],
+      }),
+    ]
+    steps[0].output = { node_address: '1' }
+    steps[1].output = {
+      ...(steps[1].output as Record<string, unknown>),
+      node_address: '1-1',
+    }
+    steps[2].output = {
+      ...(steps[2].output as Record<string, unknown>),
+      node_address: '1-1-1',
+    }
+
+    expect(buildResultStepRows(steps).map((row) => [row.step_id, row.depth, row.address])).toEqual([
+      ['s1', 0, '1'],
+      ['c1', 1, '1-1'],
+      ['g1', 2, '1-1-1'],
+    ])
   })
 
   it('同层兄弟脚本都含同名 sub_script 节点时，按 parent_path 把孙子节点挂回各自的父节点', () => {

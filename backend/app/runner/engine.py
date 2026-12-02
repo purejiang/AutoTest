@@ -18,21 +18,26 @@ import json
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from .. import config
+from ..artifacts import artifact_row, safe_artifact_name
 from ..capture import logcat, network
 from ..db import session_scope
 from ..errors import ApiError
 from ..events import RunEventBus
 from ..logs import logger
 from ..models import Artifact, Run, StepResult, now_iso
+from ..run_status import ACTIVE_RUN_STATUSES, TERMINAL_RUN_STATUSES
 from . import conditions, controls, executors
 from .context import (
+    PROTECTION_ERROR_CODES,
     BudgetExceeded,
     NonRetryableError,
+    ParentStepCancelled,
     RunContext,
     RunFailed,
     RunSnapshot,
@@ -79,8 +84,7 @@ _EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="autotest-run")
 _ACTIVE_LOCK = threading.RLock()
 _ACTIVE: dict[int, Future] = {}
 
-TERMINAL_STATUSES = frozenset({"succeeded", "failed", "aborted", "stopped", "interrupted"})
-_ACTIVE_STATUSES = frozenset({"queued", "running", "paused", "stopping"})
+TERMINAL_STATUSES = TERMINAL_RUN_STATUSES
 
 
 def start_run(run_id: int) -> None:
@@ -105,9 +109,8 @@ def recover_interrupted_runs() -> int:
     controls / 引擎线程都在内存里；后端重启（含开发热重载）后这些运行已经不可能继续
     resume/stop，若不清理会留下“看起来 paused、实际没有控制块”的僵尸运行。
     """
-    active = ("queued", "running", "paused", "stopping")
     with session_scope() as session:
-        rows = list(session.scalars(select(Run).where(Run.status.in_(active))).all())
+        rows = list(session.scalars(select(Run).where(Run.status.in_(ACTIVE_RUN_STATUSES))).all())
         for run in rows:
             run.status = "interrupted"
             run.ended_at = now_iso()
@@ -149,10 +152,14 @@ def _run(run_id: int) -> None:
     if data is None:
         logger.warning("run %s not found; skip", run_id)
         return
-    if data["status"] != "queued":
-        logger.info("run %s already %s; skip", run_id, data["status"])
-        return
     serial = str(data["device_serial"] or "auto")
+    if data["status"] != "queued":
+        logger.info("run %s already %s; release device and skip", run_id, data["status"])
+        try:
+            release(serial, "run", str(run_id))
+        except Exception:  # pragma: no cover - 释放失败不能阻断收尾
+            logger.exception("run %s failed to release device %s on skip", run_id, serial)
+        return
     try:
         snapshot = RunSnapshot.from_data(data["script_snapshot"] or {}, script_id=data["script_id"])
     except Exception as exc:  # 脚本快照损坏
@@ -231,6 +238,8 @@ def _run(run_id: int) -> None:
             "passed_steps": int(summary.get("passed_steps", 0)),
             "failed_steps": int(summary.get("failed_steps", 0)),
             "skipped_steps": int(summary.get("skipped_steps", 0)),
+            "handled_failed_steps": int(summary.get("handled_failed_steps", 0)),
+            "unhandled_failed_steps": int(summary.get("unhandled_failed_steps", 0)),
             "duration_ms": duration_ms,
             "total_steps": len(snapshot.steps),
             "status": status,
@@ -242,7 +251,8 @@ def _run(run_id: int) -> None:
             error=error,
             summary=final_summary,
         )
-        if error is not None:
+        # partial 的 error 是“已忽略失败”的说明，不当作运行级错误事件推送。
+        if error is not None and status != "partial":
             _safe_emit(run_id, "error", error)
         _safe_emit(
             run_id,
@@ -253,6 +263,8 @@ def _run(run_id: int) -> None:
                 "passed_steps": final_summary["passed_steps"],
                 "failed_steps": final_summary["failed_steps"],
                 "skipped_steps": final_summary["skipped_steps"],
+                "handled_failed_steps": final_summary["handled_failed_steps"],
+                "unhandled_failed_steps": final_summary["unhandled_failed_steps"],
             },
         )
         _safe_emit(run_id, "run_state", {"status": status})
@@ -344,7 +356,14 @@ def _finish_early_failure(
 ) -> None:
     """运行还没进入主循环就失败（脚本损坏 / 取 driver 失败）：落库最终态 + 事件。"""
     error = {"code": code, "message": message}
-    summary = {"passed_steps": 0, "failed_steps": 0, "skipped_steps": 0, "duration_ms": 0}
+    summary = {
+        "passed_steps": 0,
+        "failed_steps": 0,
+        "skipped_steps": 0,
+        "handled_failed_steps": 0,
+        "unhandled_failed_steps": 0,
+        "duration_ms": 0,
+    }
     _update_run(run_id, status="failed", ended_at=now_iso(), error=error, summary=summary)
     _safe_emit(run_id, "error", error)
     _safe_emit(
@@ -356,6 +375,8 @@ def _finish_early_failure(
             "passed_steps": 0,
             "failed_steps": 0,
             "skipped_steps": 0,
+            "handled_failed_steps": 0,
+            "unhandled_failed_steps": 0,
         },
     )
     _safe_emit(run_id, "run_state", {"status": "failed"})
@@ -407,6 +428,7 @@ def run_script_with_context(ctx: RunContext) -> dict[str, Any]:
             step = steps[index]
             ctx.step_index = index
             ctx.current_step_id = step.id
+            ctx.current_node_address = ctx.node_address(index)
             if control is not None:
                 control.current_step_id = step.id
             # 子脚本内部节点的 step_index 属于子脚本，不能覆盖父运行的进度（否则进度条会跳/对不上）。
@@ -426,11 +448,14 @@ def run_script_with_context(ctx: RunContext) -> dict[str, Any]:
             ctx.wait_if_paused()
             if ctx.should_stop():
                 raise RunStopped("stop requested")
-            # 调试 run_from：暂停中被请求则立刻跳转，运行中则在节点边界生效
-            jump_index = _consume_run_from(ctx, index_by_id, retry_used, steps)
-            if jump_index is not None:
-                index = jump_index
-                continue
+            if ctx.cancelled_by_ancestor():
+                raise ParentStepCancelled("parent step cancelled")
+            # 调试 run_from 只作用于 root 脚本；子上下文不能消费/丢弃 root 的目标。
+            if ctx.depth == 0:
+                jump_index = _consume_run_from(ctx, index_by_id, retry_used, steps)
+                if jump_index is not None:
+                    index = jump_index
+                    continue
 
             if not bool(getattr(step, "enabled", True)):
                 _record_skipped(ctx, step, index, "disabled")
@@ -438,13 +463,19 @@ def run_script_with_context(ctx: RunContext) -> dict[str, Any]:
                 index += 1
                 continue
 
-            # breakpoint：命中则进入干预模式，等待 resume/step
-            breakpoints = list(control.debug.get("breakpoints") or []) if control is not None else []
+            # breakpoint 只作用于 root 脚本：子脚本可能与 root 有同名 step id。
+            breakpoints = (
+                list(control.debug.get("breakpoints") or [])
+                if control is not None and ctx.depth == 0
+                else []
+            )
             if step.id in breakpoints:
                 controls.request_pause(ctx.run_id, reason="breakpoint", at_step_id=step.id)
                 ctx.wait_if_paused()
                 if ctx.should_stop():
                     raise RunStopped("stop requested")
+                if ctx.cancelled_by_ancestor():
+                    raise ParentStepCancelled("parent step cancelled")
                 jump_index = _consume_run_from(ctx, index_by_id, retry_used, steps)
                 if jump_index is not None:
                     index = jump_index
@@ -466,7 +497,25 @@ def run_script_with_context(ctx: RunContext) -> dict[str, Any]:
                         "condition_summary": summary_text,
                     },
                 )
-                wait_result = conditions.wait_condition_tree(ctx, when)
+                try:
+                    wait_result = conditions.wait_condition_tree(ctx, when)
+                except RunFailed as exc:
+                    if exc.code not in PROTECTION_ERROR_CODES:
+                        raise
+                    _record_attempt(
+                        ctx,
+                        step,
+                        index,
+                        "failed",
+                        0,
+                        now_iso(),
+                        0,
+                        _error_from_exception(exc),
+                        None,
+                    )
+                    outcomes[step.id] = "failed"
+                    _skip_remaining(ctx, steps, index + 1, outcomes)
+                    raise
                 when_info = {
                     "met": bool(wait_result.met),
                     "waited_ms": int(wait_result.waited_ms),
@@ -497,6 +546,9 @@ def run_script_with_context(ctx: RunContext) -> dict[str, Any]:
                         f"within {when.timeout_ms} ms",
                         "details": {"when": when_info},
                     }
+                    plan = _on_fail_plan(ctx, step, index, index_by_id, when_error)
+                    if plan.handled:
+                        when_error = _mark_handled(when_error, plan)
                     last_error = when_error
                     _record_attempt(
                         ctx,
@@ -510,13 +562,13 @@ def run_script_with_context(ctx: RunContext) -> dict[str, Any]:
                         None,
                         when_info=when_info,
                     )
-                    outcomes[step.id] = "failed"
+                    outcomes[step.id] = _outcome_for(plan)
                     # when 不满足也会走 on_fail（含 goto）：必须计入步骤预算，
                     # 否则 goto 指回同一个 when 失败的节点会空转到 max_total_ms（30min），
                     # 期间只写 StepResult 不执行任何动作。
                     ctx.check_step_budget()
                     failed_index = index
-                    index = _handle_on_fail(ctx, step, index, index_by_id, steps, retry_used, summary)
+                    index = _apply_on_fail(ctx, step, plan, retry_used, steps)
                     if index is not None:
                         continue
                     _skip_remaining(ctx, steps, failed_index + 1, outcomes)
@@ -533,6 +585,7 @@ def run_script_with_context(ctx: RunContext) -> dict[str, Any]:
             attempts = 0
             fail_error: dict[str, Any] | None = None
             fail_output: dict[str, Any] | None = None
+            fail_plan: _OnFailPlan | None = None
             step_duration = 0
 
             while True:
@@ -565,6 +618,7 @@ def run_script_with_context(ctx: RunContext) -> dict[str, Any]:
                     "type": step.type,
                     "index": index,
                     "attempt": attempts,
+                    "node_address": ctx.current_node_address,
                 }
                 sub_meta = _sub_script_context(ctx)
                 if sub_meta is not None:
@@ -593,11 +647,34 @@ def run_script_with_context(ctx: RunContext) -> dict[str, Any]:
                     )
                     raise
                 except BaseException as exc:  # noqa: BLE001 - 统一转 step error
+                    if isinstance(exc, ParentStepCancelled):
+                        # 父级已取消，子级不再记录/重试/截图。
+                        raise
+                    if isinstance(exc, RunFailed) and exc.code in PROTECTION_ERROR_CODES:
+                        # 总超时/步骤预算是 run 级终止：记录当前节点并跳过剩余节点，
+                        # 但不能进入 retry/on_fail，否则 on_fail=continue 会把它吞掉。
+                        _record_attempt(
+                            ctx,
+                            step,
+                            index,
+                            "failed",
+                            attempts,
+                            started_iso,
+                            0,
+                            _error_from_exception(exc),
+                            None,
+                            when_info=when_info,
+                        )
+                        outcomes[step.id] = "failed"
+                        _skip_remaining(ctx, steps, index + 1, outcomes)
+                        raise
                     step_duration = max(0, ctx.active_elapsed_ms() - started_active)
                     step_error = _error_from_exception(exc)
                     fail_output = _output_from_exception(exc)
+                    # 超时不做自动重试：动作可能已经注入，重试会重复点击/滑动。
                     retryable = not isinstance(
-                        exc, (NonRetryableError, RunFailed, RunStopped, StepAbandoned)
+                        exc,
+                        (NonRetryableError, RunFailed, RunStopped, StepTimeout),
                     )
                     if retryable and retry_used.get(step.id, 0) < retry_count:
                         retry_used[step.id] = retry_used.get(step.id, 0) + 1
@@ -609,7 +686,10 @@ def run_script_with_context(ctx: RunContext) -> dict[str, Any]:
                         ctx.sleep_interruptible(retry_interval)
                         continue
                     fail_error = step_error
-                    last_error = step_error
+                    fail_plan = _on_fail_plan(ctx, step, index, index_by_id, fail_error)
+                    if fail_plan.handled:
+                        fail_error = _mark_handled(fail_error, fail_plan)
+                    last_error = fail_error
                     _record_attempt(
                         ctx,
                         step,
@@ -618,11 +698,11 @@ def run_script_with_context(ctx: RunContext) -> dict[str, Any]:
                         attempts,
                         started_iso,
                         step_duration,
-                        step_error,
+                        fail_error,
                         fail_output,
                         when_info=when_info,
                     )
-                    outcomes[step.id] = "failed"
+                    outcomes[step.id] = _outcome_for(fail_plan)
                     break
                 else:
                     step_duration = max(0, ctx.active_elapsed_ms() - started_active)
@@ -660,16 +740,11 @@ def run_script_with_context(ctx: RunContext) -> dict[str, Any]:
                         raise RunStopped("stop requested")
                 continue
 
-            # 失败：on_fail 策略
-            next_index = _handle_on_fail(
-                ctx,
-                step,
-                index,
-                index_by_id,
-                steps,
-                retry_used,
-                summary,
-                fail_error,
+            # 失败：on_fail 策略（plan 在失败分支已算好，和 StepResult.error.handled 保持一致）
+            next_index = (
+                _apply_on_fail(ctx, step, fail_plan, retry_used, steps)
+                if fail_plan is not None
+                else None
             )
             if next_index is not None:
                 index = next_index
@@ -689,54 +764,101 @@ def run_script_with_context(ctx: RunContext) -> dict[str, Any]:
 
     _apply_outcomes(summary, outcomes)
     _restore_parent_progress(ctx)
-    status = "failed" if summary["failed_steps"] > 0 else "succeeded"
+    status = (
+        "failed"
+        if summary["unhandled_failed_steps"] > 0
+        else ("partial" if summary["handled_failed_steps"] > 0 else "succeeded")
+    )
     summary["status"] = status
-    summary["error"] = last_error if status == "failed" else None
+    summary["error"] = last_error if status != "succeeded" else None
+    if status == "partial" and summary["error"] is None:
+        summary["error"] = {
+            "code": "PARTIAL_FAILURE",
+            "message": f"{summary['handled_failed_steps']} failed step(s) handled",
+            "handled": True,
+        }
     return summary
 
 
-def _handle_on_fail(
+@dataclass(frozen=True)
+class _OnFailPlan:
+    action: str
+    next_index: int | None
+    handled: bool
+    handled_by: str
+    target_id: str | None = None
+
+
+def _on_fail_plan(
     ctx: RunContext,
     step: Any,
     index: int,
     index_by_id: dict[str, int],
-    steps: list[Any],
-    retry_used: dict[str, int],
-    summary: dict[str, Any],
     fail_error: dict[str, Any] | None = None,
-) -> int | None:
-    """返回下一个要执行的 index（continue/goto）；返回 None 表示 abort。"""
+) -> _OnFailPlan:
+    """在写 StepResult 之前决定 on_fail 动作，保证 error.handled 与最终跳转一致。"""
     on_fail = getattr(step, "on_fail", None)
     if on_fail is None and fail_error and bool(fail_error.get("handled")):
         # 子脚本内部已按 continue/goto 处理并跑完：父级默认跟着继续，
         # 但节点本身仍记为失败；节点显式配置 on_fail 时以显式配置为准。
-        action = "continue"
-        _safe_emit(
-            ctx.run_id,
-            "log",
-            {"level": "info", "message": f"sub script failure handled inside; continuing after step {step.id}"},
-        )
-    else:
-        action = on_fail.action if on_fail is not None else ctx.script.parsed.settings.on_fail
+        return _OnFailPlan("continue", index + 1, True, "sub_script")
+    action = on_fail.action if on_fail is not None else ctx.script.parsed.settings.on_fail
     if action == "continue":
-        _safe_emit(
-            ctx.run_id,
-            "log",
-            {"level": "info", "message": f"on_fail=continue after step {step.id}"},
-        )
-        return index + 1
+        return _OnFailPlan("continue", index + 1, True, "continue")
     if action == "goto":
         goto_id = getattr(on_fail, "target_id", None)
         target_index = index_by_id.get(str(goto_id)) if goto_id else None
         if target_index is None:
-            return None
-        reset_retry_used(retry_used, steps, target_index)
+            return _OnFailPlan("abort", None, False, "abort", str(goto_id) if goto_id else None)
+        return _OnFailPlan("goto", target_index, True, "goto", str(goto_id))
+    return _OnFailPlan("abort", None, False, "abort")
+
+
+def _mark_handled(error: dict[str, Any], plan: _OnFailPlan) -> dict[str, Any]:
+    """给失败节点标“已按策略忽略”；保留原始 code/message/details。"""
+    marked = dict(error)
+    marked["handled"] = True
+    marked.setdefault("handled_by", plan.handled_by)
+    return marked
+
+
+def _outcome_for(plan: _OnFailPlan) -> str:
+    return "failed_handled" if plan.handled else "failed"
+
+
+def _apply_on_fail(
+    ctx: RunContext,
+    step: Any,
+    plan: _OnFailPlan,
+    retry_used: dict[str, int],
+    steps: list[Any],
+) -> int | None:
+    """执行 on_fail 的跳转/日志；返回下一个 index，None 表示 abort。"""
+    if plan.action == "continue":
+        if plan.handled_by == "sub_script":
+            _safe_emit(
+                ctx.run_id,
+                "log",
+                {
+                    "level": "info",
+                    "message": f"sub script failure handled inside; continuing after step {step.id}",
+                },
+            )
+        else:
+            _safe_emit(
+                ctx.run_id,
+                "log",
+                {"level": "info", "message": f"on_fail=continue after step {step.id}"},
+            )
+        return plan.next_index
+    if plan.action == "goto" and plan.next_index is not None:
+        reset_retry_used(retry_used, steps, plan.next_index)
         _safe_emit(
             ctx.run_id,
             "log",
-            {"level": "info", "message": f"on_fail=goto {goto_id} after step {step.id}"},
+            {"level": "info", "message": f"on_fail=goto {plan.target_id} after step {step.id}"},
         )
-        return target_index
+        return plan.next_index
     return None
 
 
@@ -866,6 +988,11 @@ def _step_timeout(ctx: RunContext, step: Any) -> int:
             # 子脚本总耗时无法预估：继承的默认值不能把整段子脚本切成 8s；
             # 子脚本内部各节点仍有自己的节点超时，总预算由 engine.max_total_ms 兜底。
             raw = max(int(raw), high)
+        elif str(getattr(step, "type", "") or "") == "screenshot":
+            # 截图走 adb exec-out screencap，大图/高负载设备偶发多秒甚至数十秒；
+            # 继承来的 8s 默认值会把“截图已成功但慢”误判成超时。
+            screenshot_floor = int(ctx.limits.get("screenshot_timeout_ms", 60_000) or 0)
+            raw = max(int(raw), screenshot_floor)
     return max(low, min(int(raw), high))
 
 
@@ -925,6 +1052,11 @@ def _execute_step_with_timeout(
                 ctx.cancel_step()
                 done.wait(0.2)  # 给执行线程一个放弃轮询/注入的窗口
                 raise RunStopped("stop requested; step force-cut")
+        if ctx.cancelled_by_ancestor():
+            # 父 sub_script 已超时/强切：子引擎不应继续等自己的节点超时。
+            ctx.cancel_step()
+            done.wait(0.2)
+            raise ParentStepCancelled("parent step cancelled")
         active = now - started - paused_total
         if paused_since is not None:
             active -= now - paused_since
@@ -940,6 +1072,8 @@ def _execute_step_with_timeout(
                 f"step {getattr(step, 'id', '?')} timed out after {timeout_ms} ms"
                 f"{_timeout_clamp_note(ctx, step, timeout_ms)}"
             )
+    if ctx.cancelled_by_ancestor():
+        raise ParentStepCancelled("parent step cancelled")
     error = box.get("error")
     if error is not None:
         raise error
@@ -948,6 +1082,10 @@ def _execute_step_with_timeout(
 
 
 def _error_from_exception(exc: BaseException) -> dict[str, Any]:
+    if isinstance(exc, StepAbandoned):
+        # StepAbandoned 是 StepTimeout 的子类，必须先判断：worker 仍卡在设备调用里，
+        # 失败现场不能再并发截一张图。
+        return {"code": "STEP_TIMEOUT", "message": str(exc), "worker_running": True}
     if isinstance(exc, StepTimeout):
         return {"code": "STEP_TIMEOUT", "message": str(exc)}
     if isinstance(exc, executors.AssertionFailed):
@@ -958,6 +1096,7 @@ def _error_from_exception(exc: BaseException) -> dict[str, Any]:
         error: dict[str, Any] = {"code": "SUB_SCRIPT_FAILED", "message": str(exc)}
         if bool(getattr(exc, "handled", False)):
             error["handled"] = True
+            error["handled_by"] = "sub_script"
         return error
     if isinstance(exc, executors.ShellCommandFailed):
         return {"code": "SHELL_EXIT_CODE", "message": str(exc)}
@@ -1038,26 +1177,44 @@ def _sub_script_context(ctx: RunContext) -> dict[str, Any] | None:
     return context
 
 
-def _record_attempt(
+def _artifact_ids_in_output(output: dict[str, Any] | None) -> list[int]:
+    """截图节点把 artifact_id 放在 output；统一取出，供反写 step_result_id。"""
+    if not output:
+        return []
+    ids: list[int] = []
+    for key in ("artifact_id", "artifact_ids"):
+        value = output.get(key)
+        if isinstance(value, int):
+            ids.append(value)
+        elif isinstance(value, (list, tuple)):
+            ids.extend(int(item) for item in value if isinstance(item, int))
+    return list(dict.fromkeys(ids))
+
+
+def _insert_step_result(
     ctx: RunContext,
     step: Any,
     index: int,
+    *,
     status: str,
     attempts: int,
-    started_iso: str,
+    started_iso: str | None,
     duration_ms: int,
     error: dict[str, Any] | None,
     output: dict[str, Any] | None,
-    *,
     when_info: dict[str, Any] | None = None,
-) -> int:
+    address: str | None = None,
+) -> tuple[int, dict[str, Any], dict[str, Any] | None]:
+    """统一插入 StepResult：补 when/sub_script/node_address，反写截图 artifact 归属。"""
+    merged = dict(output or {})
     if when_info is not None:
-        merged = dict(output or {})
         merged["when"] = when_info
-        output = merged
     sub_meta = _sub_script_context(ctx)
     if sub_meta is not None:
-        output = {**(output or {}), "sub_script": sub_meta}
+        merged["sub_script"] = sub_meta
+    node_address = address or ctx.node_address(index)
+    merged["node_address"] = node_address
+
     step_result_id = 0
     try:
         with session_scope() as session:
@@ -1073,31 +1230,128 @@ def _record_attempt(
                 ended_at=now_iso(),
                 duration_ms=int(duration_ms),
                 error=error,
-                output=output,
+                output=merged,
             )
             session.add(row)
             session.flush()
             step_result_id = int(row.id)
+            artifact_ids = _artifact_ids_in_output(merged)
+            if artifact_ids:
+                session.execute(
+                    update(Artifact)
+                    .where(
+                        Artifact.id.in_(artifact_ids),
+                        Artifact.run_id == ctx.run_id,
+                    )
+                    .values(step_result_id=step_result_id)
+                )
     except Exception:
         logger.exception("failed to record step result run=%s step=%s", ctx.run_id, step.id)
+    return step_result_id, merged, sub_meta
+
+
+def _capture_failure_screenshot(
+    ctx: RunContext,
+    step: Any,
+    step_result_id: int,
+    address: str,
+) -> None:
+    """失败截图是旁路证据：最多阻塞主引擎 failure_screenshot_timeout_ms，超时丢弃。"""
+    cancel = threading.Event()
+    timeout_s = max(
+        0.1,
+        int(ctx.limits.get("failure_screenshot_timeout_ms", 5_000) or 5_000) / 1000.0,
+    )
+
+    def _target() -> None:
+        try:
+            ctx.save_screenshot(
+                f"{step.id}-fail",
+                step_result_id or None,
+                force=True,
+                step_id=step.id,
+                node_address=address,
+                cancel_event=cancel,
+            )
+        except (StepTimeout, ParentStepCancelled):
+            logger.debug("failure screenshot cancelled run=%s step=%s", ctx.run_id, step.id)
+        except Exception:  # noqa: BLE001 - 证据失败不能影响运行
+            logger.exception("failed to save failure screenshot run=%s step=%s", ctx.run_id, step.id)
+
+    thread = threading.Thread(
+        target=_target,
+        name=f"autotest-fail-shot-{ctx.run_id}-{getattr(step, 'id', '?')}",
+        daemon=True,
+    )
+    thread.start()
+    thread.join(timeout_s)
+    if thread.is_alive():
+        cancel.set()
+        logger.warning(
+            "failure screenshot timed out after %.1fs run=%s step=%s; discarded",
+            timeout_s,
+            ctx.run_id,
+            step.id,
+        )
+
+
+def _record_attempt(
+    ctx: RunContext,
+    step: Any,
+    index: int,
+    status: str,
+    attempts: int,
+    started_iso: str,
+    duration_ms: int,
+    error: dict[str, Any] | None,
+    output: dict[str, Any] | None,
+    *,
+    when_info: dict[str, Any] | None = None,
+) -> int:
+    address = ctx.node_address(index)
+    step_result_id, output, sub_meta = _insert_step_result(
+        ctx,
+        step,
+        index,
+        status=status,
+        attempts=attempts,
+        started_iso=started_iso,
+        duration_ms=duration_ms,
+        error=error,
+        output=output,
+        when_info=when_info,
+        address=address,
+    )
 
     # 子脚本容器因内部节点失败而失败时，真正的失败现场在内部节点：容器不再截图/存证据，
     # 否则同一次失败会得到两张截图、两份 logcat/域名（旧行为）。
     duplicate_of_child_failure = status == "failed" and _failure_owned_by_child(step, error)
-    if status == "failed" and not duplicate_of_child_failure and _should_screenshot(ctx, step):
-        try:
-            ctx.save_screenshot(f"{step.id}-fail", step_result_id or None)
-        except Exception:
-            logger.exception("failed to save failure screenshot run=%s step=%s", ctx.run_id, step.id)
+    # 超时后 worker 仍卡在设备调用里：此时再截一张会和旧线程并发抢 screencap；
+    # 截图节点本身已经产出 artifact 时也不补拍第二张。
+    worker_running = bool((error or {}).get("worker_running"))
+    has_screenshot = bool(_artifact_ids_in_output(output))
+    error_code = str((error or {}).get("code") or "")
+    skip_failure_shot = (
+        not _should_screenshot(ctx, step)
+        or duplicate_of_child_failure
+        or worker_running
+        or has_screenshot
+        or ctx.should_stop()
+        or ctx.cancelled_by_ancestor()
+        or error_code in {"STOPPED", "TOTAL_TIMEOUT", "MAX_STEPS_EXCEEDED"}
+    )
+    if status == "failed" and not skip_failure_shot:
+        _capture_failure_screenshot(ctx, step, step_result_id, address)
 
     if status == "failed" and not duplicate_of_child_failure:
-        _save_failure_evidence(ctx, step, step_result_id, started_iso)
+        _save_failure_evidence(ctx, step, step_result_id, started_iso, address)
 
     payload: dict[str, Any] = {
         "step_id": step.id,
         "status": status,
         "duration_ms": int(duration_ms),
         "attempts": int(attempts),
+        "node_address": address,
     }
     if sub_meta is not None:
         payload["sub_script"] = sub_meta
@@ -1111,15 +1365,25 @@ def _record_attempt(
     return step_result_id
 
 
+def _run_owns_capture(capture: Any, run_id: int) -> bool:
+    return bool(
+        capture is not None
+        and getattr(capture, "started_by_run", False)
+        and getattr(capture, "run_id", None) == int(run_id)
+    )
+
+
 def _save_failure_evidence(
     ctx: RunContext,
     step: Any,
     step_result_id: int,
     started_iso: str,
+    address: str,
 ) -> None:
-    """失败现场快照：保存当前 logcat 尾部与节点时间窗内的域名清单。
+    """失败现场快照：按需保存节点时间窗的 logcat 尾部与域名清单。
 
-    这是失败节点的证据，不做全量节点归类；截图仍由 save_screenshot 单独落库。
+    run 自己拥有全量采集时，节点切片与运行级 artifact 内容重叠：这里直接跳过，
+    由运行级 artifact + 报告时间线提供；手动采集时才写节点切片并标记 derived。
     任何采集/落盘失败都不能影响运行结束。
     """
     try:
@@ -1131,54 +1395,63 @@ def _save_failure_evidence(
         run_dir = config.artifacts_dir() / f"run_{ctx.run_id}"
         run_dir.mkdir(parents=True, exist_ok=True)
         stamp = int(time.time() * 1000)
+        safe_step = safe_artifact_name(f"{address}_{step.id}", "step")
         artifacts: list[Artifact] = []
 
-        lines = logcat.recent(serial, 300, active_only=True)
-        if lines:
-            path = run_dir / f"{stamp}_step{step_result_id}_fail.log"
-            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-            artifacts.append(
-                Artifact(
-                    run_id=ctx.run_id,
-                    step_result_id=step_result_id or None,
-                    kind="logcat",
-                    name=f"{step.id}-fail-logcat",
-                    path=str(path),
-                    size=path.stat().st_size,
-                    meta={
-                        "reason": "step_failure",
-                        "step_id": step.id,
-                        "lines": len(lines),
-                        "window": "tail",
-                    },
-                    created_at=now_iso(),
+        logcat_capture = logcat.active_capture(serial)
+        if not _run_owns_capture(logcat_capture, ctx.run_id):
+            lines = logcat.recent(serial, 300, active_only=True)
+            if lines:
+                path = run_dir / f"{stamp}_step{step_result_id}_{safe_step}_fail.log"
+                path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                artifacts.append(
+                    artifact_row(
+                        run_id=ctx.run_id,
+                        step_result_id=step_result_id or None,
+                        kind="logcat",
+                        name=safe_artifact_name(f"{address}_{step.id}-fail-logcat", "fail-logcat"),
+                        path=path,
+                        size=path.stat().st_size,
+                        meta={
+                            "reason": "step_failure",
+                            "step_id": step.id,
+                            "node_address": address,
+                            "lines": len(lines),
+                            "window": "tail",
+                            "derived": logcat_capture is not None,
+                            "capture_owner": "manual" if logcat_capture is not None else "none",
+                        },
+                    )
                 )
-            )
 
-        records = network.recent_records(serial, limit=200, since_iso=started_iso)
-        if records:
-            path = run_dir / f"{stamp}_step{step_result_id}_fail_domains.jsonl"
-            path.write_text(
-                "\n".join(json.dumps(record, ensure_ascii=False) for record in records) + "\n",
-                encoding="utf-8",
-            )
-            artifacts.append(
-                Artifact(
-                    run_id=ctx.run_id,
-                    step_result_id=step_result_id or None,
-                    kind="network",
-                    name=f"{step.id}-fail-domains",
-                    path=str(path),
-                    size=path.stat().st_size,
-                    meta={
-                        "reason": "step_failure",
-                        "step_id": step.id,
-                        "records": len(records),
-                        "window_since": started_iso,
-                    },
-                    created_at=now_iso(),
+        network_capture = network.active_capture(serial)
+        if not _run_owns_capture(network_capture, ctx.run_id):
+            records = network.recent_records(serial, limit=200, since_iso=started_iso)
+            if records:
+                path = run_dir / f"{stamp}_step{step_result_id}_{safe_step}_fail_domains.jsonl"
+                path.write_text(
+                    "\n".join(json.dumps(record, ensure_ascii=False) for record in records) + "\n",
+                    encoding="utf-8",
                 )
-            )
+                artifacts.append(
+                    artifact_row(
+                        run_id=ctx.run_id,
+                        step_result_id=step_result_id or None,
+                        kind="network",
+                        name=safe_artifact_name(f"{address}_{step.id}-fail-domains", "fail-domains"),
+                        path=path,
+                        size=path.stat().st_size,
+                        meta={
+                            "reason": "step_failure",
+                            "step_id": step.id,
+                            "node_address": address,
+                            "records": len(records),
+                            "window_since": started_iso,
+                            "derived": network_capture is not None,
+                            "capture_owner": "manual" if network_capture is not None else "none",
+                        },
+                    )
+                )
 
         if artifacts:
             with session_scope() as session:
@@ -1196,33 +1469,25 @@ def _record_skipped(
     when_info: dict[str, Any] | None = None,
 ) -> None:
     error = {"code": reason.upper(), "message": reason}
-    output: dict[str, Any] = {"reason": reason}
-    if when_info is not None:
-        output["when"] = when_info
-    sub_meta = _sub_script_context(ctx)
-    if sub_meta is not None:
-        output["sub_script"] = sub_meta
-    try:
-        with session_scope() as session:
-            session.add(
-                StepResult(
-                    run_id=ctx.run_id,
-                    step_id=step.id,
-                    step_name=step.name,
-                    step_type=step.type,
-                    step_index=int(index),
-                    status="skipped",
-                    attempts=0,
-                    started_at=None,
-                    ended_at=now_iso(),
-                    duration_ms=0,
-                    error=error,
-                    output=output,
-                )
-            )
-    except Exception:
-        logger.exception("failed to record skipped step run=%s step=%s", ctx.run_id, step.id)
-    payload: dict[str, Any] = {"step_id": step.id, "reason": reason}
+    address = ctx.node_address(index)
+    _, output, sub_meta = _insert_step_result(
+        ctx,
+        step,
+        index,
+        status="skipped",
+        attempts=0,
+        started_iso=None,
+        duration_ms=0,
+        error=error,
+        output={"reason": reason},
+        when_info=when_info,
+        address=address,
+    )
+    payload: dict[str, Any] = {
+        "step_id": step.id,
+        "reason": reason,
+        "node_address": address,
+    }
     if when_info is not None:
         payload["when"] = when_info
     if sub_meta is not None:
@@ -1246,7 +1511,11 @@ def _skip_remaining(
 
 def _apply_outcomes(summary: dict[str, Any], outcomes: dict[str, str]) -> dict[str, Any]:
     summary["passed_steps"] = sum(1 for value in outcomes.values() if value == "passed")
-    summary["failed_steps"] = sum(1 for value in outcomes.values() if value == "failed")
+    summary["handled_failed_steps"] = sum(
+        1 for value in outcomes.values() if value == "failed_handled"
+    )
+    summary["unhandled_failed_steps"] = sum(1 for value in outcomes.values() if value == "failed")
+    summary["failed_steps"] = summary["handled_failed_steps"] + summary["unhandled_failed_steps"]
     summary["skipped_steps"] = sum(1 for value in outcomes.values() if value == "skipped")
     return summary
 

@@ -34,7 +34,7 @@ const meta = computed(() => {
     :aria-current="props.current ? 'true' : undefined"
   >
     <TreeGuides :depth="props.row.depth" :extend="12" />
-    <span class="step-index">{{ props.row.index + 1 }}</span>
+    <span class="step-index">{{ props.row.address }}</span>
     <StatusTag class="step-type-tag" :tone="meta.tone" :title="props.row.type">
       {{ meta.label }}
     </StatusTag>
@@ -68,7 +68,15 @@ const meta = computed(() => {
         <span class="mono step-elapsed">{{ props.elapsedText || '—' }}</span>
         <span class="step-spinner" aria-label="运行中" />
       </template>
-      <StatusTag v-else :tone="props.status.tone">{{ props.status.label }}</StatusTag>
+      <template v-else>
+        <StatusTag
+          v-if="props.row.result?.error?.handled"
+          tone="amber"
+          title="该节点失败后按 on_fail 策略继续执行"
+          >已忽略</StatusTag
+        >
+        <StatusTag :tone="props.status.tone">{{ props.status.label }}</StatusTag>
+      </template>
     </span>
   </div>
 </template>
@@ -94,7 +102,7 @@ const meta = computed(() => {
 
 .step-index {
   flex: none;
-  width: 18px;
+  width: 48px;
   padding-top: 1px;
   color: var(--muted-2);
   font-family: var(--mono);

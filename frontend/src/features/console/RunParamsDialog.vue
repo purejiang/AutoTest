@@ -10,13 +10,16 @@ import {
   declaredVariables,
   collectUsedVariables,
   diffOverrides,
+  findVariableCycle,
   loadRememberedRunVars,
   missingVariables,
+  parseVariableNames,
   runParamNames,
   saveRememberedRunVars,
   validVariableName,
 } from '@/lib/scriptVars'
 import Notice from '@/components/Notice.vue'
+import VariableField from '@/components/VariableField.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -54,9 +57,50 @@ const defaults = computed<Record<string, string>>(() => declaredVariables(props.
 const usedVariables = computed<string[]>(() => collectUsedVariables(props.script?.data))
 const missingRows = computed<string[]>(() => missingVariables(defaults.value, usedVariables.value))
 // 声明过的变量一律展示：它是本次运行的输入；不填就沿用脚本默认值（默认空就是空）。
-const allowedNames = computed(() => runParamNames(defaults.value, usedVariables.value))
+// 另外补上“被允许变量引用”的全局变量：例如全局 full={{base}}/x 时，
+// 即使脚本只使用 full，也要把 base 一起带入/发送，后端才能解析。
+const allowedNames = computed(() => {
+  const names = runParamNames(defaults.value, usedVariables.value)
+  // 全局参数对所有脚本可见：即使脚本当前没声明/使用，也允许在运行参数里引用。
+  for (const name of Object.keys(props.globalVariables ?? {})) names.add(name)
+  const sources: Record<string, string> = {
+    ...defaults.value,
+    ...(props.globalVariables ?? {}),
+  }
+  const queue = [...names]
+  while (queue.length > 0) {
+    const name = queue.pop()
+    if (!name) continue
+    for (const ref of parseVariableNames(sources[name] ?? '')) {
+      if (ref in sources && !names.has(ref)) {
+        names.add(ref)
+        queue.push(ref)
+      }
+    }
+  }
+  return names
+})
 const globalNames = computed<string[]>(() =>
   Object.keys(props.globalVariables ?? {}).filter((name) => allowedNames.value.has(name)),
+)
+
+/** 变量值里可以引用本次运行的其他参数：当前行/默认值/全局面板优先。 */
+const availableVariables = computed<Record<string, string>>(() => {
+  const current = new Map(rows.value.map((row) => [row.name, row.value]))
+  const values: Record<string, string> = {}
+  for (const name of allowedNames.value) {
+    values[name] = current.get(name) ?? defaults.value[name] ?? props.globalVariables?.[name] ?? ''
+  }
+  return values
+})
+function variablesForRow(row: ParamRow): Record<string, string> {
+  const values = { ...availableVariables.value }
+  if (row.name.trim()) delete values[row.name]
+  return values
+}
+
+const cycleWarning = computed<string[] | null>(() =>
+  findVariableCycle({ ...defaults.value, ...valuesFromRows() }),
 )
 
 const overridesCount = computed(() => {
@@ -113,6 +157,11 @@ watch(
   },
   { immediate: true },
 )
+
+function setRowValue(row: ParamRow, value: string): void {
+  row.value = value
+  submitError.value = ''
+}
 
 function valuesFromRows(): Record<string, string> {
   const out: Record<string, string> = {}
@@ -280,6 +329,11 @@ function start(): void {
     values = valuesFromRows()
   }
 
+  const cycle = findVariableCycle({ ...defaults.value, ...values })
+  if (cycle) {
+    submitError.value = `变量循环引用：${cycle.join(' → ')}。变量值不能引用自己，请改成具体值。`
+    return
+  }
   const overrides = diffOverrides(defaults.value, values)
   if (props.script) saveRememberedRunVars(props.script.id, overrides)
   emit('start', overrides)
@@ -313,6 +367,15 @@ function start(): void {
     />
 
     <Notice
+      v-if="cycleWarning && !jsonMode"
+      class="param-alert"
+      severity="warning"
+      title="变量循环引用"
+    >
+      {{ cycleWarning.join(' → ') }}：变量值不能引用自己，请改成具体值。
+    </Notice>
+
+    <Notice
       v-if="missingRows.length > 0 && !jsonMode"
       class="param-alert"
       severity="warning"
@@ -336,7 +399,10 @@ function start(): void {
     </Notice>
 
     <div class="param-toolbar">
-      <span class="hint">本次运行变量（脚本默认值已填好，改动才会覆盖）</span>
+      <span class="hint">
+        本次运行变量（脚本默认值已填好，改动才会覆盖；值里可用
+        <code v-pre>{{参数名}}</code> 引用其他参数）
+      </span>
       <span class="spacer" />
       <el-button size="small" text @click="resetToScriptDefaults">恢复脚本默认</el-button>
       <el-button size="small" :type="jsonMode ? 'primary' : 'default'" text @click="setJsonMode(!jsonMode)">
@@ -377,12 +443,13 @@ function start(): void {
           />
           <span v-else class="param-name code-text" :title="row.name">{{ row.name }}</span>
           <span class="param-eq">=</span>
-          <el-input
-            v-model="row.value"
+          <VariableField
+            :variables="variablesForRow(row)"
+            :model-value="row.value"
             size="small"
             :placeholder="defaults[row.name] ?? '值'"
             class="param-value"
-            @update:model-value="submitError = ''"
+            @update:model-value="setRowValue(row, $event)"
           />
           <el-button
             v-if="row.declared"

@@ -7,6 +7,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 
 import type { InspectorNode, InspectorTree } from './lib/hierarchy'
 import { labelOf, nodesWithinDepth, shortClass } from './lib/hierarchy'
+import { canonicalResourceId } from './lib/resourceId'
 import TreeGuides from '@/components/TreeGuides.vue'
 
 const props = withDefaults(
@@ -93,7 +94,10 @@ function selectorRows(): Array<{ by: 'text' | 'content_desc' | 'resource_id'; va
     ['resource_id', node.resource_id],
   ]
   return fields
-    .map(([by, value]) => ({ by, value: String(value ?? '').trim() }))
+    .map(([by, value]) => ({
+      by,
+      value: by === 'resource_id' ? canonicalResourceId(value) : String(value ?? '').trim(),
+    }))
     .filter((item) => item.value)
     .map((item) => ({ ...item, full: `${item.by}=${item.value}` }))
 }

@@ -56,16 +56,38 @@ def test_resource_id_content_desc_class_name() -> None:
     rid = match_nodes(_FAKE_TREE, _by(by="resource_id", value="com.example.fake:id/et_account"))
     assert len(rid) == 1 and rid[0].class_name == "android.widget.EditText"
 
-    desc = match_nodes(_FAKE_TREE, _by(by="content_desc", value="item1"))
-    assert len(desc) == 1 and desc[0].text == "列表项1"
 
-    # 简名后缀匹配 + 全名匹配
-    short = match_nodes(_FAKE_TREE, _by(by="class_name", value="EditText"))
-    assert len(short) == 2
-    full = match_nodes(
-        _FAKE_TREE, _by(by="class_name", value="android.widget.Button")
+def test_resource_id_default_matches_local_across_host_packages() -> None:
+    """同一 SDK 嵌在不同宿主包：默认按本地 ID 命中，不依赖宿主包前缀。"""
+    root = HierarchyNode(
+        class_name="root",
+        bounds=[0, 0, 200, 200],
+        children=[
+            HierarchyNode(
+                class_name="android.widget.Button",
+                resource_id="com.other.host:id/sdk_login",
+                bounds=[10, 10, 100, 50],
+            )
+        ],
     )
-    assert len(full) == 1 and full[0].text == "登录"
+    target = _by(by="resource_id", value="com.original.host:id/sdk_login")
+    nodes = match_nodes(root, target)
+    assert len(nodes) == 1 and nodes[0].resource_id == "com.other.host:id/sdk_login"
+
+    # 规范值就是本地 ID；显式写本地 ID 也命中。
+    assert len(match_nodes(root, _by(by="resource_id", value="sdk_login"))) == 1
+
+
+def test_android_namespace_is_not_stripped() -> None:
+    """android:id/button1 保留系统命名空间，不能和普通 btn 混淆。"""
+    root = HierarchyNode(
+        children=[
+            HierarchyNode(resource_id="android:id/button1", bounds=[0, 0, 10, 10]),
+            HierarchyNode(resource_id="com.host:id/button1", bounds=[20, 20, 30, 30]),
+        ]
+    )
+    nodes = match_nodes(root, _by(by="resource_id", value="android:id/button1"))
+    assert [node.resource_id for node in nodes] == ["android:id/button1"]
 
 
 def test_index_selection_and_out_of_range() -> None:

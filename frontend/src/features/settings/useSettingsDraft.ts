@@ -26,6 +26,7 @@ export const GROUP_KEYS: Record<KeyGroup, string[]> = {
   engine: [
     'engine.poll_interval_ms',
     'engine.default_timeout_ms',
+    'engine.screenshot_timeout_ms',
     'engine.default_delay_before_ms',
     'engine.default_delay_after_ms',
     'engine.default_on_fail',

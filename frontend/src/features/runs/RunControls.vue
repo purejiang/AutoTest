@@ -1,23 +1,22 @@
 <script setup lang="ts">
 import { CaretRight, CircleClose, VideoPause } from '@element-plus/icons-vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { computed, ref } from 'vue'
 
-import { useDebugRun, usePauseRun, useResumeCheck, useResumeRun, useStopRun, type ResumeCheckResult } from '@/api/runs'
+import { useResumeCheck, type ResumeCheckResult } from '@/api/runs'
 import type { RunDetail } from '@/types/api'
 import { prettyJson, runStatusMeta } from '@/lib/format'
 import Notice from '@/components/Notice.vue'
+import { useRunActions } from './useRunActions'
 
 const props = defineProps<{
   run: RunDetail
   liveStatus: string
 }>()
 
-const pauseMutation = usePauseRun(computed(() => props.run.id))
 const resumeCheckMutation = useResumeCheck(computed(() => props.run.id))
-const resumeMutation = useResumeRun(computed(() => props.run.id))
-const stopMutation = useStopRun(computed(() => props.run.id))
-const debugMutation = useDebugRun(computed(() => props.run.id))
+const { pauseMutation, resumeMutation, stopMutation, debugMutation, pause, stop, debug } =
+  useRunActions(computed(() => props.run.id))
 // v0.2.8 暂时隐藏「从节点重跑」入口；后端 run_from 能力与 API 保留，需要时再开。
 
 const checkOpen = ref(false)
@@ -26,33 +25,6 @@ const checkResult = ref<ResumeCheckResult | null>(null)
 const status = computed(() => props.liveStatus || props.run.status)
 const isPaused = computed(() => status.value === 'paused')
 const isRunning = computed(() => status.value === 'running')
-
-function pause(): void {
-  pauseMutation.mutate(undefined, {
-    onSuccess: () => ElMessage.success('已请求暂停'),
-    onError: undefined,
-  })
-}
-
-async function stop(): Promise<void> {
-  try {
-    await ElMessageBox.confirm('停止运行？正在执行的动作最多等待 5s 后强制中断。', '停止运行', {
-      type: 'warning',
-      confirmButtonText: '停止',
-      cancelButtonText: '取消',
-    })
-  } catch {
-    return
-  }
-  stopMutation.mutate(undefined, { onSuccess: () => ElMessage.success('已请求停止') })
-}
-
-function debug(action: 'step' | 'continue'): void {
-  debugMutation.mutate(
-    { action },
-    { onSuccess: () => ElMessage.success(action === 'step' ? '已请求单步执行' : '已请求继续执行') },
-  )
-}
 
 async function openResumeCheck(): Promise<void> {
   try {

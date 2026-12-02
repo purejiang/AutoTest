@@ -2,6 +2,7 @@
 // 这里只保留 run 的 URL、事件字段映射和 run_state/run_finished 的终态语义。
 import type { MaybeRefOrGetter } from 'vue'
 
+import { TERMINAL_RUN_STATUSES } from '@/lib/runStatus'
 import type { RunEvent, RunStatus } from '@/types/api'
 
 import { useSeqEventStream } from './useSeqEventStream'
@@ -11,8 +12,6 @@ export interface RunEventsWsOptions {
   /** 最多保留在内存的事件条数（默认 3000） */
   maxEvents?: number
 }
-
-const TERMINAL_STATUSES = new Set<string>(['succeeded', 'failed', 'aborted', 'stopped', 'interrupted'])
 
 function buildWsUrl(runId: number, sinceSeq: number): string {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -26,7 +25,7 @@ export function useRunEventsWs(
   const stream = useSeqEventStream<number, RunEvent, RunStatus>(runId, {
     enabled: options.enabled,
     maxEvents: options.maxEvents ?? 3000,
-    terminalStatuses: TERMINAL_STATUSES,
+    terminalStatuses: TERMINAL_RUN_STATUSES,
     isValidId: (value): value is number => typeof value === 'number' && Number.isFinite(value),
     buildUrl: buildWsUrl,
     createEvent: (message) => ({

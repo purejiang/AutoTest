@@ -13,6 +13,7 @@ function makeRow(overrides: Partial<LiveStepRow> = {}): LiveStepRow {
     name: '点击登录',
     type: 'click',
     index: 0,
+    address: '1',
     result: null,
     depth: 0,
     ...overrides,
@@ -35,7 +36,7 @@ describe('RunStepRow', () => {
     expect(classes.findIndex((name) => name.includes('step-type-tag'))).toBeLessThan(
       classes.findIndex((name) => name.includes('step-body')),
     )
-    expect(wrapper.find('.step-index').text()).toBe('3')
+    expect(wrapper.find('.step-index').text()).toBe('1')
     expect(wrapper.text()).toContain('点击')
     expect(wrapper.text()).toContain('点击登录')
     expect(wrapper.text()).toContain('text=登录 · 120 ms')
@@ -47,6 +48,7 @@ describe('RunStepRow', () => {
       props: {
         row: makeRow({
           index: 1,
+          address: '1-2',
           depth: 1,
           type: 'wait',
           name: '等待 1s',
@@ -56,7 +58,7 @@ describe('RunStepRow', () => {
         status: { label: '等待', tone: 'gray' },
       },
     })
-    expect(wrapper.find('.step-index').text()).toBe('2')
+    expect(wrapper.find('.step-index').text()).toBe('1-2')
     expect(wrapper.text()).not.toContain('↳')
     expect(wrapper.classes()).toContain('sub-node')
     expect(wrapper.text()).toContain('登录子脚本')
@@ -81,6 +83,27 @@ describe('RunStepRow', () => {
     })
     expect(wrapper.text()).toContain('见内部节点')
     expect(wrapper.text()).not.toContain('sub script x failed')
+  })
+
+  it('已按 on_fail 忽略的失败节点显示已忽略 chip', () => {
+    const wrapper = mount(RunStepRow, {
+      props: {
+        row: makeRow({
+          address: '1-2',
+          result: {
+            id: 4,
+            step_id: 's2',
+            step_name: '截图',
+            step_type: 'screenshot',
+            status: 'failed',
+            error: { code: 'STEP_TIMEOUT', message: 'step s2 timed out', handled: true },
+          } as LiveStepRow['result'],
+        }),
+        status: { label: '失败', tone: 'red' },
+      },
+    })
+    expect(wrapper.text()).toContain('已忽略')
+    expect(wrapper.find('.step-index').text()).toBe('1-2')
   })
 
   it('普通节点失败仍显示原始错误', () => {

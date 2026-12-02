@@ -9,6 +9,7 @@
       --bg: #f6f8fb; --panel: #ffffff; --panel-2: #f1f5f9; --text: #1f2937;
       --muted: #6b7280; --muted-2: #9ca3af; --border: #e5e7eb; --accent: #2563eb;
       --passed: #15803d; --failed: #b91c1c; --skipped: #6b7280; --error: #b45309;
+      --partial: #b45309;
     }
     * { box-sizing: border-box; }
     body {
@@ -33,9 +34,11 @@
     .kpi.failed strong { color: var(--failed); }
     .kpi.skipped strong { color: var(--skipped); }
     .kpi.error strong { color: var(--error); }
+    .kpi.handled strong { color: var(--partial); }
     .badge { display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 600; color: #fff; background: var(--skipped); }
     .badge.passed, .badge.succeeded { background: var(--passed); }
     .badge.failed, .badge.error { background: var(--failed); }
+    .badge.partial { background: var(--partial); }
     .badge.running, .badge.paused, .badge.queued, .badge.stopping, .badge.stopped { background: var(--accent); }
     .alert { margin-top: 14px; padding: 10px 14px; background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; color: var(--failed); }
     .hint { color: var(--muted); font-size: 12px; font-weight: 400; margin: 0 0 8px; }
@@ -45,12 +48,13 @@
     .status.failed { color: var(--failed); }
     .status.error { color: var(--error); }
     .status.skipped { color: var(--skipped); }
+    .status.partial { color: var(--partial); }
     .error-text { color: var(--failed); word-break: break-word; }
     /* 节点表：列表与明细合并成一个可展开列表，避免同一节点重复渲染两遍。 */
     .node-table { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
     .node-scroll { max-height: min(72vh, 1100px); overflow: auto; }
     .node-head, .node-line {
-      display: grid; grid-template-columns: 16px 32px minmax(0, 1fr) 58px 156px;
+      display: grid; grid-template-columns: 16px 58px minmax(0, 1fr) 58px 156px;
       align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--border);
     }
     .node-head {
@@ -111,6 +115,8 @@
     .status-code { font-weight: 600; }
     .status-code.ok { color: var(--passed); }
     .status-code.bad { color: var(--failed); }
+    .alert-warning { border-color: #fcd34d; background: #fffbeb; color: #92400e; }
+    .ev.handled { background: var(--amber-soft, #fef3c7); color: #92400e; }
     .aux-box > summary { cursor: pointer; color: var(--accent); }
     footer { margin-top: 30px; padding-top: 12px; border-top: 1px solid var(--border); color: var(--muted); font-size: 11.5px; }
     footer .files { margin: 4px 0 8px; }
@@ -120,7 +126,7 @@
 <body>
 {% macro node_line(step) -%}
 <span class="c-toggle">{% if step['has_detail'] %}▸{% endif %}</span>
-<span class="c-idx">{{ step['row_no'] }}</span>
+<span class="c-idx">{{ step['node_address'] }}</span>
 <span class="c-name">
   <span class="name-main">
     <span style="padding-left: {{ step['depth'] * 14 }}px">{% if step['depth'] %}<span class="branch">↳</span>{% endif %} {{ step['name'] }}</span>
@@ -128,6 +134,7 @@
   </span>
   <span class="name-meta" style="padding-left: {{ step['depth'] * 14 }}px">
     <code>{{ step['step_id'] }}</code><span>·</span><span>{{ step['type'] }}</span>
+    {% if step['handled'] %}<span class="ev handled">已忽略</span>{% endif %}
     {% if step['attempts'] and step['attempts'] > 1 %}<span class="retry" title="共执行 {{ step['attempts'] }} 次">重试 {{ step['attempts'] - 1 }} 次</span>{% endif %}
     {% if step['timeline_logcat_count'] %}<span class="ev">日志 {{ step['timeline_logcat_count'] }}</span>{% endif %}
     {% if step['timeline_network_count'] %}<span class="ev">请求 {{ step['timeline_network_count'] }}</span>{% endif %}
@@ -156,13 +163,16 @@
     <div class="kpis">
       <span class="kpi passed">通过<strong>{{ summary['passed_steps'] }}</strong></span>
       <span class="kpi failed">失败<strong>{{ summary['failed_steps'] }}</strong></span>
+      {% if summary['handled_failed_steps'] %}<span class="kpi handled">已忽略<strong>{{ summary['handled_failed_steps'] }}</strong></span>{% endif %}
       <span class="kpi error">错误<strong>{{ summary['error_steps'] }}</strong></span>
       <span class="kpi skipped">跳过<strong>{{ summary['skipped_steps'] }}</strong></span>
       <span class="kpi">总节点<strong>{{ summary['total_steps'] }}</strong></span>
     </div>
   </header>
 
-  {% if run['error'] %}
+  {% if run['status'] == 'partial' %}
+  <div class="alert alert-warning"><strong>部分通过：</strong>{{ run['error'] or '失败节点已按失败策略继续执行，运行完成；失败节点仍以红色标记。' }}</div>
+  {% elif run['error'] %}
   <div class="alert"><strong>运行错误：</strong>{{ run['error'] }}</div>
   {% endif %}
 

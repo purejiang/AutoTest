@@ -13,6 +13,8 @@ export interface ScriptVariablesContext {
   addVariable: (name: string) => void
   /** 打开脚本设置抽屉（变量声明入口）。 */
   openSettings: () => void
+  /** 是否显示“管理变量”入口；运行参数/全局面板使用本地变量时设为 false。 */
+  showManage?: boolean
 }
 
 export const SCRIPT_VARIABLES_KEY: InjectionKey<ScriptVariablesContext> = Symbol('autotest.scriptVariables')

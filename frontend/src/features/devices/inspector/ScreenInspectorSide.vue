@@ -17,6 +17,7 @@ import {
   type InspectorTreeRow,
   type SelectorBy,
 } from '../lib/hierarchy'
+import { canonicalResourceId } from '../lib/resourceId'
 
 const props = defineProps<{
   mode: 'browse' | 'pick'
@@ -154,7 +155,11 @@ async function copyCenter(): Promise<void> {
           </template>
           <template v-if="selectedNode.node.resource_id">
             <dt>id</dt>
-            <dd class="code-text">{{ selectedNode.node.resource_id }}</dd>
+            <dd class="code-text">{{ canonicalResourceId(selectedNode.node.resource_id) }}</dd>
+            <template v-if="canonicalResourceId(selectedNode.node.resource_id) !== selectedNode.node.resource_id">
+              <dt>完整 id</dt>
+              <dd class="code-text">{{ selectedNode.node.resource_id }}</dd>
+            </template>
           </template>
           <template v-if="selectedNode.node.content_desc">
             <dt>desc</dt>

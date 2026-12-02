@@ -27,7 +27,8 @@ import RunArtifactsCard from './RunArtifactsCard.vue'
 import RunControls from './RunControls.vue'
 import RunEventsPanel from './RunEventsPanel.vue'
 import RunReportsCard from './RunReportsCard.vue'
-import { buildLiveStepRows, leafProgress, subScriptPlansFromEvents } from '@/lib/runSteps'
+import { useRunProgress } from './useRunProgress'
+import { useRunStepRows } from './useRunStepRows'
 import RunStepsTable from './RunStepsTable.vue'
 import './runs.css'
 import Notice from '@/components/Notice.vue'
@@ -125,22 +126,21 @@ function setRunTab(key: string): void {
 }
 
 
-const progressRows = computed(() =>
-  buildLiveStepRows(
-    scriptQuery.data.value?.data?.steps ?? [],
-    run.value?.steps ?? [],
-    subScriptPlansFromEvents(ws.events.value),
-  ),
+const { rows: progressRows } = useRunStepRows(
+  computed(() => scriptQuery.data.value?.data?.steps ?? []),
+  computed(() => run.value?.steps ?? []),
+  computed(() => ws.events.value),
 )
-const progress = computed(() => leafProgress(progressRows.value, liveStatus.value))
-const totalSteps = computed(() => progress.value.total || run.value?.total_steps || 0)
-const currentIndex = computed(() => progress.value.current)
-const percent = computed(() => progress.value.percent)
-const progressTone = computed(() => {
-  if (liveStatus.value === 'failed' || liveStatus.value === 'aborted') return 'red'
-  if (liveStatus.value === 'succeeded') return 'green'
-  if (liveStatus.value === 'paused' || liveStatus.value === 'stopping') return 'amber'
-  return ''
+const { totalSteps, currentIndex, percent, progressTone } = useRunProgress(
+  progressRows,
+  computed(() => liveStatus.value),
+  computed(() => run.value?.total_steps ?? 0),
+)
+const isPartial = computed(() => liveStatus.value === 'partial')
+const handledCount = computed(() => {
+  const fromSummary = run.value?.summary?.handled_failed_steps
+  if (typeof fromSummary === 'number') return fromSummary
+  return (run.value?.steps ?? []).filter((step) => step.error?.handled).length
 })
 
 function clearEvents(): void {
@@ -212,6 +212,7 @@ function clearEvents(): void {
             <span>通过 <strong>{{ run.summary?.passed_steps ?? 0 }}</strong></span>
             <span>失败 <strong>{{ run.summary?.failed_steps ?? 0 }}</strong></span>
             <span>跳过 <strong>{{ run.summary?.skipped_steps ?? 0 }}</strong></span>
+            <span v-if="handledCount > 0" class="handled-kv">已忽略 <strong>{{ handledCount }}</strong></span>
             <span>耗时 <strong>{{ formatDuration(runDurationMs(run)) }}</strong></span>
             <span>当前 <strong class="code-text">{{ run.current_step_id || '—' }}</strong></span>
           </div>
@@ -219,8 +220,12 @@ function clearEvents(): void {
       </div>
     </div>
 
+    <Notice v-if="isPartial" severity="warning" title="部分通过">
+      {{ handledCount }} 个节点失败后已按失败策略继续执行，运行完成；失败节点仍以红色标记。
+      <template v-if="run.error?.message">最后一次：{{ run.error.message }}</template>
+    </Notice>
     <Notice
-      v-if="run.error?.message || run.error?.code"
+      v-else-if="run.error?.message || run.error?.code"
       severity="danger"
       :title="`运行失败${run.error?.code ? `（${run.error.code}）` : ''}`"
     >

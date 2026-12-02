@@ -24,6 +24,19 @@ function contextOf(step: StepResult): SubScriptContext | null {
   return stepSubScriptContext(step)
 }
 
+/** 后端新运行会写 output.node_address；旧运行返回 null，由树层级回退计算。 */
+function persistedAddress(step: StepResult): string | null {
+  const raw = step.output?.node_address
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : null
+}
+
+function addressOf(step: StepResult, parentAddress?: string | null): string {
+  const stored = persistedAddress(step)
+  if (stored) return stored
+  const local = String((step.step_index ?? 0) + 1)
+  return parentAddress ? `${parentAddress}-${local}` : local
+}
+
 /** 节点完整路径；root 节点为 [step_id]，旧运行（parent_path 缺失/不完整）返回 null。 */
 function stepPath(step: StepResult): string[] | null {
   const context = contextOf(step)
@@ -77,6 +90,7 @@ function childrenOf(
 /** 运行详情「步骤进度」的行：子脚本内部节点按 depth 缩进。 */
 export interface ResultStepRow extends StepResult {
   depth: number
+  address: string
   subScriptName?: string
 }
 
@@ -99,13 +113,14 @@ export function buildResultStepRows(steps: StepResult[]): ResultStepRow[] {
   const rows: ResultStepRow[] = []
   const seen = new Set<number>()
 
-  function visit(step: StepResult, depth: number): void {
+  function visit(step: StepResult, depth: number, parentAddress?: string | null): void {
     if (seen.has(step.id)) return
     seen.add(step.id)
     const context = contextOf(step)
-    rows.push({ ...step, depth, subScriptName: context?.scriptName })
+    const address = addressOf(step, parentAddress)
+    rows.push({ ...step, depth, address, subScriptName: context?.scriptName })
     for (const child of childrenOf(children, stepPath(step), depth, step.step_id)) {
-      visit(child, depth + 1)
+      visit(child, depth + 1, address)
     }
   }
 
@@ -127,6 +142,7 @@ export interface LiveStepRow {
   name: string
   type: string
   index: number
+  address: string
   result: StepResult | null
   depth: number
   subScriptName?: string
@@ -136,6 +152,8 @@ export interface SubScriptPlanStep {
   id: string
   name: string
   type: string
+  /** 后端新增的运行内地址；旧事件没有时按计划序号回退计算。 */
+  address?: string
 }
 
 export interface SubScriptPlan {
@@ -183,6 +201,9 @@ export function subScriptPlansFromEvents(
         id: raw.id,
         name: typeof raw.name === 'string' ? raw.name : raw.id,
         type: typeof raw.type === 'string' ? raw.type : '',
+        ...(typeof raw.address === 'string' && raw.address.trim()
+          ? { address: raw.address.trim() }
+          : {}),
       })
     }
     const rawPath = Array.isArray(payload.node_path) ? payload.node_path : []
@@ -225,7 +246,15 @@ export function buildLiveStepRows(
   const visitedPlans = new Set<string>()
 
   function pushRow(
-    input: { id: string; name: string; type: string; index: number; keyword: string; matchKey: string },
+    input: {
+      id: string
+      name: string
+      type: string
+      index: number
+      address: string
+      keyword: string
+      matchKey: string
+    },
     result: StepResult | null,
     depth: number,
     subScriptName?: string,
@@ -238,6 +267,7 @@ export function buildLiveStepRows(
       name: input.name || input.id,
       type: input.type,
       index: input.index,
+      address: input.address,
       result,
       depth,
       subScriptName,
@@ -257,7 +287,12 @@ export function buildLiveStepRows(
     return resultByKey.get(legacyChildKey(depth, plan.stepId, planStep.id)) ?? null
   }
 
-  function visitPlan(plan: SubScriptPlan, depth: number, parentIndex: number): void {
+  function visitPlan(
+    plan: SubScriptPlan,
+    depth: number,
+    parentIndex: number,
+    parentAddress: string,
+  ): void {
     const key = planKey(plan)
     // 脚本自引用/同名节点兜底：同一计划只展开一次。
     if (visitedPlans.has(key)) return
@@ -265,12 +300,14 @@ export function buildLiveStepRows(
     const planPath = plan.nodePath && plan.nodePath.length > 0 ? plan.nodePath : null
     plan.steps.forEach((planStep, planIndex) => {
       const path = planPath ? [...planPath, planStep.id] : null
+      const address = planStep.address ?? `${parentAddress}-${planIndex + 1}`
       pushRow(
         {
           id: planStep.id,
           name: planStep.name,
           type: planStep.type,
           index: planIndex,
+          address,
           keyword: `plan:${key}`,
           matchKey: `${plan.stepId}${KEY_SEP}${planStep.id}`,
         },
@@ -281,25 +318,33 @@ export function buildLiveStepRows(
       // 嵌套 sub_script 的计划在它真正开始时才到达；到达后立即挂在当前节点下。
       const nestedPlan = planStep.type === 'sub_script' ? findPlan(plans, path, planStep.id) : undefined
       if (nestedPlan) {
-        visitPlan(nestedPlan, depth + 1, parentIndex)
+        visitPlan(nestedPlan, depth + 1, parentIndex, address)
         return
       }
       for (const child of childrenOf(children, path, depth, planStep.id)) {
-        visitResult(child, depth + 1, parentIndex)
+        visitResult(child, depth + 1, parentIndex, address)
       }
     })
   }
 
-  function visitResult(result: StepResult, depth: number, index: number, subScriptName?: string): void {
+  function visitResult(
+    result: StepResult,
+    depth: number,
+    index: number,
+    parentAddress?: string | null,
+    subScriptName?: string,
+  ): void {
     if (seen.has(result.id)) return
     const context = contextOf(result)
     const path = stepPath(result)
+    const address = addressOf(result, parentAddress)
     pushRow(
       {
         id: result.step_id,
         name: result.step_name || result.step_id,
         type: result.step_type,
         index: result.step_index ?? index,
+        address,
         keyword: 'result',
         matchKey: context ? `${context.parentStepId}${KEY_SEP}${result.step_id}` : result.step_id,
       },
@@ -309,34 +354,39 @@ export function buildLiveStepRows(
     )
     const plan = result.step_type === 'sub_script' ? findPlan(plans, path, result.step_id) : undefined
     if (plan) {
-      visitPlan(plan, depth + 1, index)
+      visitPlan(plan, depth + 1, index, address)
       return
     }
     for (const child of childrenOf(children, path, depth, result.step_id)) {
-      visitResult(child, depth + 1, index)
+      visitResult(child, depth + 1, index, address)
     }
   }
 
   function visitScriptStep(step: { id: string; name?: string; type: string }, index: number): void {
+    const rootResult = rootResults.get(step.id) ?? null
+    // root 节点以脚本里的位置为准（result.step_index 在测试/旧数据里可能不可靠），
+    // 只有后端已写 node_address 时才优先用它。
+    const address = (rootResult ? persistedAddress(rootResult) : null) ?? String(index + 1)
     pushRow(
       {
         id: step.id,
         name: step.name || step.id,
         type: step.type,
         index,
+        address,
         keyword: 'script',
         matchKey: step.id,
       },
-      rootResults.get(step.id) ?? null,
+      rootResult,
       0,
     )
     const plan = findPlan(plans, [step.id], step.id)
     if (plan) {
-      visitPlan(plan, 1, index)
+      visitPlan(plan, 1, index, address)
       return
     }
     for (const child of childrenOf(children, [step.id], 0, step.id)) {
-      visitResult(child, 1, index)
+      visitResult(child, 1, index, address)
     }
   }
 
@@ -345,7 +395,7 @@ export function buildLiveStepRows(
   } else {
     for (const result of results) {
       if (contextOf(result)) continue
-      visitResult(result, 0, result.step_index ?? rows.length)
+      visitResult(result, 0, result.step_index ?? rows.length, null)
     }
   }
   // 计划里没有、但结果里有的节点（脚本被修改/旧运行）仍要展示，不能静默丢失。

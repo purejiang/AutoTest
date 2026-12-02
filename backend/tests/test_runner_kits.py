@@ -21,10 +21,11 @@ import pytest
 from app import config, db, models
 from app.android.driver import FakeDriver, HierarchyNode
 from app.events import RunEventBus
+from app.run_status import TERMINAL_RUN_STATUSES
 from app.runner import controls, engine, executors
 from app.runner.context import RunContext, RunSnapshot, default_limits
 
-TERMINAL = {"succeeded", "failed", "aborted", "stopped", "interrupted"}
+TERMINAL = set(TERMINAL_RUN_STATUSES)
 
 _BASE_STEP: dict[str, Any] = {
     "name": "",

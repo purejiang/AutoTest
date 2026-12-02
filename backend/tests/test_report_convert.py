@@ -71,7 +71,7 @@ def test_attribute_input_field_falls_back_to_resource_id() -> None:
     driver = FakeDriver("fake-convert")
     pre = driver.dump_hierarchy().to_dict()
     target, confidence, _reason = convert.attribute_with_confidence(driver, pre, 540, 360)
-    assert target == {"by": "resource_id", "value": "com.example.fake:id/et_account", "index": 0}
+    assert target == {"by": "resource_id", "value": "et_account", "index": 0}
     assert confidence == "high"
 
 

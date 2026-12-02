@@ -138,7 +138,7 @@ def test_run_variables_interpolate_app_package_on_device(api_client, runner_env)
         },
     ).json()
     wait_until(
-        lambda: (get_run(created["id"]) or {}).get("status") in {"succeeded", "failed"},
+        lambda: (get_run(created["id"]) or {}).get("status") in {"succeeded", "partial", "failed"},
         timeout=5,
         message="run finished",
     )
@@ -505,7 +505,7 @@ def test_start_run_endpoint_after_engine_finishes(api_client, runner_env, monkey
     script_id = insert_script(script)
     created = api_client.post("/api/runs", json={"script_id": script_id, "serial": "fake-test"}).json()
     wait_until(
-        lambda: (get_run(created["id"]) or {}).get("status") in {"succeeded", "failed"},
+        lambda: (get_run(created["id"]) or {}).get("status") in {"succeeded", "partial", "failed"},
         timeout=5,
         message="run finished",
     )
@@ -513,3 +513,78 @@ def test_start_run_endpoint_after_engine_finishes(api_client, runner_env, monkey
     assert detail["status"] == "succeeded"
     assert [step["step_id"] for step in detail["steps"]] == ["s1"]
     assert detail["summary"]["passed_steps"] == 1
+
+
+def test_delete_running_run_conflicts(api_client, runner_env):
+    script_id, script = _create_script()
+    run_id = insert_run(script, status="running", script_id=script_id)
+
+    response = api_client.delete(f"/api/runs/{run_id}")
+
+    _assert_error(response, "CONFLICT")
+    assert get_run(run_id)["status"] == "running"
+    assert not any(item[2] == str(run_id) for item in runner_env.releases)
+
+
+def test_delete_active_stopping_run_conflicts(api_client, runner_env, monkeypatch):
+    script_id, script = _create_script()
+    run_id = insert_run(script, status="stopping", script_id=script_id)
+    monkeypatch.setattr(engine, "is_active", lambda _run_id: True)
+
+    response = api_client.delete(f"/api/runs/{run_id}")
+
+    _assert_error(response, "CONFLICT")
+    assert get_run(run_id)["status"] == "stopping"
+
+
+def test_delete_terminal_run_releases_device(api_client, runner_env):
+    script_id, script = _create_script()
+    run_id = insert_run(script, status="failed", script_id=script_id)
+
+    response = api_client.delete(f"/api/runs/{run_id}")
+
+    assert response.status_code == 200, response.text
+    assert ("fake-test", "run", str(run_id)) in runner_env.releases
+
+
+def test_delete_skips_artifact_outside_artifacts_dir(api_client, runner_env):
+    script_id, script = _create_script()
+    run_id = insert_run(script, status="failed", script_id=script_id)
+    outside = runner_env.data_dir / "outside.txt"
+    outside.parent.mkdir(parents=True, exist_ok=True)
+    outside.write_text("keep", encoding="utf-8")
+    with db.session_scope() as session:
+        session.add(
+            models.Artifact(
+                run_id=run_id,
+                kind="screenshot",
+                name="outside",
+                path=str(outside),
+                size=outside.stat().st_size,
+            )
+        )
+
+    response = api_client.delete(f"/api/runs/{run_id}")
+
+    assert response.status_code == 200, response.text
+    assert outside.exists()
+
+
+def test_create_run_rejects_variable_cycles(api_client, runner_env, monkeypatch):
+    script_id, _script = _create_script()
+    started: list[int] = []
+    monkeypatch.setattr(engine, "start_run", started.append)
+
+    response = api_client.post(
+        "/api/runs",
+        json={
+            "script_id": script_id,
+            "serial": "fake-test",
+            "variables": {"name": "{{name}}"},
+        },
+    )
+
+    error = _assert_error(response, "VALIDATION_ERROR")
+    assert "循环引用" in error["message"]
+    assert started == []
+    assert runner_env.acquisitions == []

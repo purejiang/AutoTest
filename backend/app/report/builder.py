@@ -11,7 +11,6 @@ zip 超过 `retention.report_max_mb` 时删文件并抛 `ApiError("INVALID_ARGUM
 from __future__ import annotations
 
 import json
-import re
 import uuid
 import zipfile
 from datetime import UTC, datetime
@@ -23,10 +22,13 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from sqlalchemy import select
 
 from .. import config
+from ..artifacts import safe_artifact_name
 from ..db import session_scope
 from ..errors import ApiError, not_found
 from ..logs import logger
 from ..models import Artifact, Report, Run, RunEvent, StepResult, now_iso
+from ..run_status import RUN_STATUS_LABELS
+from .node_tree import ordered_steps
 from .timeline import build_timeline
 
 _TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
@@ -37,28 +39,17 @@ _ENV = Environment(
     lstrip_blocks=True,
 )
 
-_UNSAFE_NAME_RE = re.compile(r"[^A-Za-z0-9\u4e00-\u9fff_.-]+")
 _VIDEO_KINDS = {"video", "screenrecord"}
 _EVIDENCE_KINDS = {"logcat", "network"}
 _FAILED_STATUSES = {"failed", "error"}
 _PREVIEW_LOG_LINES = 80
 _PREVIEW_NETWORK_RECORDS = 50
-# 节点路径分隔符：脚本内节点 id 不会含控制字符，用它拼接路径以区分不同脚本的同名节点。
-_NODE_PATH_SEP = "\x00"
 # 报告里每个节点默认只放末尾固定行数；完整文件仍在 zip 内。
 _STEP_LOG_PREVIEW_LINES = 80
 _STEP_NETWORK_PREVIEW_RECORDS = 50
 # 报告展示：状态/事件中文文案；节点内不再重复渲染“节点生命周期”事件（列表行已表达）。
 _STATUS_LABELS = {
-    "queued": "排队中",
-    "running": "运行中",
-    "paused": "已暂停",
-    "stopping": "停止中",
-    "stopped": "已停止",
-    "succeeded": "成功",
-    "failed": "失败",
-    "aborted": "已中止",
-    "interrupted": "已中断",
+    **RUN_STATUS_LABELS,
     "passed": "通过",
     "error": "错误",
     "skipped": "跳过",
@@ -90,8 +81,7 @@ _KIND_LABELS = {"logcat": "日志", "network": "域名", "event": "操作"}
 
 # ================================================================ 小工具
 def _safe_filename(name: str, fallback: str) -> str:
-    cleaned = _UNSAFE_NAME_RE.sub("_", str(name or "").strip())[:80].strip("._")
-    return cleaned or fallback
+    return safe_artifact_name(name, fallback)
 
 
 def _iso_seconds(value: str | None) -> float:
@@ -122,96 +112,22 @@ def _step_summary(steps: list[StepResult], duration_ms: int) -> dict[str, Any]:
 
     failed = count("failed")
     errors = count("error")
+    handled = sum(
+        1
+        for step in steps
+        if isinstance(step.error, dict) and bool(step.error.get("handled"))
+    )
     return {
         "total_steps": len(steps),
         "passed_steps": count("passed"),
         "failed_steps": failed,
         "skipped_steps": count("skipped"),
         "error_steps": errors,
+        "handled_failed_steps": handled,
+        "unhandled_failed_steps": max(0, failed + errors - handled),
         "failed_total": failed + errors,
         "duration_ms": duration_ms,
     }
-
-
-def _sub_script_meta(step: StepResult) -> dict[str, Any] | None:
-    output = step.output if isinstance(step.output, dict) else {}
-    meta = output.get("sub_script")
-    if not isinstance(meta, dict):
-        return None
-    if not meta.get("parent_step_id"):
-        return None
-    return meta
-
-
-def _parent_path(meta: dict[str, Any]) -> list[str]:
-    raw = meta.get("parent_path")
-    if not isinstance(raw, list):
-        return []
-    return [str(part) for part in raw if isinstance(part, str) and str(part)]
-
-
-def _step_path(step: StepResult) -> str:
-    """节点在本次运行里的完整路径（root 节点就是 step_id）。
-
-    节点 id 只在单个脚本内唯一；不同脚本的同名节点必须靠路径区分，否则子节点会挂错父节点。
-    """
-    meta = _sub_script_meta(step)
-    parts = _parent_path(meta) if meta is not None else []
-    return _NODE_PATH_SEP.join([*parts, str(step.step_id)])
-
-
-def _ordered_steps(steps: list[StepResult]) -> list[tuple[StepResult, int, str | None]]:
-    """父节点在前，子脚本内部节点紧跟父节点；旧运行无路径元数据时按 depth 回退。"""
-    by_parent: dict[str, list[StepResult]] = {}
-    by_depth: dict[str, list[StepResult]] = {}
-    roots: list[StepResult] = []
-    for step in steps:
-        meta = _sub_script_meta(step)
-        if meta is None:
-            roots.append(step)
-            continue
-        parent_id = str(meta["parent_step_id"])
-        depth = int(meta.get("depth") or 1)
-        parent_path = _parent_path(meta)
-        if len(parent_path) == depth:
-            key = _NODE_PATH_SEP.join(parent_path)
-            by_parent.setdefault(key, []).append(step)
-        else:
-            by_depth.setdefault(f"{depth - 1}{_NODE_PATH_SEP}{parent_id}", []).append(step)
-    ordered: list[tuple[StepResult, int, str | None]] = []
-    seen: set[int] = set()
-
-    def children_of(step: StepResult, depth: int) -> list[StepResult]:
-        children = by_parent.get(_step_path(step))
-        if children:
-            return children
-        return by_depth.get(f"{depth}{_NODE_PATH_SEP}{step.step_id}", [])
-
-    def visit(step: StepResult, depth: int) -> None:
-        if int(step.id) in seen:
-            return
-        seen.add(int(step.id))
-        children = children_of(step, depth)
-        # 第三个字段给 sub_script 容器行用：它调用的子脚本名只显示一次，
-        # 子节点不再逐行重复同一个脚本名。
-        target_script: str | None = None
-        for child in children:
-            child_meta = _sub_script_meta(child) or {}
-            name = str(child_meta.get("script_name") or "")
-            if name:
-                target_script = name
-                break
-        ordered.append((step, depth, target_script))
-        for child in children:
-            visit(child, depth + 1)
-
-    for step in roots:
-        visit(step, 0)
-    for step in steps:
-        if int(step.id) not in seen:
-            meta = _sub_script_meta(step) or {}
-            visit(step, int(meta.get("depth") or 1))
-    return ordered
 
 
 def _node_event_view(item: dict[str, Any]) -> dict[str, Any]:
@@ -463,6 +379,9 @@ def _junit_xml(
     evidence_map: dict[int, list[dict[str, Any]]] | None = None,
 ) -> bytes:
     evidence_map = evidence_map or {}
+    address_by_id = {
+        int(step.id): address for step, _depth, _target, address in ordered_steps(steps)
+    }
     suite = ET.Element(
         "testsuite",
         {
@@ -476,12 +395,13 @@ def _junit_xml(
         },
     )
     for step in steps:
+        address = address_by_id.get(int(step.id), str(step.step_index + 1))
         case = ET.SubElement(
             suite,
             "testcase",
             {
                 "classname": step.step_type or "autotest",
-                "name": step.step_name or step.step_id or f"step-{step.step_index}",
+                "name": f"{address} {step.step_name or step.step_id or f'step-{step.step_index}'}",
                 "time": f"{int(step.duration_ms or 0) / 1000:.3f}",
             },
         )
@@ -520,6 +440,9 @@ def _steps_payload(
     timeline_map: dict[int, dict[str, list[dict[str, Any]]]] | None = None,
 ) -> list[dict[str, Any]]:
     timeline_map = timeline_map or {}
+    address_by_id = {
+        int(step.id): address for step, _depth, _target, address in ordered_steps(steps)
+    }
     payload: list[dict[str, Any]] = []
     for step in steps:
         payload.append(
@@ -529,7 +452,11 @@ def _steps_payload(
                 "step_name": step.step_name,
                 "step_type": step.step_type,
                 "step_index": step.step_index,
+                "node_address": address_by_id.get(int(step.id), str(step.step_index + 1)),
                 "status": step.status,
+                "handled": bool(
+                    isinstance(step.error, dict) and step.error.get("handled")
+                ),
                 "attempts": step.attempts,
                 "started_at": step.started_at,
                 "ended_at": step.ended_at,
@@ -574,6 +501,12 @@ def build_report(run_id: int, include_video: bool = False) -> dict[str, Any]:
 
     duration_ms = _run_duration_ms(run, steps)
     summary = _step_summary(steps, duration_ms)
+    # 运行级 summary 只统计 root 节点结果（子脚本内部节点不重复计入），
+    # handled 计数以它为准，避免报告把容器和内部失败节点各数一次。
+    if isinstance(run.summary, dict):
+        for key in ("handled_failed_steps", "unhandled_failed_steps"):
+            if key in run.summary:
+                summary[key] = int(run.summary.get(key) or 0)
 
     step_by_result_id = {int(step.id): step for step in steps}
     screenshot_entries: list[tuple[Artifact, Path, str]] = []
@@ -652,7 +585,7 @@ def build_report(run_id: int, include_video: bool = False) -> dict[str, Any]:
     timeline_steps = timeline["steps"]
 
     steps_view: list[dict[str, Any]] = []
-    for step, depth, sub_script_name in _ordered_steps(steps):
+    for step, depth, sub_script_name, node_address in ordered_steps(steps):
         step_timeline = timeline_steps.get(int(step.id), {})
         step_logcat = step_timeline.get("logcat", [])
         step_network = step_timeline.get("network", [])
@@ -678,10 +611,14 @@ def build_report(run_id: int, include_video: bool = False) -> dict[str, Any]:
                 "depth": depth,
                 "sub_script_name": sub_script_name,
                 "step_id": step.step_id,
+                "node_address": node_address,
                 "name": step.step_name or step.step_id,
                 "type": step.step_type,
                 "status": step.status,
                 "status_label": _STATUS_LABELS.get(step.status, step.status),
+                "handled": bool(
+                    isinstance(step.error, dict) and step.error.get("handled")
+                ),
                 "duration_ms": step.duration_ms,
                 "duration_text": _duration_text(step.duration_ms),
                 "time_window": _time_window(step.started_at, step.ended_at),

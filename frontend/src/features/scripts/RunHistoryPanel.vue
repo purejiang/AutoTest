@@ -15,6 +15,7 @@ import {
   isActiveRunStatus,
   runDurationMs,
   runProgress,
+  runProgressTone,
   runStatusMeta,
 } from '@/lib/format'
 import { notifyBulkDeleteResult } from '@/lib/bulk'
@@ -134,14 +135,6 @@ function progressOf(run: Run) {
   return runProgress(run)
 }
 
-function progressTone(run: Run): string {
-  const meta = runStatusMeta(run.status)
-  if (meta.tone === 'green') return 'green'
-  if (meta.tone === 'red') return 'red'
-  if (meta.tone === 'amber') return 'amber'
-  return ''
-}
-
 function pushRun(run: Run): void {
   void router.push(`/runs/${run.id}`)
 }
@@ -251,7 +244,7 @@ function handleStatusChange(): void {
         <el-table-column label="进度" width="150">
           <template #default="{ row }">
             <div class="bar-row">
-              <div class="progress" :class="progressTone(row)">
+              <div class="progress" :class="runProgressTone(row.status)">
                 <span :style="{ width: `${progressOf(row).percent}%` }" />
               </div>
               <span class="small">{{ progressOf(row).current }}/{{ progressOf(row).total }}</span>

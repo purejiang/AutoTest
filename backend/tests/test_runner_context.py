@@ -48,6 +48,33 @@ def test_interpolate_known_and_unknown_keeps_placeholder(runner_env):
     assert "missing" in warnings[0]["payload"]["message"]
 
 
+def test_variable_values_can_reference_other_variables(runner_env):
+    """全局/运行参数值里的 {{other}} 在运行开始时解析，再参与节点插值。"""
+    script = make_script(
+        [click_step("s1")],
+        variables={"base": "alice", "path": "{{base}}/x", "nested": "{{path}}!"},
+    )
+    ctx = make_ctx(runner_env, script, variables={"base": "bob"})
+
+    assert ctx.variables["base"] == "bob"
+    assert ctx.variables["path"] == "bob/x"
+    assert ctx.variables["nested"] == "bob/x!"
+    assert ctx.interpolate("{{nested}}") == "bob/x!"
+
+
+def test_variable_value_cycles_and_unknown_keep_literal(runner_env):
+    script = make_script(
+        [click_step("s1")],
+        variables={"a": "{{b}}", "b": "{{a}}", "missing_ref": "{{nope}}"},
+    )
+    ctx = make_ctx(runner_env, script)
+
+    assert ctx.variables["a"] == "{{a}}"
+    assert ctx.variables["b"] == "{{a}}"
+    assert ctx.variables["missing_ref"] == "{{nope}}"
+    assert ctx.interpolate("{{missing_ref}}") == "{{nope}}"
+
+
 def test_interpolate_target_keeps_point(runner_env):
     ctx = make_ctx(runner_env, make_script([click_step("s1")], variables={"value": "登录"}))
     target = Target(by="text", value="{{value}}")

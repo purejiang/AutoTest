@@ -89,7 +89,9 @@ def test_disabled_step_is_skipped(runner_env, monkeypatch):
     steps = get_steps(run_id)
     assert [(step["step_id"], step["status"]) for step in steps] == [("s1", "skipped"), ("s2", "passed")]
     skipped = [event for event in get_events(run_id) if event["type"] == "step_skipped"]
-    assert skipped[0]["payload"] == {"step_id": "s1", "reason": "disabled"}
+    assert skipped[0]["payload"]["step_id"] == "s1"
+    assert skipped[0]["payload"]["reason"] == "disabled"
+    assert skipped[0]["payload"]["node_address"] == "1"
 
 
 # ---------------------------------------------------------------- when
@@ -129,9 +131,12 @@ def test_when_require_not_met_goes_on_fail_continue(runner_env, monkeypatch):
 
     run_id, run = run_script(script)
 
-    assert run["status"] == "failed"
+    assert run["status"] == "partial"
     assert run["summary"]["failed_steps"] == 1
+    assert run["summary"]["handled_failed_steps"] == 1
+    assert run["summary"]["unhandled_failed_steps"] == 0
     assert run["summary"]["passed_steps"] == 1
+    assert run["error"]["handled"] is True
     assert run["error"]["details"]["when"]["met"] is False
     steps = get_steps(run_id)
     assert [step["status"] for step in steps] == ["failed", "passed"]
@@ -547,11 +552,16 @@ def test_sub_script_records_ancestor_path(runner_env, monkeypatch):
     steps = get_steps(run_id)
     child = next(step for step in steps if step["step_id"] == "c1")
     assert child["output"]["sub_script"]["parent_path"] == ["p1"]
+    assert child["output"]["node_address"] == "1-1"
     grandchild = next(step for step in steps if step["step_id"] == "g1")
     meta = grandchild["output"]["sub_script"]
     assert meta["parent_step_id"] == "c1"
     assert meta["parent_path"] == ["p1", "c1"]
     assert meta["depth"] == 2
+    assert grandchild["output"]["node_address"] == "1-1-1"
+    plans = [event for event in get_events(run_id) if event["type"] == "sub_script_started"]
+    assert plans[0]["payload"]["node_address"] == "1"
+    assert plans[0]["payload"]["steps"][0]["address"] == "1-1"
 
 
 def test_sub_script_child_failure_does_not_duplicate_failure_media(runner_env, monkeypatch):
@@ -618,9 +628,12 @@ def test_sub_script_continue_inside_child_keeps_parent_running(runner_env, monke
 
     run_id, run = run_script(parent)
 
-    assert run["status"] == "failed"
+    assert run["status"] == "partial"
+    assert run["summary"]["handled_failed_steps"] == 1
+    assert run["summary"]["unhandled_failed_steps"] == 0
     steps = {step["step_id"]: step for step in get_steps(run_id)}
     assert steps["c1"]["status"] == "failed"
+    assert steps["c1"]["error"].get("handled") is True
     assert steps["c2"]["status"] == "passed"
     assert steps["p1"]["status"] == "failed"
     assert steps["p1"]["error"]["code"] == "SUB_SCRIPT_FAILED"
@@ -1088,3 +1101,272 @@ def test_engine_does_not_hang_when_driver_missing(runner_env, monkeypatch):
     run = wait_run(run_id)
     assert run["status"] == "failed"
     assert run["error"]["code"] == "DEVICE_UNAVAILABLE"
+
+
+# ---------------------------------------------------------------- 本轮硬化回归
+def test_step_timeout_is_not_retried(runner_env, monkeypatch):
+    """超时可能已经注入动作：即使配置 retry，也不能自动重复执行。"""
+    stub = install_selectors(monkeypatch)
+
+    def slow_resolve(driver, target, timeout_ms=0, poll_interval_ms=350, should_abort=None):
+        time.sleep(0.15)
+        return SimpleNamespace(x=540, y=710, node=stub.node, bounds=[100, 640, 980, 780])
+
+    monkeypatch.setattr(executors, "resolve_target", slow_resolve)
+    script = make_script(
+        [click_step("s1", timeout_ms=100, retry={"count": 1, "interval_ms": 0})]
+    )
+
+    run_id, run = run_script(script)
+
+    assert run["status"] == "failed"
+    started = [
+        event
+        for event in get_events(run_id)
+        if event["type"] == "step_started"
+        and (event["payload"] or {}).get("step_id") == "s1"
+    ]
+    assert len(started) == 1
+
+
+def test_slow_failure_screenshot_is_bounded_and_cancelled(runner_env, monkeypatch):
+    """失败截图不能阻塞主引擎；超时后取消，不产生迟到 artifact。"""
+    stub = install_selectors(monkeypatch)
+    stub.resolve_errors = [executors.TargetNotFound("missing")]
+    runner_env.configure({"engine.failure_screenshot_timeout_ms": 50})
+
+    def slow_screenshot():
+        time.sleep(0.4)
+        return b"\x89PNG\r\n\x1a\nfake"
+
+    monkeypatch.setattr(runner_env.driver, "screenshot", slow_screenshot)
+    script = make_script([click_step("s1", screenshot_on_fail=True)])
+
+    started = time.monotonic()
+    run_id, run = run_script(script)
+    elapsed = time.monotonic() - started
+
+    assert run["status"] == "failed"
+    assert elapsed < 1.0, elapsed
+    time.sleep(0.5)
+    screenshots = [artifact for artifact in get_artifacts(run_id) if artifact.kind == "screenshot"]
+    assert screenshots == []
+
+
+def test_event_bus_failure_does_not_fail_screenshot_step(runner_env, monkeypatch):
+    """事件是旁路：事件总线故障不能把截图节点打成失败。"""
+    from app.events import RunEventBus
+
+    frame_errors: list[BaseException] = []
+
+    def broken_emit(*args, **kwargs):
+        frame_errors.append(RuntimeError("events down"))
+        raise frame_errors[-1]
+
+    monkeypatch.setattr(RunEventBus, "emit", broken_emit)
+    script = make_script([make_step("s1", "screenshot", {"name": "shot"})])
+
+    run_id, run = run_script(script)
+
+    assert run["status"] == "succeeded"
+    assert frame_errors
+    artifacts = [artifact for artifact in get_artifacts(run_id) if artifact.kind == "screenshot"]
+    assert len(artifacts) == 1
+
+
+def test_parent_timeout_stops_deep_grandchild_and_writes_no_late_steps(runner_env, monkeypatch):
+    """3 层嵌套：最外层取消必须让最内层退出，run 结束后不能再补步骤/事件。"""
+    install_selectors(monkeypatch)
+    grandchild_id = insert_script(
+        make_script([wait_step("g1", ms=2000)], name="孙脚本")
+    )
+    child_id = insert_script(
+        make_script(
+            [make_step("c1", "sub_script", {"script_id": grandchild_id})],
+            name="子脚本",
+        )
+    )
+    parent = make_script(
+        [make_step("p1", "sub_script", {"script_id": child_id}, timeout_ms=200)],
+        name="父脚本",
+    )
+
+    run_id, run = run_script(parent, timeout=4)
+
+    assert run["status"] == "failed"
+    assert {step["step_id"] for step in get_steps(run_id)} <= {"p1"}
+    baseline = len(get_steps(run_id))
+    time.sleep(0.35)
+    assert len(get_steps(run_id)) == baseline
+    child_finished = [
+        event
+        for event in get_events(run_id)
+        if event["type"] == "step_finished"
+        and (event["payload"] or {}).get("step_id") in {"c1", "g1"}
+    ]
+    assert child_finished == []
+
+
+def test_child_total_timeout_is_not_swallowed_by_parent_continue(runner_env, monkeypatch):
+    """子脚本里的 total timeout 是 run 级终止，不能被父级 on_fail=continue 吞掉。"""
+    install_selectors(monkeypatch)
+    runner_env.configure({"engine.max_total_ms": 300})
+    child_id = insert_script(make_script([wait_step("c1", ms=1200)], name="子脚本"))
+    parent = make_script(
+        [
+            make_step(
+                "p1",
+                "sub_script",
+                {"script_id": child_id},
+                on_fail={"action": "continue"},
+            ),
+            click_step("p2"),
+        ],
+        name="父脚本",
+    )
+
+    run_id, run = run_script(parent, timeout=5)
+
+    assert run["status"] == "failed"
+    assert run["error"]["code"] == "TOTAL_TIMEOUT"
+    steps = {step["step_id"]: step for step in get_steps(run_id)}
+    assert steps["p1"]["error"]["code"] == "TOTAL_TIMEOUT"
+    assert steps["p2"]["status"] == "skipped"
+
+
+def test_engine_skips_non_queued_run_and_releases_device(runner_env):
+    script = make_script([click_step("s1")])
+    run_id = insert_run(script, status="running")
+
+    engine.start_run(run_id)
+    engine.wait_for_idle(2.0)
+
+    assert get_run(run_id)["status"] == "running"
+    assert ("fake-test", "run", str(run_id)) in runner_env.releases
+
+
+def test_breakpoint_does_not_match_same_id_in_child(runner_env, monkeypatch):
+    """root 断点只匹配 root 节点；子脚本同名 step_id 不能被误暂停。"""
+    install_selectors(monkeypatch)
+    child_id = insert_script(make_script([click_step("s1")], name="子脚本"))
+    parent = make_script(
+        [make_step("p1", "sub_script", {"script_id": child_id})],
+        name="父脚本",
+    )
+    run_id = insert_run(parent, debug={"breakpoints": ["s1"]})
+    engine.start_run(run_id)
+    try:
+        run = wait_run(run_id, timeout=2.0)
+    except Exception:
+        controls.request_stop(run_id)
+        engine.wait_for_idle(2.0)
+        raise
+
+    assert run["status"] == "succeeded"
+    paused = [event for event in get_events(run_id) if event["type"] == "run_paused"]
+    assert paused == []
+
+
+def test_parent_cancel_breaks_child_when_wait(runner_env, monkeypatch):
+    """子脚本正在 when 轮询时，父级超时/取消也必须立刻退出。"""
+    install_selectors(monkeypatch)
+    child_id = insert_script(
+        make_script(
+            [
+                click_step(
+                    "c1",
+                    when=_when(
+                        {
+                            "type": "app",
+                            "state": "foreground",
+                            "package": "definitely.missing",
+                        },
+                        mode="require",
+                        timeout_ms=5000,
+                    ),
+                )
+            ],
+            name="when 子脚本",
+        )
+    )
+    parent = make_script(
+        [make_step("p1", "sub_script", {"script_id": child_id}, timeout_ms=200)],
+        name="父脚本",
+    )
+
+    run_id, run = run_script(parent, timeout=4)
+
+    assert run["status"] == "failed"
+    assert {step["step_id"] for step in get_steps(run_id)} <= {"p1"}
+    child_finished = [
+        event
+        for event in get_events(run_id)
+        if event["type"] == "step_finished"
+        and (event["payload"] or {}).get("step_id") == "c1"
+    ]
+    assert child_finished == []
+
+
+def test_child_when_total_timeout_is_not_swallowed(runner_env, monkeypatch):
+    """when 轮询中的 total timeout 也必须穿透父级 on_fail=continue。"""
+    install_selectors(monkeypatch)
+    runner_env.configure({"engine.max_total_ms": 300})
+    child_id = insert_script(
+        make_script(
+            [
+                click_step(
+                    "c1",
+                    when=_when(
+                        {
+                            "type": "app",
+                            "state": "foreground",
+                            "package": "definitely.missing",
+                        },
+                        mode="require",
+                        timeout_ms=5000,
+                    ),
+                )
+            ],
+            name="when 子脚本",
+        )
+    )
+    parent = make_script(
+        [
+            make_step(
+                "p1",
+                "sub_script",
+                {"script_id": child_id},
+                on_fail={"action": "continue"},
+            ),
+            click_step("p2"),
+        ],
+        name="父脚本",
+    )
+
+    run_id, run = run_script(parent, timeout=5)
+
+    assert run["status"] == "failed"
+    assert run["error"]["code"] == "TOTAL_TIMEOUT"
+    steps = {step["step_id"]: step for step in get_steps(run_id)}
+    assert steps["p1"]["error"]["code"] == "TOTAL_TIMEOUT"
+    assert steps["p2"]["status"] == "skipped"
+
+
+def test_run_override_can_reference_script_variable_in_values(runner_env, monkeypatch):
+    """运行参数/全局面板值里的 {{base}} 会先解析，再作为节点插值值使用。"""
+    stub = install_selectors(monkeypatch)
+    script = make_script(
+        [
+            make_step(
+                "s1",
+                "click",
+                {"target": {"by": "text", "value": "{{greeting}}"}},
+            )
+        ],
+        variables={"base": "alice", "greeting": "hello {{base}}"},
+    )
+
+    run_id, run = run_script(script, variables={"base": "bob"})
+
+    assert run["status"] == "succeeded", run.get("error")
+    assert stub.resolve_calls[0].value == "hello bob"

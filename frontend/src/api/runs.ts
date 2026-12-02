@@ -2,6 +2,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
 import { computed, toValue, type MaybeRefOrGetter } from 'vue'
 
+import { isActiveRunStatus } from '@/lib/runStatus'
 import type { BulkDeleteResult, Run, RunDetail, RunEvent } from '@/types/api'
 
 import { del, get, itemsOf, post, totalOf, type ItemsLike } from './client'
@@ -45,12 +46,6 @@ export interface RunListResult {
 export interface RunEventsResult {
   items: RunEvent[]
   total: number
-}
-
-const ACTIVE_RUN_STATUSES = new Set(['queued', 'running', 'paused', 'stopping'])
-
-export function isActiveRun(status?: string | null): boolean {
-  return status ? ACTIVE_RUN_STATUSES.has(status) : false
 }
 
 export const runKeys = {
@@ -116,7 +111,7 @@ export function useRun(id: MaybeRefOrGetter<number | undefined>) {
     enabled,
     refetchInterval: (query) => {
       const data = query.state.data
-      return data && isActiveRun(data.status) ? 3000 : false
+      return data && isActiveRunStatus(data.status) ? 3000 : false
     },
     staleTime: 1000,
   })

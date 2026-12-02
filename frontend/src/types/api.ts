@@ -12,6 +12,7 @@ export type RunStatus =
   | 'paused'
   | 'stopping'
   | 'succeeded'
+  | 'partial'
   | 'failed'
   | 'aborted'
   | 'stopped'
@@ -235,11 +236,13 @@ export interface ScriptLastRun {
   ended_at: string | null
   created_at: string
   device_serial: string
-  error: { code?: string; message?: string } | null
+  error: { code?: string; message?: string; handled?: boolean; handled_by?: string } | null
   summary: {
     passed_steps?: number
     failed_steps?: number
     skipped_steps?: number
+    handled_failed_steps?: number
+    unhandled_failed_steps?: number
     duration_ms?: number
     total_steps?: number
   } | null
@@ -321,11 +324,13 @@ export interface Run {
   current_step_id: string | null
   step_index: number
   total_steps: number
-  error: { code?: string; message?: string } | null
+  error: { code?: string; message?: string; handled?: boolean; handled_by?: string } | null
   summary: {
     passed_steps?: number
     failed_steps?: number
     skipped_steps?: number
+    handled_failed_steps?: number
+    unhandled_failed_steps?: number
     duration_ms?: number
     total_steps?: number
   } | null
@@ -363,7 +368,7 @@ export interface StepResult {
   started_at: string | null
   ended_at: string | null
   duration_ms: number
-  error: { code?: string; message?: string } | null
+  error: { code?: string; message?: string; handled?: boolean; handled_by?: string } | null
   output: Record<string, unknown> | null
   /** v0.2：条件求值结果（可能位于 output.when 内）。 */
   when?: StepConditionOutcome | null

@@ -11,6 +11,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from .android.resource_id import canonical_resource_id
+
 # ---------------------------------------------------------------- 基础
 
 
@@ -62,6 +64,17 @@ class Target(StrictModel):
     index: int | None = Field(default=0, ge=0)
     x: int | None = None
     y: int | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_resource_id(cls, data: Any) -> Any:
+        """resource_id 只保存本地 ID；兼容清理历史 exact 字段。"""
+        if isinstance(data, dict):
+            data = dict(data)
+            data.pop("resource_id_match", None)
+            if data.get("by") == "resource_id" and isinstance(data.get("value"), str):
+                data["value"] = canonical_resource_id(data["value"])
+        return data
 
     @model_validator(mode="after")
     def _check(self) -> Target:

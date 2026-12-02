@@ -9,6 +9,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import type { HierarchyNode, Target } from '@/types/api'
 import ScreenInspectorSide from './inspector/ScreenInspectorSide.vue'
+import { canonicalResourceId } from './lib/resourceId'
 import {
   boundsText,
   buildInspectorTree,
@@ -650,7 +651,10 @@ const modeHint = computed(() =>
                   <span>text</span><b>{{ tipNode.node.text }}</b>
                 </template>
                 <template v-if="tipNode.node.resource_id">
-                  <span>id</span><b>{{ tipNode.node.resource_id }}</b>
+                  <span>id</span><b>{{ canonicalResourceId(tipNode.node.resource_id) }}</b>
+                  <template v-if="canonicalResourceId(tipNode.node.resource_id) !== tipNode.node.resource_id">
+                    <span>完整 id</span><b>{{ tipNode.node.resource_id }}</b>
+                  </template>
                 </template>
                 <template v-if="tipNode.node.content_desc">
                   <span>desc</span><b>{{ tipNode.node.content_desc }}</b>

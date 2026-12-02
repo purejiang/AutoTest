@@ -24,6 +24,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from .. import config, db, schemas
+from ..android.resource_id import normalize_target_resource_ids
 from ..errors import ApiError, not_found
 from ..logs import logger
 from ..models import Recording, Run, Script, now_iso
@@ -50,6 +51,9 @@ def _read_record(path: Path) -> dict[str, Any] | None:
     if not isinstance(raw, dict) or not raw.get("id"):
         logger.warning("skip script file without id: %s", path)
         return None
+    # 读取时规范化旧脚本的完整 resource-id（宿主包前缀不进入元素身份）。
+    # 不立刻回写文件；用户下次保存时自然落盘为本地 ID。
+    normalize_target_resource_ids(raw.get("data"))
     return raw
 
 
@@ -238,6 +242,7 @@ def _normalize_payload(data: Any, *, name: str, notes: str | None = None) -> dic
     payload.setdefault("notes", "")
     payload.setdefault("schema_version", 1)
     _fold_legacy_retry_defaults(payload)
+    normalize_target_resource_ids(payload)
     return payload
 
 
@@ -410,6 +415,7 @@ def update_script(
         payload["notes"] = str(notes)
     payload.setdefault("schema_version", int(record.get("schema_version") or 1))
     _fold_legacy_retry_defaults(payload)
+    normalize_target_resource_ids(payload)
     _ensure_valid(session, payload)
     record["name"] = target_name
     record["notes"] = str(payload.get("notes") or "")

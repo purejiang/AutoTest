@@ -20,6 +20,7 @@ from datetime import datetime
 from typing import Any
 
 from ..android.driver import KEY_CODES, HierarchyNode
+from ..android.resource_id import canonical_resource_id
 from ..schemas import Target, validate_script
 
 # ---------------------------------------------------------------- 常量（契约 §8 阈值）
@@ -246,7 +247,8 @@ def node_target(node: HierarchyNode | None) -> dict[str, Any] | None:
     )
     for by, value in candidates:
         if value:
-            return {"by": by, "value": str(value), "index": 0}
+            normalized = canonical_resource_id(value) if by == "resource_id" else str(value)
+            return {"by": by, "value": normalized, "index": 0}
     return None
 
 

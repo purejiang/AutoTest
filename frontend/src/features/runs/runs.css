@@ -247,3 +247,7 @@
 .step-row-current {
   --el-table-tr-bg-color: var(--accent-soft);
 }
+
+.handled-kv strong {
+  color: var(--amber);
+}

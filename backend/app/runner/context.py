@@ -14,10 +14,10 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from .. import config
+from ..artifacts import artifact_row, safe_artifact_name
 from ..db import session_scope
 from ..events import RunEventBus
 from ..logs import logger
-from ..models import Artifact
 from ..schemas import ScriptData
 
 if TYPE_CHECKING:
@@ -27,12 +27,19 @@ if TYPE_CHECKING:
 MAX_SUB_DEPTH = 5
 
 _VAR_RE = re.compile(r"\{\{\s*([A-Za-z0-9_.\-]+)\s*\}\}")
-_SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9_.\-]+")
 
 
 # ---------------------------------------------------------------- 异常
 class RunStopped(Exception):
     """stop 请求触发：引擎结束运行，最终状态 stopped。"""
+
+
+class ParentStepCancelled(Exception):
+    """父 sub_script 节点已超时/被强切：子上下文应立刻退出，不再写子步骤结果。
+
+    不继承 RunStopped/RunFailed：父级已经放弃这个 worker，子级不需要生成 summary，
+    也不应把取消当成一次普通步骤失败继续记录。
+    """
 
 
 class StepTimeout(Exception):
@@ -80,6 +87,9 @@ class BudgetExceeded(RunFailed):
 class TotalTimeout(RunFailed):
     def __init__(self, max_total_ms: int) -> None:
         super().__init__("TOTAL_TIMEOUT", f"run exceeded max total active time ({max_total_ms} ms)")
+
+
+PROTECTION_ERROR_CODES: frozenset[str] = frozenset({"TOTAL_TIMEOUT", "MAX_STEPS_EXCEEDED"})
 
 
 class StepAttempt:
@@ -136,6 +146,10 @@ def default_limits() -> dict[str, Any]:
         "default_timeout_ms": int(config.get("engine.default_timeout_ms", 8000) or 8000),
         "step_min_timeout_ms": int(config.get("engine.step_min_timeout_ms", 100) or 100),
         "step_max_timeout_ms": min(int(config.get("engine.step_max_timeout_ms", 600_000) or 600_000), 600_000),
+        "screenshot_timeout_ms": int(config.get("engine.screenshot_timeout_ms", 60_000) or 60_000),
+        "failure_screenshot_timeout_ms": int(
+            config.get("engine.failure_screenshot_timeout_ms", 5_000) or 5_000
+        ),
         "stop_grace_s": 5.0 if grace is None else float(grace),
     }
 
@@ -186,6 +200,9 @@ class RunContext:
             self.on_pause: Callable[[bool], None] | None = None
         self.step_index = 0
         self.current_step_id: str | None = None
+        # 运行内层级地址前缀：root 为空，子上下文为“调用节点地址-”。
+        self._address_prefix: str = ""
+        self.current_node_address: str | None = None
         self.step_timeout_ms: int | None = None
         self._step_deadline: float | None = None
         # 节点级取消：thread-local 保存"本线程正在执行的那次 attempt"，
@@ -205,7 +222,50 @@ class RunContext:
         merged: dict[str, str] = {}
         merged.update({str(k): v for k, v in (self.script.parsed.variables or {}).items()})
         merged.update({str(k): v for k, v in (variables or {}).items()})
-        self.variables: dict[str, str] = merged
+        # 变量值本身也允许引用其他变量（全局/运行参数常写成 {{base}} 这种）。
+        # 节点字段插值仍保持单遍，避免把用户文本里的 {{...}} 无限展开。
+        self.variables: dict[str, str] = self._resolve_variable_values(merged)
+
+    def _resolve_variable_values(self, raw: dict[str, str]) -> dict[str, str]:
+        """解析变量值里的 ``{{other}}``；未知/循环引用保留字面量并告警。
+
+        只在运行开始时做一次递归解析，节点字段插值仍由 ``interpolate`` 单遍完成。
+        这样 ``globals.full = "{{user}}/x"`` 可以引用同一次运行里的脚本变量/其他覆盖。
+        """
+        resolved: dict[str, str] = {}
+        resolving: set[str] = set()
+        warned: set[str] = set()
+
+        def warn(kind: str, name: str, detail: str) -> None:
+            if name in warned:
+                return
+            warned.add(name)
+            logger.warning("variable %s %s %s", name, kind, detail)
+
+        def resolve(name: str) -> str:
+            if name in resolved:
+                return resolved[name]
+            if name in resolving:
+                warn("cycle", name, "detected; keeping literal reference")
+                return "{{" + name + "}}"
+            if name not in raw:
+                warn("unknown", name, "referenced by another variable")
+                return "{{" + name + "}}"
+            resolving.add(name)
+            try:
+                value = str(raw[name])
+                out = _VAR_RE.sub(
+                    lambda match: resolve(match.group(1)),
+                    value,
+                )
+            finally:
+                resolving.remove(name)
+            resolved[name] = out
+            return out
+
+        for key in raw:
+            resolve(key)
+        return {key: resolved[key] for key in raw}
 
     # ------------------------------------------------------------ 基本信息
     @property
@@ -234,7 +294,14 @@ class RunContext:
         )
         child.on_pause = self.on_pause
         child.debug = self.debug
+        child._address_prefix = (
+            f"{self.current_node_address}-" if self.current_node_address else ""
+        )
         return child
+
+    def node_address(self, index: int) -> str:
+        """运行内 1-based 层级地址：root 为 ``1``，子节点为 ``父地址-本地序号``。"""
+        return f"{self._address_prefix}{int(index) + 1}"
 
     def node_path(self) -> list[str]:
         """当前执行节点从 root 起的 sub_script 节点 id 链（root 节点为 ``[id]``）。
@@ -253,7 +320,12 @@ class RunContext:
 
     # ------------------------------------------------------------ 事件
     def emit(self, type: str, payload: dict[str, Any] | None = None) -> int:
-        return RunEventBus.emit(self.run_id, type, payload or {})
+        """事件是旁路：落库/广播失败不能反过来让节点失败。"""
+        try:
+            return RunEventBus.emit(self.run_id, type, payload or {})
+        except Exception:  # noqa: BLE001 - 事件总线故障不能污染执行结果
+            logger.exception("failed to emit %s for run %s", type, self.run_id)
+            return 0
 
     # ------------------------------------------------------------ 停止 / 暂停
     def should_stop(self) -> bool:
@@ -266,14 +338,29 @@ class RunContext:
         """传给 selectors 的 should_abort：stop / 节点超时 / 引擎强切都尽快打断轮询。"""
         return self.should_stop() or self.step_expired() or self.step_cancelled()
 
+    def cancelled_by_ancestor(self) -> bool:
+        """任一祖先 sub_script 节点超时/被强切。
+
+        不能只看直接父级：3/4 层嵌套时最外层取消必须让最内层也退出，否则父 run 已经
+        结束、子线程还在继续写 StepResult/事件。
+        """
+        ctx: RunContext | None = self.parent
+        while ctx is not None:
+            if ctx._step_cancel.is_set():
+                return True
+            ctx = ctx.parent
+        return False
+
     def step_cancelled(self) -> bool:
-        """本次节点尝试是否已被引擎取消（超时/stop 强切），或父上下文已取消。"""
+        """本次节点尝试是否已被引擎取消（超时/stop 强切），或任一祖先已取消。"""
         token = getattr(self._attempt_local, "token", None)
         if token is not None and token.cancelled.is_set():
             return True
         if self._step_cancel.is_set():
             return True
-        return bool(self._inherited_cancel is not None and self._inherited_cancel.is_set())
+        if self._inherited_cancel is not None and self._inherited_cancel.is_set():
+            return True
+        return self.cancelled_by_ancestor()
 
     def bind_attempt(self, attempt: StepAttempt) -> None:
         """节点执行线程启动时绑定本次 attempt 的取消令牌（thread-local）。"""
@@ -302,9 +389,11 @@ class RunContext:
         self._active_attempt = None
 
     def ensure_actionable(self) -> None:
-        """注入设备前的最后一道检查：stop / 超时 / 引擎强切后不再产生新动作。"""
+        """注入设备前的最后一道检查：stop / 父级取消 / 超时 / 强切后不再产生新动作。"""
         if self.should_stop():
             raise RunStopped("stop requested")
+        if self.cancelled_by_ancestor():
+            raise ParentStepCancelled("parent step cancelled")
         if self.step_cancelled() or self.step_expired():
             raise StepTimeout("step cancelled before action")
 
@@ -322,13 +411,27 @@ class RunContext:
             while not control.pause_event.is_set():
                 if control.stop_event.is_set():
                     raise RunStopped("stop requested while paused")
+                if self.cancelled_by_ancestor():
+                    raise ParentStepCancelled("parent step cancelled while paused")
                 control.pause_event.wait(0.25)
             if control.stop_event.is_set():
                 raise RunStopped("stop requested while paused")
+            if self.cancelled_by_ancestor():
+                raise ParentStepCancelled("parent step cancelled while paused")
         finally:
             if end_pause_wait(control):
                 self.mark_pause_ended()
                 self._notify_pause(False)
+
+    def raise_if_interrupted(self) -> None:
+        """stop / 父级取消 / 当前节点取消或超时 / 总超时，统一抛对应异常。"""
+        if self.should_stop():
+            raise RunStopped("stop requested")
+        if self.cancelled_by_ancestor():
+            raise ParentStepCancelled("parent step cancelled")
+        if self._step_deadline is not None and (self.step_cancelled() or self.step_expired()):
+            raise StepTimeout("step cancelled during wait")
+        self.check_total_timeout()
 
     def _notify_pause(self, entered: bool) -> None:
         callback = self.on_pause
@@ -340,15 +443,13 @@ class RunContext:
             logger.exception("pause listener failed run=%s", self.run_id)
 
     def sleep_interruptible(self, ms: int) -> None:
-        """分片 ≤200ms 的可打断 sleep：stop 立即抛 RunStopped，pause 期间阻塞。"""
+        """分片 ≤200ms 的可打断 sleep：stop/父级取消/节点取消/总超时都尽快退出。"""
         remaining = max(0, int(ms or 0))
         if remaining <= 0:
-            if self.should_stop():
-                raise RunStopped("stop requested")
+            self.raise_if_interrupted()
             return
         while remaining > 0:
-            if self.should_stop():
-                raise RunStopped("stop requested")
+            self.raise_if_interrupted()
             self.wait_if_paused()
             chunk = min(remaining, 200)
             if self.controls is not None:
@@ -356,8 +457,7 @@ class RunContext:
             else:
                 time.sleep(chunk / 1000.0)
             remaining -= chunk
-            if self.should_stop():
-                raise RunStopped("stop requested")
+            self.raise_if_interrupted()
 
     # ------------------------------------------------------------ 三环度量
     def mark_pause_started(self) -> None:
@@ -436,9 +536,31 @@ class RunContext:
         return target
 
     # ------------------------------------------------------------ 截图产物
-    def save_screenshot(self, name: str, step_result_id: int | None = None) -> dict[str, Any]:
-        """driver.screenshot() → artifacts/run_<id>/xxx.png + artifacts 行 + screenshot 事件。"""
-        safe = _SAFE_NAME_RE.sub("_", str(name or "screenshot")).strip("_")[:80] or "screenshot"
+    def save_screenshot(
+        self,
+        name: str,
+        step_result_id: int | None = None,
+        *,
+        force: bool = False,
+        step_id: str | None = None,
+        node_address: str | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
+        """driver.screenshot() → artifacts/run_<id>/xxx.png + artifacts 行 + screenshot 事件。
+
+        ``force=False`` 时，超时/停止后返回的迟到截图不落盘；``force=True`` 仅供引擎
+        在节点失败后记录失败现场（此时 attempt 已取消）。失败现场线程会显式传
+        ``step_id/node_address/cancel_event``，避免主循环进入下一节点后字段串台。
+        """
+        if cancel_event is not None and cancel_event.is_set():
+            raise StepTimeout("screenshot cancelled before capture")
+        if not force:
+            self.ensure_actionable()
+        raw_name = str(name or "screenshot")
+        address = self.current_node_address or "" if node_address is None else node_address
+        step_id = self.current_step_id if step_id is None else step_id
+        label = f"{address}_{raw_name}" if address else raw_name
+        safe = safe_artifact_name(label, "screenshot")
         shared = self._shared
         with shared.lock:
             shared.screenshot_seq += 1
@@ -449,22 +571,32 @@ class RunContext:
         path = run_dir / filename
 
         raw = self.driver.screenshot()
+        # 设备调用期间节点可能已超时/被停止，或失败现场线程已超时：迟到截图直接丢弃。
+        if cancel_event is not None and cancel_event.is_set():
+            raise StepTimeout("screenshot cancelled after capture")
+        if not force:
+            self.ensure_actionable()
         if not isinstance(raw, (bytes, bytearray)) or not bytes(raw).startswith(b"\x89PNG\r\n\x1a\n"):
             raise RuntimeError("invalid screenshot data returned by driver")
         data = bytes(raw)
+        if cancel_event is not None and cancel_event.is_set():
+            raise StepTimeout("screenshot cancelled before write")
         path.write_bytes(data)
 
         artifact_id: int | None = None
         try:
             with session_scope() as session:
-                artifact = Artifact(
+                artifact = artifact_row(
                     run_id=self.run_id,
                     step_result_id=step_result_id,
                     kind="screenshot",
                     name=safe,
-                    path=str(path),
+                    path=path,
                     size=len(data),
-                    meta={"step_id": self.current_step_id},
+                    meta={
+                        "step_id": step_id,
+                        "node_address": address,
+                    },
                 )
                 session.add(artifact)
                 session.flush()
@@ -474,6 +606,11 @@ class RunContext:
 
         self.emit(
             "screenshot",
-            {"artifact_id": artifact_id, "step_id": self.current_step_id, "name": safe},
+            {
+                "artifact_id": artifact_id,
+                "step_id": step_id,
+                "node_address": address,
+                "name": safe,
+            },
         )
         return {"artifact_id": artifact_id, "name": safe, "path": str(path), "size": len(data)}

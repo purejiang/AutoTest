@@ -115,6 +115,7 @@ describe('runProgress', () => {
 describe('status meta', () => {
   it('maps known run / step statuses and keeps unknown labels', () => {
     expect(runStatusMeta('succeeded')).toEqual({ label: '成功', tone: 'green' })
+    expect(runStatusMeta('partial')).toEqual({ label: '部分通过', tone: 'amber' })
     expect(runStatusMeta('weird')).toEqual({ label: 'weird', tone: 'gray' })
     expect(runStatusMeta()).toEqual({ label: '未知', tone: 'gray' })
     expect(stepStatusMeta('failed')).toEqual({ label: '失败', tone: 'red' })
@@ -132,6 +133,7 @@ describe('status meta', () => {
     expect(isActiveRunStatus('paused')).toBe(true)
     expect(isActiveRunStatus('succeeded')).toBe(false)
     expect(isTerminalRunStatus('succeeded')).toBe(true)
+    expect(isTerminalRunStatus('partial')).toBe(true)
     expect(isTerminalRunStatus('running')).toBe(false)
   })
 })
@@ -140,6 +142,7 @@ describe('run events', () => {
   it('picks tone by event type and payload', () => {
     expect(runEventTone('step_finished', { status: 'failed' })).toBe('red')
     expect(runEventTone('step_finished', { status: 'passed' })).toBe('green')
+    expect(runEventTone('run_finished', { status: 'partial' })).toBe('amber')
     expect(runEventTone('assert_result', { passed: false })).toBe('red')
     expect(runEventTone('when_result', { met: false })).toBe('amber')
     expect(runEventTone('unknown')).toBe('gray')

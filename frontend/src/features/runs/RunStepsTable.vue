@@ -13,6 +13,11 @@ import {
   stepStatusMeta,
   stepWaitMs,
 } from '@/lib/format'
+import {
+  artifactDisplayName,
+  groupArtifactsByStep,
+  isImageArtifact,
+} from '@/lib/artifacts'
 import ImageViewer from '@/components/ImageViewer.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import TreeGuides from '@/components/TreeGuides.vue'
@@ -33,16 +38,17 @@ const outcomeMap = computed(
 const waitMap = computed(() => new Map(props.steps.map((step) => [step.id, stepWaitMs(step)] as const)))
 
 // 节点证据：失败 logcat / 域名抓包 / 截图都按 step_result_id 关联到节点。
-const artifactsByStep = computed(() => {
-  const map = new Map<number, Artifact[]>()
-  for (const artifact of props.artifacts ?? []) {
-    if (artifact.step_result_id === null || artifact.step_result_id === undefined) continue
-    const list = map.get(artifact.step_result_id) ?? []
-    list.push(artifact)
-    map.set(artifact.step_result_id, list)
-  }
-  return map
-})
+const artifactsByStep = computed(() => groupArtifactsByStep(props.artifacts ?? []))
+const hasRunLogcat = computed(() =>
+  (props.artifacts ?? []).some(
+    (artifact) => artifact.kind === 'logcat' && artifact.step_result_id == null,
+  ),
+)
+const hasRunNetwork = computed(() =>
+  (props.artifacts ?? []).some(
+    (artifact) => artifact.kind === 'network' && artifact.step_result_id == null,
+  ),
+)
 
 function evidenceFor(step: StepResult): Artifact[] {
   return artifactsByStep.value.get(step.id) ?? []
@@ -53,15 +59,7 @@ function hrefOf(artifact: Artifact): string | null {
 }
 
 function nameOf(artifact: Artifact): string {
-  return artifact.name || artifact.path.split(/[\\/]/).pop() || String(artifact.id)
-}
-
-// 截图类证据在当前页用蒙版查看（其余日志/域名文件仍是新标签打开）。
-const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i
-
-function isImageArtifact(artifact: Artifact): boolean {
-  const href = hrefOf(artifact)
-  return artifact.kind === 'screenshot' || Boolean(href && IMAGE_EXT_RE.test(href))
+  return artifactDisplayName(artifact)
 }
 
 const evidencePreview = ref<{ urls: string[]; index: number } | null>(null)
@@ -140,13 +138,20 @@ function rowClassName({ row }: { row: ResultStepRow }): string {
               </template>
             </div>
           </template>
+          <div
+            v-if="!evidenceFor(row).length && (row.status === 'failed' || row.status === 'error') && (hasRunLogcat || hasRunNetwork)"
+            class="hint"
+            style="margin: 4px 0 2px"
+          >
+            失败现场已并入运行级{{ hasRunLogcat && hasRunNetwork ? '日志/域名' : hasRunLogcat ? '日志' : '域名' }}，报告中按节点时间窗归类。
+          </div>
           <div class="hint" style="margin-bottom: 4px; margin-top: 8px">节点输出 output</div>
           <pre class="pre-block">{{ row.output ? prettyJson(row.output) : '（无 output）' }}</pre>
         </div>
       </template>
     </el-table-column>
-    <el-table-column label="#" width="40">
-      <template #default="{ $index }">{{ $index + 1 }}</template>
+    <el-table-column label="#" width="58">
+      <template #default="{ row }"><span class="mono small">{{ row.address }}</span></template>
     </el-table-column>
     <el-table-column label="节点" min-width="190">
       <template #default="{ row }">
@@ -165,9 +170,10 @@ function rowClassName({ row }: { row: ResultStepRow }): string {
         </div>
       </template>
     </el-table-column>
-    <el-table-column label="状态" width="76">
+    <el-table-column label="状态" width="112">
       <template #default="{ row }">
         <StatusTag :tone="stepStatusMeta(row.status).tone">{{ stepStatusMeta(row.status).label }}</StatusTag>
+        <StatusTag v-if="row.error?.handled" tone="amber" style="margin-left: 2px">已忽略</StatusTag>
       </template>
     </el-table-column>
     <el-table-column label="条件 / 等待" width="124">

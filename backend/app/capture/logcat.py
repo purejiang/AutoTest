@@ -27,12 +27,12 @@ from pathlib import Path
 from typing import Any
 
 from .. import config
+from ..artifacts import artifact_row, safe_serial
 from ..db import session_scope
 from ..errors import ApiError
 from ..logs import logger
-from ..models import Artifact, now_iso
+from ..models import now_iso
 
-_SAFE_RE = re.compile(r"[^A-Za-z0-9_.-]+")
 _ACTIVE: dict[str, LogcatCapture] = {}
 # serial -> 最近一次 stop 的摘要（status 在无活跃采集时仍可返回保存路径）
 _LAST: dict[str, dict[str, Any]] = {}
@@ -42,9 +42,6 @@ _LINE_LIMIT = 5000
 _LINE_PID = re.compile(r"^\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d{3}\s+(\d+)\b")
 _LINE_PID_PAREN = re.compile(r"^\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d{3}.*?\(\s*(\d+)\s*\)")
 
-
-def _safe_serial(serial: str) -> str:
-    return _SAFE_RE.sub("_", str(serial or "")) or "device"
 
 
 # ================================================================ 子进程 / 驱动兜底
@@ -269,14 +266,14 @@ class LogcatCapture:
         self._stop_event.clear()
         self._thread = threading.Thread(
             target=self._read_loop,
-            name=f"logcat-{_safe_serial(self.serial)}",
+            name=f"logcat-{safe_serial(self.serial)}",
             daemon=True,
         )
         self._thread.start()
         if self.packages:
             self._pid_thread = threading.Thread(
                 target=self._pid_loop,
-                name=f"logcat-pids-{_safe_serial(self.serial)}",
+                name=f"logcat-pids-{safe_serial(self.serial)}",
                 daemon=True,
             )
             self._pid_thread.start()
@@ -369,7 +366,7 @@ class LogcatCapture:
         directory = config.artifacts_dir() / "logcat"
         directory.mkdir(parents=True, exist_ok=True)
         timestamp = time.strftime("%Y%m%d_%H%M%S", time.localtime())
-        path = directory / f"logcat_{_safe_serial(self.serial)}_{timestamp}.log"
+        path = directory / f"logcat_{safe_serial(self.serial)}_{timestamp}.log"
         try:
             path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
         except OSError as exc:  # pragma: no cover - 磁盘异常
@@ -378,12 +375,12 @@ class LogcatCapture:
         try:
             with session_scope() as db:
                 db.add(
-                    Artifact(
+                    artifact_row(
                         run_id=self.run_id,
                         step_result_id=None,
                         kind="logcat",
                         name=f"logcat {self.serial}",
-                        path=str(path),
+                        path=path,
                         size=path.stat().st_size,
                         meta={
                             "serial": self.serial,
@@ -393,7 +390,6 @@ class LogcatCapture:
                             "started_by_run": self.started_by_run,
                             "package": self.package,
                         },
-                        created_at=now_iso(),
                     )
                 )
         except Exception as exc:  # pragma: no cover - 落库失败不丢文件

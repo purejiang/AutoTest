@@ -22,7 +22,7 @@ from datetime import datetime
 from typing import Any
 
 from ..android.selectors import TargetNotFound, select_node
-from .context import RunStopped
+from .context import ParentStepCancelled, RunStopped
 
 _UNSET = object()
 
@@ -272,6 +272,9 @@ def wait_condition_tree(
         ctx.wait_if_paused()
         if ctx.should_stop():
             raise RunStopped("stop requested while evaluating when condition")
+        if ctx.cancelled_by_ancestor():
+            raise ParentStepCancelled("parent step cancelled while evaluating when condition")
+        ctx.check_total_timeout()
 
         snapshot = ConditionSnapshot(ctx.driver)
         now = now_fn() if now_fn is not None else local_now()
