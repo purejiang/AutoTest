@@ -1,0 +1,408 @@
+/* ==========================================================================
+   AutoTest v0.3.0 · 应用外壳（rail / topbar / content / statusbar）
+   基线：docs/mockups/v0.3.0/index.html 第 4 节。
+   约束：这里只放外壳与外壳相关的通用控件；页面样式仍留在各 feature。
+   ========================================================================== */
+
+.app-shell {
+  display: grid;
+  grid-template-columns: var(--rail) minmax(0, 1fr);
+  min-height: 100vh;
+  background: var(--bg);
+}
+
+/* ------------------------------------------------------------------ rail */
+.rail {
+  position: sticky;
+  top: 0;
+  z-index: 45;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 10px 8px;
+  background: var(--bg-2);
+  border-right: 1px solid var(--line);
+  overflow: hidden;
+}
+
+.brand {
+  width: 38px;
+  height: 38px;
+  flex: none;
+  margin-bottom: 12px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: linear-gradient(150deg, #9a8bff 0%, #5b45d6 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 6px 18px -6px var(--accent-glow);
+  cursor: pointer;
+  transition: transform var(--d1) var(--ease-out);
+}
+
+.brand:active {
+  transform: scale(0.97);
+}
+
+.brand-mark {
+  display: flex;
+  align-items: flex-end;
+  gap: 2.5px;
+  height: 16px;
+}
+
+.brand-mark i {
+  display: block;
+  width: 3px;
+  border-radius: 2px;
+  background: #fff;
+}
+
+.brand-mark i:nth-child(1) {
+  height: 8px;
+  opacity: 0.72;
+}
+
+.brand-mark i:nth-child(2) {
+  height: 16px;
+}
+
+.brand-mark i:nth-child(3) {
+  height: 11px;
+  opacity: 0.86;
+}
+
+.nav {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  width: 100%;
+}
+
+.nav-item {
+  position: relative;
+  width: 60px;
+  height: 54px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  transition:
+    color var(--d1) var(--ease-out),
+    background var(--d1) var(--ease-out),
+    transform var(--d1) var(--ease-out);
+}
+
+.nav-item .signal-ic {
+  width: 18px;
+  height: 18px;
+}
+
+.nav-item:hover {
+  color: var(--ink-2);
+  background: var(--panel-2);
+}
+
+.nav-item.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.nav-item.active::before {
+  content: '';
+  position: absolute;
+  left: -8px;
+  top: 15px;
+  bottom: 15px;
+  width: 2.5px;
+  border-radius: 0 3px 3px 0;
+  background: var(--accent);
+}
+
+.nav-item:active {
+  transform: scale(0.97);
+}
+
+.rail-foot {
+  margin-top: auto;
+  display: flex;
+  justify-content: center;
+  width: 100%;
+}
+
+.rail-ver {
+  width: 44px;
+  padding-top: 9px;
+  border-top: 1px solid var(--line-soft);
+  text-align: center;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--muted);
+  letter-spacing: 0.02em;
+  cursor: default;
+}
+
+/* ---------------------------------------------------------------- topbar */
+.work {
+  min-width: 0;
+}
+
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  height: var(--top);
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0 14px 0 18px;
+  background: var(--bg-2);
+  border-bottom: 1px solid var(--line);
+}
+
+/* 顶栏底部一条很淡的强调渐变，和镜像台形成同一个视觉语言 */
+.topbar::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 1px;
+  background: var(--glow-line);
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.crumb {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: var(--muted-2);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+.crumb-sep {
+  color: var(--panel-4);
+}
+
+.crumb strong {
+  color: var(--ink-2);
+  font-weight: 550;
+}
+
+.cmdk {
+  margin: 0 auto;
+  width: min(360px, 32vw);
+  height: 30px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--muted-2);
+  font-size: 12px;
+  cursor: pointer;
+  transition:
+    border-color var(--d1) var(--ease-out),
+    background var(--d1) var(--ease-out);
+}
+
+.cmdk:hover {
+  border-color: var(--line-strong);
+  background: var(--panel-2);
+  color: var(--muted);
+}
+
+.cmdk kbd {
+  margin-left: auto;
+}
+
+kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-bottom-color: var(--line-strong);
+  border-radius: 4px;
+  background: var(--panel-2);
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--muted-2);
+}
+
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+/* --------------------------------------------------------------- content */
+.content {
+  padding: 18px 22px calc(26px + var(--status));
+  max-width: var(--content-max);
+  margin: 0 auto;
+  min-height: calc(100vh - var(--top));
+}
+
+/* 控制台：贴边、吃满剩余高度（固定底栏高度由页面自己扣） */
+.content.is-fill {
+  max-width: none;
+  padding: 10px 12px calc(10px + var(--status));
+}
+
+/* ------------------------------------------------------------- statusbar */
+.statusbar {
+  position: fixed;
+  left: var(--rail);
+  right: 0;
+  bottom: 0;
+  z-index: 45;
+  height: var(--status);
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 0 14px;
+  border-top: 1px solid var(--line);
+  background: var(--bg-2);
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--muted-2);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.sb-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sb-item.truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sb-sep {
+  width: 1px;
+  height: 10px;
+  flex: none;
+  background: var(--line);
+}
+
+.sb-run b {
+  overflow: hidden;
+  color: var(--ink-2);
+  font-weight: 600;
+  text-overflow: ellipsis;
+}
+
+.sb-run.is-running b {
+  color: var(--accent);
+}
+
+.statusbar .dot {
+  width: 5px;
+  height: 5px;
+  box-shadow: none;
+}
+
+.sb-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+}
+
+.sb-btn:hover {
+  color: var(--ink);
+}
+
+.push {
+  margin-left: auto;
+}
+
+/* --------------------------------------------------------------- responsive */
+@media (max-width: 900px) {
+  .rail {
+    padding: 8px 4px;
+  }
+
+  .nav-item {
+    width: 48px;
+    height: 46px;
+  }
+
+  .nav-item span {
+    display: none;
+  }
+
+  .rail-ver {
+    display: none;
+  }
+
+  .content {
+    padding: 14px 14px calc(24px + var(--status));
+  }
+
+  .cmdk {
+    width: min(280px, 38vw);
+  }
+
+  .statusbar {
+    gap: 10px;
+    padding: 0 10px;
+  }
+}
+
+@media (max-width: 640px) {
+  .topbar {
+    gap: 8px;
+    padding: 0 8px;
+  }
+
+  .crumb {
+    font-size: 11px;
+  }
+
+  .crumb strong {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cmdk {
+    display: none;
+  }
+}

@@ -25,6 +25,22 @@
 - 往 feature css 迁样式前：脚本核对每类只被对应 feature 使用；迁完在构建产物里 grep 关键选择器，
   并检查没有和 `styles/index.css` 重复定义。跨 feature 复用的类（如 `pre-block`、`kv`）留在全局。
 
+### 1.1 v0.3 设计基线（Signal）
+
+- 样式分层：`styles/tokens.css`（颜色/尺寸/圆角/动效 + Element Plus 变量派生）→
+  `styles/shell.css`（`.rail/.topbar/.content/.statusbar` 外壳）→ `styles/index.css`
+  （reset、共享类、EP 覆写）。**页面/组件样式仍写在 scoped style 或 feature css 里**。
+- 颜色一律用 token；旧变量名（`--surface`/`--line-2`/`--green`）只是别名，新代码不要再用。
+- 图标用 `components/SignalIcon.vue` + `SignalSprite.vue`（原型 `#i-*` 全量）；外壳/工具条不再混用
+  `@element-plus/icons-vue`，页面内旧图标按阶段替换。
+- 外壳：`layouts/AppLayout.vue`（rail/topbar/内容区）+ `components/AppStatusBar.vue`（数据）+
+  `StatusBarView.vue`（纯展示，可单测）。状态栏固定 `--status`（26px），页面用变量扣高度，不要写死。
+- 命令面板：`components/CommandPalette.vue` + `commandPalette.ts`（纯逻辑）。⌘K/Ctrl+K 是唯一入口；
+  动作用 `{ kind: 'navigate' | 'theme' }` 描述，命令里不直接写路由调用。
+- 10px 字号只允许出现在等宽元信息（状态栏、导航标签、type tag）；正文保持 11–13px。
+- 深色是主值：新增颜色先加到 `tokens.css` 的 `html.dark`，再补 `:root` 浅色镜像；禁止在组件里写
+  `html.dark .xxx` 补丁（镜像台/日志等始终深色的区域除外，需注释说明）。
+
 ## 2. 组件规模与拆分
 
 - 单文件超过 ~400 行（template + script + style）时，优先按「职责」拆子组件或 composable；
@@ -37,7 +53,7 @@
 
 ## 3. 样式
 
-- 颜色/圆角/阴影/间距优先用 `:root` token；禁止在 scoped 样式里新增裸色值
+- 颜色/圆角/阴影/间距优先用 `:root` token（v0.3 定义在 `styles/tokens.css`）；禁止在 scoped 样式里新增裸色值
   （代码块、日志、始终深色的镜像舞台/叠加层除外，需注释说明）。
 - 深浅主题必须同时成立：不要写 `html.dark .xxx { background: #... }` 补丁；
   正确做法是组件用 token，深色由 token 值切换。

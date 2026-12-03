@@ -3,19 +3,19 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#f2f4f7" />
+    <meta name="theme-color" content="#0a0c10" />
     <title>AutoTest · Android 自动化测试</title>
     <script>
       // 主题尽早生效，避免刷新时先闪一帧浅色再切深色。
-      // 常量与 src/composables/useTheme.ts 的 THEME_COLOR_* 保持一致。
+      // 常量与 src/composables/useTheme.ts 的 THEME_COLOR_* 保持一致；默认深色。
       try {
-        var choice = localStorage.getItem('autotest.theme') || 'light'
+        var choice = localStorage.getItem('autotest.theme') || 'dark'
         var dark =
           choice === 'dark' ||
           (choice === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
         document.documentElement.classList.toggle('dark', dark)
         var meta = document.querySelector('meta[name="theme-color"]')
-        if (meta) meta.setAttribute('content', dark ? '#0f151d' : '#f2f4f7')
+        if (meta) meta.setAttribute('content', dark ? '#0a0c10' : '#f1f3f6')
       } catch (error) {}
     </script>
   </head>

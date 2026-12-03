@@ -35,6 +35,21 @@ export function formatRelative(value?: string | null): string {
   return d.isValid() ? d.fromNow() : String(value)
 }
 
+// ---------------------------------------------------------------- 设备
+
+/**
+ * 设备展示名：品牌 + 型号，缺失时退回 serial。
+ * v0.3 起状态栏先用；其余调用点按各自阶段逐步收口，避免 5 份同款拼接逻辑漂移。
+ */
+export function deviceLabel(device: {
+  brand?: string | null
+  model?: string | null
+  serial?: string | null
+}): string {
+  const name = [device.brand, device.model].filter(Boolean).join(' ')
+  return name || String(device.serial || '') || '未命名设备'
+}
+
 // ---------------------------------------------------------------- 数值
 
 /** 实时耗时：整秒、MM:SS（<1h）或 H:MM:SS；空值显示 —。 */

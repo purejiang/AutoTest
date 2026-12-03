@@ -10,8 +10,8 @@ export type ResolvedTheme = 'light' | 'dark'
 
 export const THEME_STORAGE_KEY = 'autotest.theme'
 // 与 index.html 的 boot script 保持一致：浅/深主题对应的浏览器地址栏颜色。
-const THEME_COLOR_LIGHT = '#f2f4f7'
-const THEME_COLOR_DARK = '#0f151d'
+const THEME_COLOR_LIGHT = '#f1f3f6'
+const THEME_COLOR_DARK = '#0a0c10'
 
 const media =
   typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -19,14 +19,15 @@ const media =
     : null
 
 function readTheme(): ThemeChoice {
-  if (typeof window === 'undefined') return 'light'
+  // v0.3 起未选择过主题的新用户默认深色（Signal 深色优先）。
+  if (typeof window === 'undefined') return 'dark'
   try {
     const stored = window.localStorage.getItem(THEME_STORAGE_KEY)
     if (stored === 'light' || stored === 'dark' || stored === 'system') return stored
   } catch {
     // 隐私模式/禁用 storage 时按默认处理
   }
-  return 'light'
+  return 'dark'
 }
 
 function resolve(choice: ThemeChoice, systemDark: boolean): ResolvedTheme {

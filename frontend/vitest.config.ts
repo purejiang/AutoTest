@@ -16,6 +16,9 @@ export default defineConfig({
   },
   test: {
     environment: 'happy-dom',
+    // happy-dom 的创建是单测主要耗时（默认每文件一次，约 55% 时间）。
+    // vmThreads 保留 per-file 隔离但复用环境：实测 65.8s -> 9.6s，253 用例全过。
+    pool: 'vmThreads',
     include: ['src/**/*.test.ts'],
     restoreMocks: true,
     unstubGlobals: true,

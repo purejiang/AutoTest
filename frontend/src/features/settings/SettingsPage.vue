@@ -295,7 +295,8 @@ onBeforeRouteLeave(async () => {
 /* ---- 未保存操作条 */
 .savebar {
   position: sticky;
-  bottom: 12px;
+  /* 固定状态栏高 26px，操作条要停在它上面 */
+  bottom: calc(12px + var(--status));
   z-index: 10;
   display: flex;
   align-items: center;

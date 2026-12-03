@@ -1,56 +1,28 @@
 <script setup lang="ts">
-import { computed, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Moon, Sunny } from '@element-plus/icons-vue'
 
 import { setAuthToken } from '@/api/client'
-import { useHealth, useSettings } from '@/api/settings'
+import { useSettings } from '@/api/settings'
 import { useTheme } from '@/composables/useTheme'
-import { formatDateTime } from '@/lib/format'
+import AppStatusBar from '@/components/AppStatusBar.vue'
+import CommandPalette from '@/components/CommandPalette.vue'
+import SignalIcon from '@/components/SignalIcon.vue'
 import { NAV_ITEMS } from '@/navigation'
 
 const APP_VERSION = __APP_VERSION__
-const APP_COMMIT = __APP_COMMIT__
 
 const route = useRoute()
 const router = useRouter()
 const { resolvedTheme, toggleTheme } = useTheme()
 
 const settingsQuery = useSettings()
-const healthQuery = useHealth()
 
 watch(
   () => settingsQuery.data.value?.effective?.['security.token'],
   (value) => setAuthToken(typeof value === 'string' ? value : ''),
   { immediate: true },
 )
-
-const health = computed(() => healthQuery.data.value)
-const healthOk = computed(() => Boolean(health.value) && !healthQuery.isError.value)
-
-const healthLines = computed<string[]>(() => {
-  const data = health.value
-  const frontendBuild = (() => {
-    try {
-      return formatDateTime(__APP_BUILD_TIME__)
-    } catch {
-      return __APP_BUILD_TIME__
-    }
-  })()
-  if (!data) {
-    return ['后端未连接：请确认 127.0.0.1:8787 已启动']
-  }
-  return [
-    `状态：${data.status}`,
-    `后端版本：${data.version} · 提交 ${data.build?.commit ?? '未知'}${data.build?.dirty ? ' (+未提交改动)' : ''}`,
-    `前端版本：${APP_VERSION} · 提交 ${APP_COMMIT} · 构建 ${frontendBuild}`,
-    `存储：${data.db}`,
-    `adb：${data.adb?.path ?? '—'} ${data.adb?.version ?? ''}`,
-    `配置文件：${data.config_file ?? '—'}`,
-    `脚本目录：${data.scripts_dir ?? '—'}`,
-    `数据目录：${data.data_dir}`,
-  ]
-})
 
 const activeNav = computed(() => {
   if (route.path.startsWith('/scripts') || route.path.startsWith('/runs')) return '/scripts'
@@ -63,58 +35,58 @@ const breadcrumb = computed<string[]>(() => {
   const meta = route.meta.breadcrumb
   const items = Array.isArray(meta) ? meta.map((item) => String(item)) : []
   if (route.name === 'scripts' && route.query.tab === 'runs') return ['脚本', '运行记录']
-  if (items.length > 0) return items
-  return ['控制台']
+  return items.length > 0 ? items : ['控制台']
 })
+
+const paletteOpen = ref(false)
 
 function navigate(path: string): void {
   if (route.path !== path) void router.push(path)
 }
 
-function openHealth(): void {
-  void router.push({ path: '/settings', query: { tab: 'about' } })
+const themeLabel = computed(() => (resolvedTheme.value === 'dark' ? '切换到浅色主题' : '切换到深色主题'))
+
+function onKeydown(event: KeyboardEvent): void {
+  if (event.key.toLowerCase() !== 'k' || !(event.metaKey || event.ctrlKey)) return
+  // 弹窗/抽屉打开时 layer 在 Element Plus 蒙版之下，先不抢快捷键。
+  if (document.querySelector('.el-overlay')) return
+  event.preventDefault()
+  paletteOpen.value = !paletteOpen.value
 }
+
+onMounted(() => window.addEventListener('keydown', onKeydown))
+onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 </script>
 
 <template>
   <div class="app-shell">
     <aside class="rail">
-      <div class="brand">
-        <span class="brand-mark">AT</span>
-        <span class="brand-text">
-          <span class="brand-name">AutoTest</span>
-          <span class="brand-version">v{{ APP_VERSION }}</span>
-        </span>
-      </div>
+      <button
+        type="button"
+        class="brand"
+        aria-label="AutoTest 控制台"
+        title="AutoTest 控制台"
+        @click="navigate('/console')"
+      >
+        <span class="brand-mark" aria-hidden="true"><i /><i /><i /></span>
+      </button>
+
       <nav class="nav" aria-label="主导航">
         <button
           v-for="item in NAV_ITEMS"
           :key="item.path"
           type="button"
           :class="['nav-item', { active: activeNav === item.path }]"
+          :aria-current="activeNav === item.path ? 'page' : undefined"
           @click="navigate(item.path)"
         >
-          <el-icon :size="15"><component :is="item.icon" /></el-icon>
+          <SignalIcon :name="item.icon" />
           <span>{{ item.label }}</span>
         </button>
       </nav>
+
       <div class="rail-foot">
-        <el-tooltip placement="right-end" popper-class="health-tooltip">
-          <template #content>
-            <div v-for="(line, index) in healthLines" :key="index" class="health-tooltip-line">
-              {{ line }}
-            </div>
-          </template>
-          <button
-            type="button"
-            class="rail-health"
-            :aria-label="healthOk ? '后端正常，查看健康信息' : '后端离线，查看健康信息'"
-            @click="openHealth"
-          >
-            <span class="dot" :class="healthOk ? 'online' : 'offline'" />
-            <span class="rail-health-label">{{ healthOk ? '正常' : '后端离线' }}</span>
-          </button>
-        </el-tooltip>
+        <span class="rail-ver" :title="`AutoTest v${APP_VERSION}`">v{{ APP_VERSION }}</span>
       </div>
     </aside>
 
@@ -123,33 +95,45 @@ function openHealth(): void {
         <div class="crumb">
           <span>AutoTest</span>
           <template v-for="(item, index) in breadcrumb" :key="`${item}-${index}`">
-            <span class="crumb-sep">›</span>
+            <span class="crumb-sep">/</span>
             <strong v-if="index === breadcrumb.length - 1">{{ item }}</strong>
             <span v-else>{{ item }}</span>
           </template>
         </div>
-        <div class="top-actions">
-          <el-tooltip
-            :content="resolvedTheme === 'dark' ? '切换到浅色主题' : '切换到深色主题'"
-            placement="bottom"
+
+        <button
+          type="button"
+          class="cmdk"
+          aria-keyshortcuts="Meta+K Control+K"
+          @click="paletteOpen = true"
+        >
+          <SignalIcon name="search" :size="14" />
+          <span>搜索脚本、运行、设备…</span>
+          <kbd>⌘K</kbd>
+        </button>
+
+        <div class="topbar-right">
+          <button
+            type="button"
+            class="icon-btn theme-btn"
+            :aria-label="themeLabel"
+            :title="themeLabel"
+            @click="toggleTheme"
           >
-            <button
-              type="button"
-              class="icon-btn theme-btn"
-              :aria-label="resolvedTheme === 'dark' ? '切换到浅色主题' : '切换到深色主题'"
-              @click="toggleTheme"
-            >
-              <el-icon :size="16"><Sunny v-if="resolvedTheme === 'dark'" /><Moon v-else /></el-icon>
-            </button>
-          </el-tooltip>
+            <SignalIcon :name="resolvedTheme === 'dark' ? 'sun' : 'moon'" />
+          </button>
         </div>
       </header>
 
-      <main class="content">
+      <main class="content" :class="{ 'is-fill': route.meta.fill === true }">
         <RouterView v-slot="{ Component }">
           <component :is="Component" :key="route.path" />
         </RouterView>
       </main>
+
+      <AppStatusBar @open-palette="paletteOpen = true" />
     </div>
+
+    <CommandPalette v-model:open="paletteOpen" />
   </div>
 </template>

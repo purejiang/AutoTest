@@ -1,0 +1,251 @@
+/* ==========================================================================
+   AutoTest v0.3.0 · Signal 设计令牌（唯一颜色/字号/圆角/动效来源）
+   基线：docs/mockups/v0.3.0/index.html 的 :root / html[data-theme=dark|light]。
+   约定：
+   - 深色是主值（html.dark），浅色是同一套 token 的镜像（:root）。
+   - 旧变量名（--surface / --line-2 / --green …）保留为别名：现有页面 scoped
+     样式不改也能跟着换肤；新代码只用新名字。
+   - Element Plus 变量在此统一派生，组件层不要另写一套颜色。
+   ========================================================================== */
+
+:root {
+  color-scheme: light;
+
+  /* ---- 字体 / 圆角 / 动效 ---- */
+  --font:
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei',
+    sans-serif;
+  --mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+  --r-xs: 4px;
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 12px;
+  --r-xl: 16px;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --d1: 120ms;
+  --d2: 180ms;
+  --d3: 260ms;
+
+  /* ---- 外壳尺寸 ---- */
+  --rail: 76px;
+  --top: 52px;
+  --status: 26px;
+  --content-max: 1320px;
+
+  /* ---- 阶段（始终深色） ---- */
+  --stage: #07080a;
+  --stage-grid: rgba(255, 255, 255, 0.045);
+
+  /* ---- 浅色镜像 ---- */
+  --bg: #f1f3f6;
+  --bg-2: #f8f9fb;
+  --panel: #ffffff;
+  --panel-2: #f7f8fa;
+  --panel-3: #eef1f5;
+  --panel-4: #e5e9ef;
+  --line: #e0e5ec;
+  --line-soft: #edf0f4;
+  --line-strong: #cfd6e0;
+  --ink: #0f1722;
+  --ink-2: #364152;
+  --muted: #5b6779;
+  --muted-2: #7c8798;
+
+  --accent: #6a56e0;
+  --accent-hover: #5a46d2;
+  --accent-fill: #6a56e0;
+  --accent-fill-hover: #5b47d1;
+  --accent-soft: rgba(106, 86, 224, 0.09);
+  --accent-line: rgba(106, 86, 224, 0.28);
+  --accent-glow: rgba(106, 86, 224, 0.25);
+
+  --pass: #0a8f5c;
+  --pass-soft: rgba(10, 143, 92, 0.09);
+  --warn: #a16207;
+  --warn-soft: rgba(161, 98, 7, 0.1);
+  --warn-line: rgba(161, 98, 7, 0.28);
+  --fail: #c82b2b;
+  --fail-soft: rgba(200, 43, 43, 0.08);
+  --info: #0b6bcb;
+  --info-soft: rgba(11, 107, 203, 0.08);
+
+  --input: #ffffff;
+  --shadow-1: 0 1px 2px rgba(16, 24, 40, 0.04);
+  --shadow-2: 0 20px 50px -16px rgba(16, 24, 40, 0.28);
+  --scrim: rgba(16, 24, 40, 0.32);
+  --glow-line: linear-gradient(90deg, rgba(106, 86, 224, 0.55), rgba(106, 86, 224, 0));
+
+  /* ---- 旧变量别名（v0.2 页面仍在使用；新代码不要新增） ---- */
+  --surface: var(--panel);
+  --surface-2: var(--panel-2);
+  --surface-3: var(--panel-3);
+  --surface-hover: var(--panel-2);
+  --surface-alt: var(--bg-2);
+  --line-2: var(--line-strong);
+  --line-faint: var(--line-soft);
+  --green: var(--pass);
+  --green-soft: var(--pass-soft);
+  --amber: var(--warn);
+  --amber-soft: var(--warn-soft);
+  --amber-line: var(--warn-line);
+  --amber-ink: var(--warn);
+  --red: var(--fail);
+  --red-soft: var(--fail-soft);
+  --cyan: var(--info);
+  --cyan-soft: var(--info-soft);
+  --violet: var(--accent);
+  --violet-soft: var(--accent-soft);
+  --pre-ink: var(--ink-2);
+  --accent-ink: var(--accent);
+  --accent-ink-soft: var(--muted);
+  --shadow-sm: var(--shadow-1);
+  --shadow-md: var(--shadow-2);
+  --radius: var(--r-md);
+  --radius-sm: var(--r-sm);
+  --rail-bg: var(--bg-2);
+  --rail-ink: var(--muted);
+  --rail-ink-strong: var(--ink-2);
+  --rail-ink-muted: var(--muted-2);
+  --rail-hover: var(--panel-2);
+  --rail-active-bg: var(--accent-soft);
+  --rail-active-ink: var(--accent);
+  --rail-line: var(--line);
+  --tab-active-bg: var(--panel);
+  --tab-active-ink: var(--ink);
+  --tab-active-border: var(--line-strong);
+  --tab-active-shadow: var(--shadow-1);
+
+  /* ---- Element Plus（浅色） ---- */
+  --el-color-primary: var(--accent);
+  --el-color-primary-light-3: #9789e9;
+  --el-color-primary-light-5: #b4aaf0;
+  --el-color-primary-light-7: #d2ccf6;
+  --el-color-primary-light-8: #e1ddf9;
+  --el-color-primary-light-9: #f0eefc;
+  --el-color-primary-dark-2: #5b47d1;
+  --el-color-success: var(--pass);
+  --el-color-success-light-9: var(--pass-soft);
+  --el-color-warning: var(--warn);
+  --el-color-warning-light-9: var(--warn-soft);
+  --el-color-danger: var(--fail);
+  --el-color-danger-light-9: var(--fail-soft);
+  --el-color-error: var(--fail);
+  --el-color-error-light-9: var(--fail-soft);
+  --el-color-info: var(--info);
+  --el-color-info-light-9: var(--info-soft);
+  --el-text-color-primary: var(--ink);
+  --el-text-color-regular: var(--ink-2);
+  --el-text-color-secondary: var(--muted);
+  --el-text-color-placeholder: var(--muted-2);
+  --el-text-color-disabled: var(--muted-2);
+  --el-border-color: var(--line-strong);
+  --el-border-color-light: var(--line);
+  --el-border-color-lighter: var(--line-soft);
+  --el-border-color-extra-light: var(--line-soft);
+  --el-fill-color: var(--panel-3);
+  --el-fill-color-light: var(--panel-2);
+  --el-fill-color-lighter: var(--panel-2);
+  --el-fill-color-extra-light: var(--panel);
+  --el-fill-color-dark: var(--panel-3);
+  --el-fill-color-darker: var(--panel-4);
+  --el-fill-color-blank: var(--panel);
+  --el-bg-color: var(--panel);
+  --el-bg-color-page: var(--bg);
+  --el-bg-color-overlay: var(--panel);
+  --el-mask-color: var(--scrim);
+  --el-box-shadow-light: var(--shadow-2);
+  --el-box-shadow: var(--shadow-2);
+  --el-border-radius-base: 6px;
+  --el-border-radius-small: 5px;
+  --el-font-size-base: 13px;
+}
+
+html.dark {
+  color-scheme: dark;
+
+  /* ---- 深色主值（Signal 仪器台） ---- */
+  --bg: #0a0c10;
+  --bg-2: #0c0f14;
+  --panel: #10141a;
+  --panel-2: #151a21;
+  --panel-3: #1b212a;
+  --panel-4: #232b36;
+  --line: #222a34;
+  --line-soft: #1a2029;
+  --line-strong: #303a47;
+  --ink: #e8ecf2;
+  --ink-2: #b3bdcb;
+  --muted: #85909f;
+  --muted-2: #626d7c;
+
+  --accent: #9283f7;
+  --accent-hover: #a99cf9;
+  --accent-fill: #6d59e6;
+  --accent-fill-hover: #7d6bf0;
+  --accent-soft: rgba(146, 131, 247, 0.13);
+  --accent-line: rgba(146, 131, 247, 0.34);
+  --accent-glow: rgba(146, 131, 247, 0.35);
+
+  --pass: #43d99a;
+  --pass-soft: rgba(67, 217, 154, 0.12);
+  --warn: #f2b34c;
+  --warn-soft: rgba(242, 179, 76, 0.13);
+  --warn-line: rgba(242, 179, 76, 0.35);
+  --fail: #ff6e6e;
+  --fail-soft: rgba(255, 110, 110, 0.12);
+  --info: #5cb8ff;
+  --info-soft: rgba(92, 184, 255, 0.12);
+
+  --input: #0b0e13;
+  --shadow-1: 0 1px 0 rgba(255, 255, 255, 0.03) inset;
+  --shadow-2: 0 24px 60px -18px rgba(0, 0, 0, 0.85);
+  --scrim: rgba(4, 6, 9, 0.62);
+  --glow-line: linear-gradient(90deg, rgba(146, 131, 247, 0.7), rgba(146, 131, 247, 0));
+
+  /* 别名无需重复：html.dark 与 :root 是同一元素，var() 在计算值阶段取覆盖后的原始 token。 */
+
+  /* ---- Element Plus（深色） ---- */
+  --el-color-primary: var(--accent);
+  --el-color-primary-light-3: #4f42a6;
+  --el-color-primary-light-5: #3c327b;
+  --el-color-primary-light-7: #282350;
+  --el-color-primary-light-8: #1e1b3b;
+  --el-color-primary-light-9: #141425;
+  --el-color-primary-dark-2: var(--accent-hover);
+  --el-color-success: var(--pass);
+  --el-color-success-light-9: var(--pass-soft);
+  --el-color-warning: var(--warn);
+  --el-color-warning-light-9: var(--warn-soft);
+  --el-color-danger: var(--fail);
+  --el-color-danger-light-9: var(--fail-soft);
+  --el-color-error: var(--fail);
+  --el-color-error-light-9: var(--fail-soft);
+  --el-color-info: var(--info);
+  --el-color-info-light-9: var(--info-soft);
+  --el-text-color-primary: var(--ink);
+  --el-text-color-regular: var(--ink-2);
+  --el-text-color-secondary: var(--muted);
+  --el-text-color-placeholder: var(--muted-2);
+  --el-text-color-disabled: var(--muted-2);
+  --el-border-color: var(--line-strong);
+  --el-border-color-light: var(--line);
+  --el-border-color-lighter: var(--line-soft);
+  --el-border-color-extra-light: var(--line-soft);
+  --el-fill-color: var(--panel-3);
+  --el-fill-color-light: var(--panel-2);
+  --el-fill-color-lighter: var(--panel-2);
+  --el-fill-color-extra-light: var(--panel);
+  --el-fill-color-dark: var(--panel-3);
+  --el-fill-color-darker: var(--panel-4);
+  --el-fill-color-blank: var(--panel);
+  --el-bg-color: var(--panel);
+  --el-bg-color-page: var(--bg);
+  --el-bg-color-overlay: var(--panel);
+  --el-mask-color: var(--scrim);
+  --el-box-shadow-light: var(--shadow-2);
+  --el-box-shadow: var(--shadow-2);
+  --el-border-radius-base: 6px;
+  --el-border-radius-small: 5px;
+  --el-font-size-base: 13px;
+}

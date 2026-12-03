@@ -20,7 +20,8 @@ const routes: RouteRecordRaw[] = [
         path: 'console',
         name: 'console',
         component: ConsolePage,
-        meta: { title: '控制台', breadcrumb: ['控制台'] },
+        // fill：内容区不加外层内边距，由控制台自己贴边吃满剩余高度（v0.3 三栏布局的基础）。
+        meta: { title: '控制台', breadcrumb: ['控制台'], fill: true },
       },
       // 旧链接兼容：设备页由控制台替代。
       { path: 'devices', redirect: '/console' },

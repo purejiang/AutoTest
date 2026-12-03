@@ -102,8 +102,23 @@ export function useActiveRun(
   })
 }
 
-export function useRun(id: MaybeRefOrGetter<number | undefined>) {
-  const resolved = computed(() => toValue(id))
+/**
+ * 全局活跃运行（不带 serial）：状态栏用。
+ * 与 useActiveRun 分开是因为后者在没选设备时禁用；状态栏要跨页面反映真实执行状态。
+ */
+export function useGlobalActiveRun(options: { enabled?: MaybeRefOrGetter<boolean> } = {}) {
+  return useQuery({
+    queryKey: [...runKeys.all, 'active', 'global'] as const,
+    queryFn: ({ signal }) => get<{ run: Run | null }>('/runs/active', { signal }),
+    enabled: computed(() => toValue(options.enabled ?? true)),
+    refetchInterval: 5000,
+    staleTime: 0,
+    // 状态栏轮询：离线时由状态栏显示「后端离线」，不再叠加全局 toast。
+    meta: { suppressError: true },
+  })
+}
+
+export function useRun(id: MaybeRefOrGetter<number | undefined>) {  const resolved = computed(() => toValue(id))
   const enabled = computed(() => typeof resolved.value === 'number' && Number.isFinite(resolved.value))
   return useQuery({
     queryKey: computed(() => runKeys.detail(resolved.value ?? 0)),

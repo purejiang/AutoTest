@@ -338,7 +338,8 @@ function openConnect(): void {
   grid-template-columns: minmax(0, 1fr) 384px;
   gap: 12px;
   align-items: stretch;
-  height: calc(100vh - var(--top) - 40px);
+  /* 内容区已按 fill 贴边（上下各 10px），这里再扣掉固定底栏，避免压住状态栏 */
+  height: calc(100vh - var(--top) - var(--status) - 20px);
   min-height: 620px;
 }
 
