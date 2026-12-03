@@ -11,8 +11,22 @@ from app.android.driver import CommandResult, FakeDriver
 from app.android.screen import ScreenRecorder, create_screen_recorder, screenshot_png
 from app.errors import ApiError
 
-# 最小合法 mp4 结构：ftyp 头 + 尾部 moov（ScreenRecorder 会校验）
-MP4_BYTES = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 100 + b"moov" + b"\x00" * 16
+def _mp4_box(kind: bytes, payload: bytes) -> bytes:
+    """构造一个顶层 mp4 box（size + type + payload）。"""
+    return (8 + len(payload)).to_bytes(4, "big") + kind + payload
+
+
+def _mp4_bytes(moov_payload: bytes = b"\x00" * 1024) -> bytes:
+    """最小合法 mp4 结构：ftyp 头 + mdat + 文件尾 moov（ScreenRecorder 会校验）。"""
+    return (
+        _mp4_box(b"ftyp", b"mp42" + b"\x00" * 8)
+        + _mp4_box(b"mdat", b"\x00" * 100)
+        + _mp4_box(b"moov", moov_payload)
+    )
+
+
+# 最小合法 mp4（ftyp + mdat + moov）
+MP4_BYTES = _mp4_bytes()
 
 
 class FakeAdb:
@@ -166,6 +180,14 @@ def test_screen_recorder_start_stop(fake_adb: FakeAdb) -> None:
     assert path.read_bytes() == MP4_BYTES
 
 
+def test_screen_recorder_start_with_size(fake_adb: FakeAdb) -> None:
+    recorder = ScreenRecorder("fake-serial")
+    recorder.start("sized", bit_rate=4_000_000, time_limit_s=30, size=(575, 1280))
+    start = [cmd for cmd in fake_adb.shell_calls if "screenrecord --bit-rate" in cmd][0]
+    assert "--size 574x1280" in start  # 奇数宽度向下取偶
+    recorder.stop()
+
+
 def test_screen_recorder_conflicts(fake_adb: FakeAdb) -> None:
     recorder = ScreenRecorder("fake-serial")
     with pytest.raises(ApiError) as excinfo:
@@ -241,6 +263,42 @@ def test_screen_recorder_natural_end(fake_adb: FakeAdb) -> None:
     path, size = recorder.stop()
     assert size == len(MP4_BYTES)
     assert not any(cmd.startswith("kill -INT ") for cmd in fake_adb.shell_calls)
+
+
+def test_looks_like_mp4_accepts_large_moov(tmp_path) -> None:
+    """回归：moov 距文件尾 >64KB 的长录制不能被误判为损坏（本机 ~100s 即超过）。"""
+    path = tmp_path / "long.mp4"
+    path.write_bytes(_mp4_bytes(b"\x00" * (96 * 1024)))
+    assert screen._looks_like_mp4(path) is True
+
+
+def test_looks_like_mp4_accepts_moov_before_mdat(tmp_path) -> None:
+    """moov 在文件头（faststart）同样有效。"""
+    path = tmp_path / "faststart.mp4"
+    path.write_bytes(
+        _mp4_box(b"ftyp", b"mp42" + b"\x00" * 8)
+        + _mp4_box(b"moov", b"\x00" * 2048)
+        + _mp4_box(b"mdat", b"\x00" * 4096)
+    )
+    assert screen._looks_like_mp4(path) is True
+
+
+def test_looks_like_mp4_rejects_truncated_file(tmp_path) -> None:
+    path = tmp_path / "truncated.mp4"
+    data = _mp4_bytes()
+    path.write_bytes(data[: len(data) - 30])  # moov 不完整
+    assert screen._looks_like_mp4(path) is False
+
+
+def test_screen_recorder_keeps_large_moov(fake_adb: FakeAdb) -> None:
+    """长录制 stop 后分段应保留（旧实现会因尾部窗口过小删除文件）。"""
+    fake_adb.pull_bytes = _mp4_bytes(b"\x00" * (96 * 1024))
+    recorder = ScreenRecorder("fake-serial")
+    recorder.start("long", 4_000_000, 176)
+    path, size = recorder.stop()
+    assert size == len(fake_adb.pull_bytes)
+    assert path.exists()
+    assert list((fake_adb.artifacts / "screenrecord").glob("*.mp4")) == [path]
 
 
 def test_screen_recorder_invalid_mp4_removed(fake_adb: FakeAdb) -> None:

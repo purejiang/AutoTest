@@ -256,12 +256,21 @@ def list_scripts(
     query: str | None = None,
     limit: int = 50,
     offset: int = 0,
+    origin_recording_id: str | None = None,
 ) -> dict[str, Any]:
-    """GET /api/scripts：name/notes 模糊匹配，items 带 step_count，total 为命中总数。"""
+    """GET /api/scripts：name/notes 模糊匹配，items 带 step_count，total 为命中总数。
+
+    origin_recording_id：只看某次录制生成的脚本（同一录制可多次生成多个脚本）。
+    """
     limit = max(1, min(int(limit), MAX_LIMIT))
     offset = max(0, int(offset))
     text = (query or "").strip().casefold()
     records = _records()
+    origin = str(origin_recording_id or "").strip()
+    if origin:
+        records = [
+            record for record in records if str(record.get("origin_recording_id") or "") == origin
+        ]
     if text:
         records = [
             record

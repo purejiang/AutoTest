@@ -295,6 +295,32 @@ class U2Driver:
             {"serial": self.serial},
         )
 
+    def screenshot_jpeg(self, quality: int = 80) -> bytes:
+        """录制预览用的快速 JPEG（u2 jsonrpc takeScreenshot），比全量 PNG 快一个数量级。
+
+        实测（无线 ADB、1200x2670）：约 0.3-0.5s / 150KB，而 `screencap -p` 全量 PNG
+        在游戏画面下要 2-5s / 1.5-4.4MB。预览只需要能看清界面，用 q80 JPEG。
+        """
+        device = self._device()
+        try:
+            image = device.screenshot(format="pillow")
+            buffer = io.BytesIO()
+            image.save(buffer, format="JPEG", quality=max(40, min(int(quality), 95)))
+            raw = buffer.getvalue()
+        except Exception as exc:  # noqa: BLE001 - 统一为设备不可用
+            raise ApiError(
+                "DEVICE_UNAVAILABLE",
+                f"screenshot_jpeg failed on {self.serial}: {exc}",
+                {"serial": self.serial},
+            ) from exc
+        if not isinstance(raw, (bytes, bytearray)) or not bytes(raw).startswith(b"\xff\xd8"):
+            raise ApiError(
+                "DEVICE_UNAVAILABLE",
+                f"screenshot_jpeg returned invalid JPEG on {self.serial}",
+                {"serial": self.serial},
+            )
+        return bytes(raw)
+
     # ------------------------------------------------------------ 输入动作
     # ------------------------------------------------------------ 注入（adb first）
     # 为什么不用 u2 的 click/swipe/press：uiautomator2 服务端在注入后会同步等「界面空闲」，

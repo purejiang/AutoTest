@@ -36,8 +36,11 @@ _MOOV_SETTLE_S = 0.3
 # SIGINT / SIGTERM 后等待进程退出的上限
 _STOP_GRACE_S = 3.0
 _TERM_GRACE_S = 2.0
-# 校验 mp4 时扫描尾部找 moov 的字节数
-_MOOV_SCAN_BYTES = 64 * 1024
+# 校验 mp4 时兜底扫描尾部的字节数。screenrecord 单段上限 170s，实测 moov 远小于 1MB；
+# 这里给足余量，正常路径不依赖它（见 _looks_like_mp4 的顶层 box 遍历）。
+_MOOV_SCAN_BYTES = 4 * 1024 * 1024
+# 顶层 box 链遍历的最大个数：正常 mp4 只有 ftyp/mdat/moov 等少数几个 box
+_MAX_TOP_LEVEL_BOXES = 64
 _POLL_INTERVAL_S = 0.1
 # 启动后等 pid 出现的上限
 _LAUNCH_PID_WAIT_S = 0.5
@@ -144,8 +147,17 @@ class ScreenRecorder:
         return self._device_path
 
     # ------------------------------------------------------------ 生命周期
-    def start(self, name: str = "", bit_rate: int = 8_000_000, time_limit_s: int = 180) -> None:
-        """开始录制（设备端后台 screenrecord）；已有进行中的录制 -> ``CONFLICT``。"""
+    def start(
+        self,
+        name: str = "",
+        bit_rate: int = 8_000_000,
+        time_limit_s: int = 180,
+        size: tuple[int, int] | None = None,
+    ) -> None:
+        """开始录制（设备端后台 screenrecord）；已有进行中的录制 -> ``CONFLICT``。
+
+        size=(w,h) 时追加 ``--size w x h``（录制画质设置用）；None = 设备原生分辨率。
+        """
         try:
             bit_rate = int(bit_rate)
             time_limit_s = int(time_limit_s)
@@ -153,6 +165,19 @@ class ScreenRecorder:
             raise ApiError("INVALID_ARGUMENT", f"invalid screenrecord args: {exc}") from exc
         if bit_rate <= 0:
             raise ApiError("INVALID_ARGUMENT", "bit_rate must be > 0", {"bit_rate": bit_rate})
+        if size is not None:
+            try:
+                width, height = int(size[0]), int(size[1])
+            except (TypeError, ValueError, IndexError) as exc:
+                raise ApiError("INVALID_ARGUMENT", f"invalid screenrecord size: {exc}") from exc
+            if width < 2 or height < 2:
+                raise ApiError(
+                    "INVALID_ARGUMENT",
+                    "screenrecord size must be >= 2x2",
+                    {"size": [width, height]},
+                )
+            # 编码器通常要求偶数尺寸
+            size = (width - width % 2, height - height % 2)
         if time_limit_s <= 0:
             raise ApiError("INVALID_ARGUMENT", "time_limit_s must be > 0", {"time_limit_s": time_limit_s})
         if time_limit_s > SCREENRECORD_MAX_TIME_LIMIT_S:
@@ -179,7 +204,7 @@ class ScreenRecorder:
             local_path = self._new_local_path(name)
             local_path.parent.mkdir(parents=True, exist_ok=True)
             started_at = time.monotonic()
-            pid = self._launch(device_path, bit_rate, time_limit_s)
+            pid = self._launch(device_path, bit_rate, time_limit_s, size)
             if pid is None:
                 self._cleanup_device_file(device_path)
                 self._pkill_int()
@@ -196,13 +221,14 @@ class ScreenRecorder:
             self._time_limit_s = time_limit_s
             self._name = name
             logger.info(
-                "screenrecord started serial=%s pid=%s device_path=%s local_path=%s bit_rate=%s limit=%ss",
+                "screenrecord started serial=%s pid=%s device_path=%s local_path=%s bit_rate=%s limit=%ss size=%s",
                 self.serial,
                 pid,
                 device_path,
                 local_path,
                 bit_rate,
                 time_limit_s,
+                size,
             )
 
     def stop(self) -> tuple[Path, int]:
@@ -224,6 +250,9 @@ class ScreenRecorder:
                 adb.pull_file(self.serial, device_path, local_path, timeout_s=60)
                 size = local_path.stat().st_size if local_path.exists() else 0
                 if size <= 0 or not _looks_like_mp4(local_path):
+                    logger.warning(
+                        "screenrecord produced invalid mp4: %s size=%s", local_path, size
+                    )
                     raise ApiError(
                         "DEVICE_UNAVAILABLE",
                         f"screenrecord produced invalid mp4: {local_path}",
@@ -249,9 +278,16 @@ class ScreenRecorder:
         return local_path, size
 
     # ------------------------------------------------------------ 启动
-    def _launch(self, device_path: str, bit_rate: int, time_limit_s: int) -> int | None:
+    def _launch(
+        self,
+        device_path: str,
+        bit_rate: int,
+        time_limit_s: int,
+        size: tuple[int, int] | None = None,
+    ) -> int | None:
         """设备端后台起 screenrecord，尽量拿到 pid；失败返回 None。"""
-        record = f"screenrecord --bit-rate {bit_rate} --time-limit {time_limit_s} {device_path}"
+        size_arg = f" --size {size[0]}x{size[1]}" if size else ""
+        record = f"screenrecord --bit-rate {bit_rate}{size_arg} --time-limit {time_limit_s} {device_path}"
         commands = [
             f"nohup {record} >/dev/null 2>&1 & echo $!",
             f"{record} >/dev/null 2>&1 & echo $!",
@@ -404,7 +440,13 @@ def _parse_pid(stdout: str) -> int | None:
 
 
 def _looks_like_mp4(path: Path) -> bool:
-    """校验是"已正常收尾"的 mp4：有 ftyp 头且尾部能找到 moov box。"""
+    """校验是"已正常收尾"的 mp4：有 ftyp 头且能找到 moov box。
+
+    screenrecord 把 moov 写在文件尾，且 moov 大小随录制时长增长（本机实测
+    11.5s ≈ 8KB、54.7s ≈ 37KB），历史实现只在文件末尾 64KB 里找 moov，
+    约 100s 后就会把完整的长录制误判为损坏。这里改为遍历顶层 box 链
+    （只 seek 读 box 头，成本与文件大小无关）；链结构异常时再用尾部扫描兜底。
+    """
     try:
         size = path.stat().st_size
         if size < 16:
@@ -413,9 +455,61 @@ def _looks_like_mp4(path: Path) -> bool:
             header = handle.read(16)
             if header[4:8] != b"ftyp":
                 return False
-            handle.seek(max(0, size - _MOOV_SCAN_BYTES))
-            tail = handle.read()
-        return b"moov" in tail
+            if _has_top_level_moov(handle, size):
+                return True
+            return _tail_has_complete_moov(handle, size)
     except OSError as exc:
         logger.warning("cannot validate mp4 %s: %s", path, exc)
         return False
+
+
+def _has_top_level_moov(handle: Any, size: int) -> bool:
+    """按顶层 box 链跳读，找到完整落在文件内的 moov 即返回 True。
+
+    只读 box 头（8 字节，64 位 largesize 为 16 字节），支持 moov 在前或在后、
+    size=0（延伸到文件尾）。box 越界/尺寸非法时返回 False，交给尾部兜底。
+    """
+    offset = 0
+    for _ in range(_MAX_TOP_LEVEL_BOXES):
+        if offset + 8 > size:
+            return False
+        handle.seek(offset)
+        raw = handle.read(16)
+        if len(raw) < 8:
+            return False
+        box_size = int.from_bytes(raw[0:4], "big")
+        box_type = raw[4:8]
+        header_size = 8
+        if box_size == 1:
+            if len(raw) < 16:
+                return False
+            box_size = int.from_bytes(raw[8:16], "big")
+            header_size = 16
+        elif box_size == 0:
+            box_size = size - offset
+        if box_size < header_size:
+            return False
+        if offset + box_size > size:  # 声明尺寸越界：文件被截断
+            return False
+        if box_type == b"moov":
+            return True
+        offset += box_size
+    return False
+
+
+def _tail_has_complete_moov(handle: Any, size: int) -> bool:
+    """兜底：在文件尾部窗口里找"声明尺寸正好到文件尾"的 moov box。
+
+    只接受完整到 EOF 的 moov（screenrecord 总是最后写 moov），避免把
+    截断在 moov 头部的坏文件误判为有效。
+    """
+    start = max(0, size - _MOOV_SCAN_BYTES)
+    handle.seek(start)
+    tail = handle.read()
+    index = tail.rfind(b"moov")
+    if index < 4:
+        return False
+    declared = int.from_bytes(tail[index - 4 : index], "big")
+    if declared < 8:
+        return False
+    return start + index - 4 + declared == size

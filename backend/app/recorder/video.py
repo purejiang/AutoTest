@@ -159,23 +159,21 @@ class RecordingVideo:
                 if reason is not None:
                     self.meta["status"] = reason
                     break
+                screen = self._probe_screen() or self._screen
+                if screen:
+                    self._screen = screen
                 recorder = ScreenRecorder(self.serial)
                 try:
-                    recorder.start(
-                        name=f"{self.recording_id}-seg{self._segment_index:03d}",
-                        bit_rate=int(config.get("recording.video_bit_rate") or 4_000_000),
-                        time_limit_s=self.segment_seconds + 6,
-                    )
+                    target = self._start_segment(recorder, screen)
                 except Exception as exc:  # noqa: BLE001
                     self.meta["status"] = "failed"
                     self.meta["error"] = f"segment {self._segment_index} start failed: {exc}"
                     logger.warning("recording video segment start failed: %s", exc)
                     break
+                video_screen = list(target) if target else list(screen) if screen else None
                 with self._lock:
                     self._current = recorder
                 started = _now_ms()
-                if self._screen is None:
-                    self._screen = self._probe_screen()
                 while not self._stop.is_set() and not self._paused.is_set():
                     elapsed = time.monotonic()
                     _ = elapsed
@@ -185,7 +183,7 @@ class RecordingVideo:
                         break
                     self._wake.wait(_WAIT_S)
                     self._wake.clear()
-                if not self._finish_segment(recorder, started):
+                if not self._finish_segment(recorder, started, video_screen):
                     if self.meta["status"] not in ("paused",):
                         self.meta["status"] = "partial"
                     if self.meta["error"] is None:
@@ -237,7 +235,64 @@ class RecordingVideo:
                 pass
         return None
 
-    def _finish_segment(self, recorder: Any, started_ms: int) -> bool:
+    def _start_segment(self, recorder: Any, screen: list[int] | None) -> tuple[int, int] | None:
+        """启动一段；带自定义尺寸失败时自动回退原生分辨率再试一次。"""
+        bit_rate = int(config.get("recording.video_bit_rate") or 4_000_000)
+        name = f"{self.recording_id}-seg{self._segment_index:03d}"
+        target = self._target_size(screen)
+        try:
+            recorder.start(
+                name=name,
+                bit_rate=bit_rate,
+                time_limit_s=self.segment_seconds + 6,
+                size=target,
+            )
+            return target
+        except Exception:  # noqa: BLE001 - 尺寸可能不被编码器接受，回退原生
+            if target is None:
+                raise
+            logger.warning(
+                "recording video size %s rejected, retry native: %s",
+                target,
+                self.recording_id,
+                exc_info=True,
+            )
+            self.meta["size_fallback"] = True
+            recorder.start(
+                name=name,
+                bit_rate=bit_rate,
+                time_limit_s=self.segment_seconds + 6,
+                size=None,
+            )
+            return None
+
+    def _target_size(self, screen: list[int] | None) -> tuple[int, int] | None:
+        """按 settings recording.video_size 的长边上限算偶数尺寸；None = 原生。"""
+        raw = str(config.get("recording.video_size") or "original").strip().lower()
+        if raw in ("", "original", "0"):
+            return None
+        try:
+            edge = int(raw)
+        except ValueError:
+            return None
+        if edge <= 0 or not screen or len(screen) < 2:
+            return None
+        width, height = int(screen[0]), int(screen[1])
+        if width < 2 or height < 2:
+            return None
+        long_edge = max(width, height)
+        if long_edge <= edge:
+            return None
+        scale = edge / long_edge
+        target_w = max(2, int(round(width * scale)) // 2 * 2)
+        target_h = max(2, int(round(height * scale)) // 2 * 2)
+        if target_w >= width or target_h >= height:
+            return None
+        return (target_w, target_h)
+
+    def _finish_segment(
+        self, recorder: Any, started_ms: int, video_screen: list[int] | None = None
+    ) -> bool:
         with self._lock:
             self._current = None
         try:
@@ -263,6 +318,7 @@ class RecordingVideo:
             "media_start_ms": self._media_start_ms,
             "gap_before_ms": 0 if self._last_end_ms is None else max(0, started_ms - self._last_end_ms),
             "screen": self._screen,
+            "video_screen": video_screen,
         }
         self._media_start_ms += duration_ms
         self._last_end_ms = ended_ms
@@ -354,12 +410,14 @@ def delete_recording_shots(recording_id: str, seqs: list[int] | None = None) -> 
         return 0
     deleted = 0
     for seq in seqs:
-        path = (base / f"{int(seq):04d}.png").resolve()
-        try:
-            path.relative_to(root)
-            if path.is_file():
-                path.unlink()
-                deleted += 1
-        except (ValueError, OSError):
-            continue
+        # 新录制是 .jpg（快速 JPEG 预览），旧录制是 .png；两种都清掉。
+        for suffix in (".jpg", ".png"):
+            path = (base / f"{int(seq):04d}{suffix}").resolve()
+            try:
+                path.relative_to(root)
+                if path.is_file():
+                    path.unlink()
+                    deleted += 1
+            except (ValueError, OSError):
+                continue
     return deleted

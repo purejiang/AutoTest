@@ -229,6 +229,36 @@ def test_events_to_script_filter_include_kinds_and_exclude_seqs() -> None:
     assert validate_script(script)["valid"] is True
 
 
+def test_events_to_script_filter_include_seqs_and_range() -> None:
+    events = [
+        _event(1, "tap", {"x": 540, "y": 710, "node": _node_target()}),
+        _event(2, "swipe", {"from": {"x": 540, "y": 1800}, "to": {"x": 540, "y": 600}, "duration_ms": 200}),
+        _event(3, "key", {"key": "back"}),
+        _event(4, "tap", {"x": 5, "y": 5, "node": {"by": "point", "x": 5, "y": 5}}),
+    ]
+    # 勾选节点：只转 1、4，顺序不变
+    script, _warnings = convert.events_to_script(events, include_seqs=[4, 1])
+    assert [step["type"] for step in script["steps"]] == ["click", "click"]
+    assert [step["params"]["target"].get("x") for step in script["steps"]] == [540, 5]
+
+    # 区间：1–2 与 3–4 拆成两段，第一段从 800ms 起步
+    script, _warnings = convert.events_to_script(events, seq_from=3, seq_to=4)
+    assert [step["type"] for step in script["steps"]] == ["key", "click"]
+
+    # 多个条件按 AND 叠加
+    script, _warnings = convert.events_to_script(
+        events, include_seqs=[1, 2, 3], seq_from=2, seq_to=3, exclude_seqs=[3]
+    )
+    assert [step["type"] for step in script["steps"]] == ["swipe"]
+
+    # 空白名单 / 越界区间 -> 没有节点
+    script, warnings = convert.events_to_script(events, include_seqs=[])
+    assert script["steps"] == []
+    assert any("没有可转换" in warning for warning in warnings)
+    script, _warnings = convert.events_to_script(events, seq_from=10)
+    assert script["steps"] == []
+
+
 def test_events_to_script_empty_yields_invalid_script_and_warning() -> None:
     script, warnings = convert.events_to_script([], "空录制")
     assert script["steps"] == []

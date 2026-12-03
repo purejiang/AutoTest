@@ -53,11 +53,18 @@ class RestoreFromRunRequest(BaseModel):
 @router.get("", response_model=ScriptListOut)
 def list_scripts(
     query: str | None = None,
+    origin_recording_id: str | None = None,
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
     session: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    return script_service.list_scripts(session, query=query, limit=limit, offset=offset)
+    return script_service.list_scripts(
+        session,
+        query=query,
+        limit=limit,
+        offset=offset,
+        origin_recording_id=origin_recording_id,
+    )
 
 
 @router.get("/{script_id}", response_model=ScriptOut)

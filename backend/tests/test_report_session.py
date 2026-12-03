@@ -194,6 +194,42 @@ def test_web_session_to_script_creates_mirror_script(temp_db, driver_getter) -> 
     assert getattr(excinfo.value, "code", "") == "INVALID_ARGUMENT"
 
 
+def test_web_session_can_split_one_recording_into_multiple_scripts(
+    temp_db, driver_getter
+) -> None:
+    """同一录制可按节点区间多次生成：两份脚本都保留，script_id 指向最近一次。"""
+    recording_id = make_recording(temp_db, recording_id="rec_split")
+    rec.create(recording_id, "fake-1", "web", driver_getter=driver_getter)
+    pre = hooks.on_before_pointer("fake-1")
+    for x in (100, 200, 300, 400):
+        hooks.on_action("fake-1", "tap", {"x": x, "y": x, "duration_ms": 0}, pre)
+
+    first = rec.to_script(recording_id, name="前两点", seq_from=1, seq_to=2)
+    second = rec.to_script(recording_id, name="后两点", seq_from=3, seq_to=4)
+    assert [step["params"]["target"]["x"] for step in first["data"]["steps"]] == [100, 200]
+    assert [step["params"]["target"]["x"] for step in second["data"]["steps"]] == [300, 400]
+    assert first["id"] != second["id"]
+    assert "节点 1–2" in first["notes"]
+    assert "节点 3–4" in second["notes"]
+    assert read_recording(recording_id).script_id == second["id"]
+
+    from app.services import script_service
+
+    with session_scope() as db:
+        listed = script_service.list_scripts(db, origin_recording_id=recording_id, limit=10)
+    assert listed["total"] == 2
+    assert {item["id"] for item in listed["items"]} == {first["id"], second["id"]}
+
+    # include_seqs 勾选式生成同样可用
+    selected = rec.to_script(recording_id, include_seqs=[2, 4])
+    assert [step["params"]["target"]["x"] for step in selected["data"]["steps"]] == [200, 400]
+    assert "选中 2 个节点" in selected["notes"]
+
+    with pytest.raises(Exception) as excinfo:
+        rec.to_script(recording_id, seq_from=3, seq_to=2)
+    assert getattr(excinfo.value, "code", "") == "INVALID_ARGUMENT"
+
+
 def test_physical_recording_to_script_maps_source(temp_db) -> None:
     recording_id = make_recording(temp_db, recording_id="rec_phys_script", mode="physical")
     with session_scope() as db:

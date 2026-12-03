@@ -110,6 +110,7 @@ DEFAULTS: dict[str, Any] = {
     "recording.target_mode": "point",
     "recording.screenshot": True,
     "recording.video": True,
+    "recording.video_size": "original",
     "recording.video_bit_rate": 4_000_000,
     "recording.video_max_minutes": 0,
     "recording.video_min_free_mb": 500,
@@ -284,8 +285,8 @@ SETTINGS_SCHEMA: list[dict[str, Any]] = [
         "key": "recording.screenshot",
         "type": "bool",
         "title": "录制时逐节点截图",
-        "desc": "每个事件异步保存一张设备截图，供录制详情预览",
-        "help": "截图在后台队列执行，不阻塞触摸录制；设备不支持或失败时该节点显示“暂无截图”。",
+        "desc": "后台采样当前画面，事件发生时挂上最近一帧（操作前画面）",
+        "help": "采样用 JPEG 在后台线程执行，不阻塞触摸录制；事件前没有可用帧时该节点显示“暂无截图”，不会拿动作后的画面充数。",
     },
     {
         "key": "recording.target_mode",
@@ -306,12 +307,26 @@ SETTINGS_SCHEMA: list[dict[str, Any]] = [
         "help": "内部按约 170s 分段，用户看到的是一条连续时间轴；默认不限总时长，磁盘不足时自动停止录屏。",
     },
     {
+        "key": "recording.video_size",
+        "type": "enum",
+        "title": "录屏分辨率（长边）",
+        "options": [
+            {"label": "原始（不缩放）", "value": "original"},
+            {"label": "长边 1920px", "value": "1920"},
+            {"label": "长边 1280px", "value": "1280"},
+            {"label": "长边 960px", "value": "960"},
+        ],
+        "desc": "设备端按长边等比缩放；原始 = 不缩放",
+        "help": "由 screenrecord --size 缩放（保持比例、偶数尺寸）；降低分辨率可在低码率下保持清晰，但文件大小主要由码率决定。",
+    },
+    {
         "key": "recording.video_bit_rate",
         "type": "int",
         "title": "录屏码率（bps）",
         "min": 1_000_000,
         "max": 20_000_000,
-        "desc": "默认 4 Mbps",
+        "desc": "默认 4 Mbps，约 30MB/分钟",
+        "help": "文件大小 ≈ 码率 × 时长：2Mbps 约 15MB/分钟；可配合「录屏分辨率」使用。",
     },
     {
         "key": "recording.video_max_minutes",
@@ -417,6 +432,14 @@ def config_file_path() -> Path:
     if env:
         return Path(env).expanduser()
     return home_dir() / "config.json"
+
+
+def variables_file_path() -> Path:
+    """根变量文件：默认与 config.json 同目录，可用 AUTOTEST_VARIABLES 单独指定。"""
+    env = os.getenv("AUTOTEST_VARIABLES")
+    if env:
+        return Path(env).expanduser()
+    return config_file_path().parent / "variables.json"
 
 
 def platform_name() -> str:

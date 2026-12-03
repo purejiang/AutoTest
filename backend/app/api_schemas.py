@@ -118,6 +118,11 @@ class SettingsOut(OutModel):
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
 
+class RootVariablesOut(OutModel):
+    variables: dict[str, str] = Field(default_factory=dict)
+    path: str = ""
+
+
 class ScriptOut(OutModel):
     id: str
     name: str = ""
@@ -426,6 +431,11 @@ class ToScriptRequest(ApiModel):
     name: str | None = None
     include_kinds: list[str] | None = None
     exclude_seqs: list[int] = Field(default_factory=list)
+    # 只转换指定 seq（勾选节点）；None = 不按 seq 白名单过滤
+    include_seqs: list[int] | None = Field(default=None, max_length=1000)
+    # 只转换 [seq_from, seq_to] 闭区间内的节点（分段生成）；None = 该侧不限
+    seq_from: int | None = Field(default=None, ge=1)
+    seq_to: int | None = Field(default=None, ge=1)
     # 定位方式：point=绝对坐标（默认）| element=元素优先
     target_mode: str | None = None
 
@@ -442,3 +452,7 @@ class CleanupRequest(ApiModel):
 
 class SettingsUpdateRequest(ApiModel):
     values: dict[str, Any]
+
+
+class RootVariablesUpdate(BaseModel):
+    variables: dict[str, str] = Field(default_factory=dict)

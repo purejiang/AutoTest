@@ -673,11 +673,15 @@ def events_to_script(
     exclude_seqs: Iterable[int] | None = None,
     recording_id: str | None = None,
     target_mode: str = TARGET_MODE_POINT,
+    include_seqs: Iterable[int] | None = None,
+    seq_from: int | None = None,
+    seq_to: int | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """录制事件 -> 契约 §3 脚本。
 
     - 一事件一节点（**不**合并同点连续 tap，避免自创语义）；
     - include_kinds 白名单过滤（按 event.kind 原始值），exclude_seqs 排除指定 seq；
+    - include_seqs 白名单（勾选节点）、seq_from/seq_to 闭区间（分段生成）；多个条件按 AND；
     - app 启动/切换事件会生成 app 节点（保证回放从同一界面开始）；
     - target_mode=point（默认）：点击/长按记绝对坐标（游戏/自绘 UI 唯一可靠方式）；
       target_mode=element：优先元素定位，失败退回坐标；
@@ -694,6 +698,16 @@ def events_to_script(
             excluded.add(int(seq))
         except (TypeError, ValueError):
             continue
+    included: set[int] | None = None
+    if include_seqs is not None:
+        included = set()
+        for seq in include_seqs:
+            try:
+                included.add(int(seq))
+            except (TypeError, ValueError):
+                continue
+    lower = int(seq_from) if seq_from is not None else None
+    upper = int(seq_to) if seq_to is not None else None
 
     steps: list[dict[str, Any]] = []
     warnings: list[str] = []
@@ -714,6 +728,12 @@ def events_to_script(
         except (TypeError, ValueError):
             seq = 0
         if seq in excluded:
+            continue
+        if included is not None and seq not in included:
+            continue
+        if lower is not None and seq < lower:
+            continue
+        if upper is not None and seq > upper:
             continue
         if allowed is not None and kind.lower() not in allowed:
             continue

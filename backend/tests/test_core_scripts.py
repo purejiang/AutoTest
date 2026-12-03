@@ -269,6 +269,33 @@ def test_validate_endpoint(core_client) -> None:
     assert {item["code"] for item in body["errors"]} == {"goto_target_missing"}
 
 
+def test_validate_rejects_invalid_variable_names_and_cycles(core_client) -> None:
+    data = json.loads(json.dumps(THREE_STEPS))
+    data["variables"] = {"bad name": "x"}
+    body = core_client.post("/api/scripts/validate", json={"data": data}).json()
+    assert body["valid"] is False
+    assert {item["code"] for item in body["errors"]} == {"invalid_variable_name"}
+
+    data = json.loads(json.dumps(THREE_STEPS))
+    data["variables"] = {"a": "{{b}}", "b": "{{a}}"}
+    body = core_client.post("/api/scripts/validate", json={"data": data}).json()
+    assert body["valid"] is False
+    assert {item["code"] for item in body["errors"]} == {"variable_cycle"}
+
+
+def test_validate_required_variables_must_be_declared(core_client) -> None:
+    data = json.loads(json.dumps(THREE_STEPS))
+    data["required_variables"] = ["missing"]
+    body = core_client.post("/api/scripts/validate", json={"data": data}).json()
+    assert body["valid"] is False
+    assert {item["code"] for item in body["errors"]} == {"required_variable_undeclared"}
+
+    data["required_variables"] = ["account", "account"]
+    body = core_client.post("/api/scripts/validate", json={"data": data}).json()
+    assert body["valid"] is False
+    assert {item["code"] for item in body["errors"]} == {"duplicate_required_variable"}
+
+
 def test_validate_warns_missing_sub_script(core_client) -> None:
     data = json.loads(json.dumps(THREE_STEPS))
     data["steps"] = [
@@ -547,3 +574,47 @@ def test_bulk_delete_scripts_limit_200(core_client) -> None:
     )
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_list_scripts_filters_by_origin_recording(core_client) -> None:
+    from app.services import script_service
+
+    first = script_service.create_script_record(
+        None,
+        {**THREE_STEPS},
+        name="分段A",
+        source="mirror",
+        origin_recording_id="rec-origin",
+    )
+    second = script_service.create_script_record(
+        None,
+        {**THREE_STEPS},
+        name="分段B",
+        source="mirror",
+        origin_recording_id="rec-origin",
+    )
+    other = script_service.create_script_record(
+        None,
+        {**THREE_STEPS},
+        name="别的录制",
+        source="mirror",
+        origin_recording_id="rec-other",
+    )
+
+    listed = core_client.get("/api/scripts", params={"origin_recording_id": "rec-origin"})
+    assert listed.status_code == 200
+    body = listed.json()
+    assert body["total"] == 2
+    assert {item["id"] for item in body["items"]} == {first["id"], second["id"]}
+    assert all(item["origin_recording_id"] == "rec-origin" for item in body["items"])
+
+    # 与关键字搜索叠加，且分页在过滤之后
+    paged = core_client.get(
+        "/api/scripts",
+        params={"origin_recording_id": "rec-origin", "limit": 1, "offset": 1},
+    ).json()
+    assert paged["total"] == 2
+    assert len(paged["items"]) == 1
+    assert paged["items"][0]["id"] in {first["id"], second["id"]}
+    assert core_client.get("/api/scripts", params={"origin_recording_id": "none"}).json()["total"] == 0
+    assert other["id"] not in {item["id"] for item in body["items"]}

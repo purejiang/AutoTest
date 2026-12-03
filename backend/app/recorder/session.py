@@ -18,13 +18,14 @@ from __future__ import annotations
 
 import asyncio
 import math
-import queue
 import re
+import shutil
 import threading
 import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import func, select
@@ -62,6 +63,14 @@ _LINUX_KEYCODE_TO_NAME: dict[int, str] = {
     444: "notification",  # KEY_NOTIFICATION_CENTER
 }
 _SERIAL_RE = re.compile(r"[^A-Za-z0-9_.-]+")
+
+# 预览截图采样：活跃期（最近有事件）约 1s 一张，空闲约 4s 一张；
+# 事件落库时挂“最近一帧”（一定早于动作），超过 8s 的旧帧宁可不挂。
+_PREVIEW_ACTIVE_INTERVAL_S = 1.0
+_PREVIEW_IDLE_INTERVAL_S = 4.0
+_PREVIEW_ACTIVE_WINDOW_S = 4.0
+_PREVIEW_SETTLE_S = 0.3
+_PREVIEW_MAX_AGE_S = 8.0
 
 
 # ================================================================ 事件总线（WS 用）
@@ -237,75 +246,122 @@ class _BaseRecorder:
         self.meta: dict[str, Any] = {"mode": self.mode}
         self.video: Any = None
         self.created_at = now_iso()
-        # 逐事件截图：后台队列 + 单线程，避免 screenshot 阻塞触摸注入。
+        # 预览截图：后台持续采样“最近一帧”（JPEG 优先），事件落库时挂上操作前画面。
+        # 不再用逐事件队列：全量 PNG + 单线程在无线 ADB 上会积压几十秒，截图会拍到很久以后。
         try:
             self._shots_enabled = bool(config.get("recording.screenshot"))
         except Exception:  # pragma: no cover
             self._shots_enabled = True
-        self._shot_queue: queue.Queue[int | None] = queue.Queue(maxsize=64)
-        self._shot_stop = threading.Event()
-        self._shot_thread: threading.Thread | None = None
-        self._shot_lock = threading.Lock()
+        self._preview_stop = threading.Event()
+        self._preview_wake = threading.Event()
+        self._preview_lock = threading.Lock()
+        self._preview_thread: threading.Thread | None = None
+        # (路径, 抓取时刻 monotonic, 抓取时刻 ISO, 后缀)
+        self._preview_frame: tuple[Path, float, str, str] | None = None
+        self._last_event_at = 0.0
+        if self._shots_enabled and not self.serial.lower().startswith("fake"):
+            self._start_preview_sampler()
 
-    def _queue_screenshot(self, seq: int) -> None:
-        if not self._shots_enabled or self.serial.lower().startswith("fake"):
+    # ------------------------------------------------------------ 预览截图
+    def _shots_dir(self) -> Path:
+        return config.artifacts_dir() / "recordings" / str(self.recording_id) / "shots"
+
+    def _start_preview_sampler(self) -> None:
+        if self._preview_thread is not None:
             return
-        with self._shot_lock:
-            if self._shot_thread is None:
-                self._shot_thread = threading.Thread(
-                    target=self._screenshot_loop,
-                    name=f"rec-shot-{self.serial}",
-                    daemon=True,
-                )
-                self._shot_thread.start()
-        try:
-            self._shot_queue.put_nowait(seq)
-        except queue.Full:
-            logger.warning("recording screenshot queue full, drop seq=%s (%s)", seq, self.recording_id)
+        self._preview_thread = threading.Thread(
+            target=self._preview_loop,
+            name=f"rec-preview-{self.serial}",
+            daemon=True,
+        )
+        self._preview_thread.start()
 
-    def _screenshot_loop(self) -> None:
-        while not self._shot_stop.is_set():
-            try:
-                seq = self._shot_queue.get(timeout=0.2)
-            except queue.Empty:
+    def _preview_loop(self) -> None:
+        """持续抓“当前画面”；最近 4s 有事件时约 1s 一张，空闲约 4s 一张。"""
+        while not self._preview_stop.is_set():
+            if self.paused:
+                self._preview_stop.wait(0.2)
                 continue
-            if seq is None:
-                self._shot_queue.task_done()
-                return
             try:
-                self._capture_screenshot(int(seq))
+                self._capture_preview_frame()
             except Exception:  # noqa: BLE001 - 截图失败不能影响录制
-                logger.debug("recording screenshot failed: %s#%s", self.recording_id, seq, exc_info=True)
-                self._mark_screenshot_error(int(seq))
-            finally:
-                self._shot_queue.task_done()
+                logger.debug(
+                    "recording preview capture failed: %s", self.recording_id, exc_info=True
+                )
+            active = time.monotonic() - self._last_event_at <= _PREVIEW_ACTIVE_WINDOW_S
+            interval = _PREVIEW_ACTIVE_INTERVAL_S if active else _PREVIEW_IDLE_INTERVAL_S
+            if self._preview_wake.wait(interval):
+                self._preview_wake.clear()
+                if self._preview_stop.is_set():
+                    return
+                # 动作落库后等界面稳定再采样，作为下一个事件的操作前帧。
+                self._preview_stop.wait(_PREVIEW_SETTLE_S)
 
-    def _capture_screenshot(self, seq: int) -> None:
+    def _grab_preview_bytes(self, driver: Any) -> tuple[bytes, str]:
+        jpeg = getattr(driver, "screenshot_jpeg", None)
+        if callable(jpeg):
+            try:
+                data = jpeg()
+                if isinstance(data, (bytes, bytearray)) and bytes(data).startswith(b"\xff\xd8"):
+                    return bytes(data), ".jpg"
+            except Exception:  # noqa: BLE001 - 回退全量 PNG
+                logger.debug(
+                    "preview jpeg failed for %s, fallback to png", self.serial, exc_info=True
+                )
+        from ..android.screen import screenshot_png
+
+        return screenshot_png(driver), ".png"
+
+    def _capture_preview_frame(self) -> None:
         driver = self._driver()
         if driver is None:
             return
-        from ..android.screen import screenshot_png
-
-        data = screenshot_png(driver)
-        directory = config.artifacts_dir() / "recordings" / str(self.recording_id) / "shots"
+        data, suffix = self._grab_preview_bytes(driver)
+        directory = self._shots_dir()
         directory.mkdir(parents=True, exist_ok=True)
-        path = directory / f"{int(seq):04d}.png"
-        tmp = path.with_name(path.name + ".tmp")
+        path = directory / f".preview{suffix}"
+        tmp = path.with_name(f".preview{suffix}.tmp")
         tmp.write_bytes(data)
         tmp.replace(path)
+        captured_at = time.monotonic()
+        captured_iso = now_iso()
+        with self._preview_lock:
+            self._preview_frame = (path, captured_at, captured_iso, suffix)
+        other = ".preview.png" if suffix == ".jpg" else ".preview.jpg"
+        try:
+            (directory / other).unlink()
+        except OSError:
+            pass
+
+    def _attach_preview_screenshot(self, seq: int) -> None:
+        """把最近一帧（一定在动作之前）挂到事件；没有就留空，不拿动作后的画面充数。"""
+        with self._preview_lock:
+            frame = self._preview_frame
+        if frame is None:
+            return
+        source, captured_at, captured_iso, suffix = frame
+        if time.monotonic() - captured_at > _PREVIEW_MAX_AGE_S or not source.exists():
+            return
+        directory = self._shots_dir()
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"{int(seq):04d}{suffix}"
+        try:
+            shutil.copyfile(source, path)
+        except OSError:
+            return
         url = config.artifact_url(path)
         if not url:
             return
-        frame: dict[str, Any] | None = None
+        frame_payload: dict[str, Any] | None = None
         with session_scope() as db:
             event = db.get(RecordingEvent, (str(self.recording_id), int(seq)))
             if event is None:
                 return
             payload = dict(event.payload or {})
             payload["screenshot"] = url
-            payload["screenshot_at"] = now_iso()
+            payload["screenshot_at"] = captured_iso
             event.payload = payload
-            frame = {
+            frame_payload = {
                 "kind": "event_update",
                 "seq": int(seq),
                 "type": event.kind,
@@ -313,34 +369,24 @@ class _BaseRecorder:
                 "confidence": event.confidence,
                 "ts": event.created_at,
             }
-        if frame is not None:
-            RecordingEventBus.publish(str(self.recording_id), frame)
+        if frame_payload is not None:
+            RecordingEventBus.publish(str(self.recording_id), frame_payload)
 
-    def _mark_screenshot_error(self, seq: int) -> None:
-        try:
-            with session_scope() as db:
-                event = db.get(RecordingEvent, (str(self.recording_id), int(seq)))
-                if event is None:
-                    return
-                payload = dict(event.payload or {})
-                payload["screenshot_error"] = "截图失败或设备不支持"
-                event.payload = payload
-        except Exception:  # pragma: no cover
-            logger.debug("mark screenshot error failed", exc_info=True)
-
-    def _stop_screenshot_worker(self) -> None:
-        thread = self._shot_thread
-        if thread is None:
-            return
-        deadline = time.monotonic() + 3.0
-        while time.monotonic() < deadline and not self._shot_queue.empty():
-            time.sleep(0.05)
-        self._shot_stop.set()
-        try:
-            self._shot_queue.put_nowait(None)
-        except queue.Full:
-            pass
-        thread.join(timeout=1.0)
+    def _stop_preview_sampler(self) -> None:
+        self._preview_stop.set()
+        self._preview_wake.set()
+        thread = self._preview_thread
+        self._preview_thread = None
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=2.0)
+        directory = self._shots_dir()
+        for name in (".preview.jpg", ".preview.png", ".preview.jpg.tmp", ".preview.png.tmp"):
+            try:
+                (directory / name).unlink()
+            except OSError:
+                pass
+        with self._preview_lock:
+            self._preview_frame = None
 
     def _driver(self) -> Any:
         try:
@@ -372,7 +418,10 @@ class _BaseRecorder:
             return None
         written = _append_event(self.recording_id, kind, payload, confidence)
         if written is not None:
-            self._queue_screenshot(int(written["seq"]))
+            self._last_event_at = time.monotonic()
+            # 挂“最近一帧”= 操作前画面；随后唤醒采样线程去抓动作后的稳定画面，供下一个事件。
+            self._attach_preview_screenshot(int(written["seq"]))
+            self._preview_wake.set()
         return written
 
 
@@ -1204,12 +1253,12 @@ def stop(recording_id: str) -> bool:
                 stopped = bool(stopper())
             except Exception as exc:  # pragma: no cover - 防御
                 logger.warning("recording session stop failed: %s", exc)
-        stopper_shots = getattr(session, "_stop_screenshot_worker", None)
-        if callable(stopper_shots):
+        stopper_preview = getattr(session, "_stop_preview_sampler", None)
+        if callable(stopper_preview):
             try:
-                stopper_shots()
+                stopper_preview()
             except Exception:  # pragma: no cover - 防御
-                logger.debug("screenshot worker stop failed", exc_info=True)
+                logger.debug("preview sampler stop failed", exc_info=True)
         stopper_sampler = getattr(session, "_stop_hierarchy_sampler", None)
         if callable(stopper_sampler):
             try:
@@ -1278,15 +1327,44 @@ def _release_device(serial: str, recording_id: str) -> None:
 
 
 # ================================================================ 事件 -> 脚本
+def _scope_note(
+    include_seqs: list[int] | None,
+    seq_from: int | None,
+    seq_to: int | None,
+) -> str:
+    """把“只生成了哪些节点”写进脚本 notes，脚本库里两份分段脚本才分得清。"""
+    bits: list[str] = []
+    if include_seqs is not None:
+        bits.append(f"选中 {len(include_seqs)} 个节点")
+    if seq_from is not None or seq_to is not None:
+        left = str(seq_from) if seq_from is not None else "起点"
+        right = str(seq_to) if seq_to is not None else "末尾"
+        bits.append(f"节点 {left}–{right}")
+    return f"（{'；'.join(bits)}）" if bits else ""
+
+
 def to_script(
     recording_id: str,
     name: str | None = None,
     include_kinds: list[str] | None = None,
     exclude_seqs: list[int] | None = None,
     target_mode: str | None = None,
+    include_seqs: list[int] | None = None,
+    seq_from: int | None = None,
+    seq_to: int | None = None,
 ) -> dict[str, Any]:
-    """读录制事件 -> convert -> schemas.validate_script -> 建脚本（source=mirror/physical）。"""
+    """读录制事件 -> convert -> schemas.validate_script -> 建脚本（source=mirror/physical）。
+
+    同一录制可多次生成：每次新建脚本，`recording.script_id` 只指向最近一次；
+    旧脚本仍保留在脚本库，可按 `origin_recording_id` 查全。
+    """
     recording_id = str(recording_id)
+    if seq_from is not None and seq_to is not None and int(seq_from) > int(seq_to):
+        raise ApiError(
+            "INVALID_ARGUMENT",
+            "seq_from 不能大于 seq_to",
+            {"seq_from": seq_from, "seq_to": seq_to},
+        )
     with session_scope() as db:
         recorder = db.get(Recording, recording_id)
         if recorder is None:
@@ -1327,6 +1405,9 @@ def to_script(
         exclude_seqs=exclude_seqs,
         recording_id=recording_id,
         target_mode=mode,
+        include_seqs=include_seqs,
+        seq_from=seq_from,
+        seq_to=seq_to,
     )
     if not script.get("steps"):
         raise ApiError(
@@ -1344,7 +1425,9 @@ def to_script(
 
     script_id = f"rec_{uuid.uuid4().hex[:12]}"
     timestamp = now_iso()
-    script["notes"] = script.get("notes") or f"由录制 {recording_id} 转换"
+    script["notes"] = (script.get("notes") or f"由录制 {recording_id} 转换") + _scope_note(
+        include_seqs, seq_from, seq_to
+    )
     # Recording.mode=web -> source=mirror；physical -> source=physical。
     # origin_recording_id 是软关联（无 FK），删除录制后仍保留来源信息。
     source = "physical" if recording_mode == "physical" else "mirror"

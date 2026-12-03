@@ -118,6 +118,7 @@ class Driver(Protocol):
     def dump_hierarchy(self) -> HierarchyNode: ...
     def current_app(self) -> dict[str, Any]: ...
     def screenshot(self) -> bytes: ...
+    def screenshot_jpeg(self, quality: int = 80) -> bytes: ...
     def click(self, x: int, y: int) -> None: ...
     def swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 300) -> None: ...
     def swipe_path(self, points: list[tuple[int, int]], duration_ms: int = 300) -> None: ...
@@ -167,6 +168,8 @@ def resolve_key(name_or_code: str | int) -> int:
 _TINY_PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg=="
 )
+# 1x1 JPEG 头尾（只用于假驱动测试；录制预览只校验 JPEG magic）
+_TINY_JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
 
 
 def _fake_tree() -> HierarchyNode:
@@ -302,6 +305,11 @@ class FakeDriver:
         self._require_alive()
         self._record("screenshot")
         return _TINY_PNG
+
+    def screenshot_jpeg(self, quality: int = 80) -> bytes:
+        self._require_alive()
+        self._record("screenshot_jpeg", quality=quality)
+        return _TINY_JPEG
 
     def click(self, x: int, y: int) -> None:
         self._require_alive()

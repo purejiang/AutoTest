@@ -1325,6 +1325,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/variables": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Root Variables */
+        get: operations["get_root_variables_api_variables_get"];
+        /** Put Root Variables */
+        put: operations["put_root_variables_api_variables_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1627,6 +1645,27 @@ export interface components {
         RestoreFromRunRequest: {
             /** Run Id */
             run_id: number;
+        };
+        /** RootVariablesOut */
+        RootVariablesOut: {
+            /**
+             * Path
+             * @default
+             */
+            path: string;
+            /** Variables */
+            variables?: {
+                [key: string]: string;
+            };
+        } & {
+            [key: string]: unknown;
+        };
+        /** RootVariablesUpdate */
+        RootVariablesUpdate: {
+            /** Variables */
+            variables?: {
+                [key: string]: string;
+            };
         };
         /** RunBulkDeleteRequest */
         RunBulkDeleteRequest: {
@@ -2216,8 +2255,14 @@ export interface components {
             exclude_seqs?: number[];
             /** Include Kinds */
             include_kinds?: string[] | null;
+            /** Include Seqs */
+            include_seqs?: number[] | null;
             /** Name */
             name?: string | null;
+            /** Seq From */
+            seq_from?: number | null;
+            /** Seq To */
+            seq_to?: number | null;
             /** Target Mode */
             target_mode?: string | null;
         };
@@ -4391,6 +4436,7 @@ export interface operations {
         parameters: {
             query?: {
                 query?: string | null;
+                origin_recording_id?: string | null;
                 limit?: number;
                 offset?: number;
             };
@@ -4921,6 +4967,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SettingsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_root_variables_api_variables_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RootVariablesOut"];
+                };
+            };
+        };
+    };
+    put_root_variables_api_variables_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RootVariablesUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RootVariablesOut"];
                 };
             };
             /** @description Validation Error */

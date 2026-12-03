@@ -1,4 +1,4 @@
-"""逐事件截图：落盘、payload 更新、删除清理。"""
+"""逐事件截图：操作前最近帧挂载、落盘、payload、删除清理。"""
 
 from __future__ import annotations
 
@@ -8,38 +8,102 @@ from app.recorder.session import WebRecorderSession
 from app.recorder.video import delete_recording_shots
 
 
-def test_capture_event_screenshot(temp_db):
+def _make_recording(recording_id: str, status: str = "recording") -> None:
     with db.session_scope() as session:
         session.add(
             models.Recording(
-                id="rec_shot",
+                id=recording_id,
                 name="shot",
                 serial="fake-shot",
-                status="stopped",
+                status=status,
                 meta={},
             )
         )
-        session.add(
-            models.RecordingEvent(
-                recording_id="rec_shot",
-                seq=1,
-                kind="tap",
-                payload={"x": 10, "y": 20},
-                confidence="high",
-            )
-        )
+
+
+def test_preview_frame_is_attached_before_event(temp_db):
+    _make_recording("rec_shot")
     worker = WebRecorderSession("rec_shot", "fake-shot", lambda serial: FakeDriver(serial))
     try:
-        worker._capture_screenshot(1)
+        # 生产由后台线程采样；测试直接采一帧，避免时序抖动。
+        worker._capture_preview_frame()
+        written = worker._record_event("tap", {"x": 10, "y": 20})
+        assert written is not None
     finally:
-        worker._stop_hierarchy_sampler()
+        worker._stop_preview_sampler()
     with db.session_scope() as session:
         event = session.get(models.RecordingEvent, ("rec_shot", 1))
         assert event is not None
         screenshot = event.payload["screenshot"]
         assert screenshot.startswith("/artifacts/recordings/rec_shot/shots/")
-    path = config.artifacts_dir() / "recordings/rec_shot/shots/0001.png"
+        assert screenshot.endswith(".jpg")
+        assert event.payload.get("screenshot_at")
+    path = config.artifacts_dir() / "recordings/rec_shot/shots/0001.jpg"
     assert path.is_file()
+    assert path.read_bytes().startswith(b"\xff\xd8")
     assert delete_recording_shots("rec_shot", [1]) == 1
     assert not path.exists()
     assert delete_recording_shots("rec_shot") == 1
+
+
+def test_no_preview_frame_means_no_screenshot(temp_db):
+    _make_recording("rec_shot_none")
+    worker = WebRecorderSession("rec_shot_none", "fake-shot", lambda serial: FakeDriver(serial))
+    try:
+        written = worker._record_event("tap", {"x": 1, "y": 2})
+        assert written is not None
+    finally:
+        worker._stop_preview_sampler()
+    with db.session_scope() as session:
+        event = session.get(models.RecordingEvent, ("rec_shot_none", 1))
+        assert event is not None
+        assert "screenshot" not in (event.payload or {})
+
+
+def test_stale_preview_frame_is_not_attached(temp_db):
+    _make_recording("rec_shot_stale")
+    worker = WebRecorderSession("rec_shot_stale", "fake-shot", lambda serial: FakeDriver(serial))
+    try:
+        worker._capture_preview_frame()
+        with worker._preview_lock:
+            assert worker._preview_frame is not None
+            path, captured_at, captured_iso, suffix = worker._preview_frame
+            worker._preview_frame = (path, captured_at - 20.0, captured_iso, suffix)
+        written = worker._record_event("tap", {"x": 1, "y": 2})
+        assert written is not None
+    finally:
+        worker._stop_preview_sampler()
+    with db.session_scope() as session:
+        event = session.get(models.RecordingEvent, ("rec_shot_stale", 1))
+        assert event is not None
+        assert "screenshot" not in (event.payload or {})
+
+
+def test_png_fallback_when_driver_lacks_jpeg(temp_db):
+    class PngOnlyDriver(FakeDriver):
+        screenshot_jpeg = None  # type: ignore[assignment]
+
+    _make_recording("rec_shot_png")
+    worker = WebRecorderSession("rec_shot_png", "fake-shot", lambda serial: PngOnlyDriver(serial))
+    try:
+        worker._capture_preview_frame()
+        written = worker._record_event("tap", {"x": 1, "y": 2})
+        assert written is not None
+    finally:
+        worker._stop_preview_sampler()
+    with db.session_scope() as session:
+        event = session.get(models.RecordingEvent, ("rec_shot_png", 1))
+        assert event is not None
+        assert event.payload["screenshot"].endswith(".png")
+    assert (config.artifacts_dir() / "recordings/rec_shot_png/shots/0001.png").is_file()
+
+
+def test_preview_temp_is_cleaned_on_stop(temp_db):
+    _make_recording("rec_shot_clean")
+    worker = WebRecorderSession("rec_shot_clean", "fake-shot", lambda serial: FakeDriver(serial))
+    worker._capture_preview_frame()
+    shots = config.artifacts_dir() / "recordings/rec_shot_clean/shots"
+    assert (shots / ".preview.jpg").is_file()
+    worker._stop_preview_sampler()
+    assert not (shots / ".preview.jpg").exists()
+    assert worker._preview_frame is None

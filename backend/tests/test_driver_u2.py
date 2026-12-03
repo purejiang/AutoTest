@@ -336,6 +336,35 @@ def test_input_text_unicode_uses_accessibility_set_text(monkeypatch) -> None:
 
 
 # ---------------------------------------------------------------- 截图重试
+def test_screenshot_jpeg_returns_jpeg(monkeypatch) -> None:
+    class FakeImage:
+        def save(self, buffer, format="JPEG", quality=80):
+            assert format == "JPEG"
+            buffer.write(b"\xff\xd8" + b"\x00" * 16 + b"\xff\xd9")
+
+    class FakeDevice:
+        def screenshot(self, format="pillow"):
+            assert format == "pillow"
+            return FakeImage()
+
+    driver = U2Driver("serial-jpeg")
+    driver._device_obj = FakeDevice()
+    data = driver.screenshot_jpeg(quality=80)
+    assert data.startswith(b"\xff\xd8")
+
+
+def test_screenshot_jpeg_failure_raises(monkeypatch) -> None:
+    class FakeDevice:
+        def screenshot(self, format="pillow"):
+            raise RuntimeError("jsonrpc down")
+
+    driver = U2Driver("serial-jpeg-fail")
+    driver._device_obj = FakeDevice()
+    with pytest.raises(ApiError) as excinfo:
+        driver.screenshot_jpeg()
+    assert excinfo.value.code == "DEVICE_UNAVAILABLE"
+
+
 def test_screenshot_retries_invalid_screencap(monkeypatch) -> None:
     PNG_OK = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8
     calls: list[int] = []
