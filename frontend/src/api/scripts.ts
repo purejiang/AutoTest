@@ -8,6 +8,8 @@ import { del, downloadFile, get, itemsOf, post, put, totalOf, type ItemsLike } f
 
 export interface ScriptListParams {
   query?: string
+  /** 只看某次录制生成的脚本（同一录制可多次生成多个脚本）。 */
+  origin_recording_id?: string
   limit?: number
   offset?: number
 }
@@ -58,6 +60,7 @@ export function useScripts(
         signal,
         query: {
           query: resolved.value.query,
+          origin_recording_id: resolved.value.origin_recording_id,
           limit: resolved.value.limit,
           offset: resolved.value.offset,
         },

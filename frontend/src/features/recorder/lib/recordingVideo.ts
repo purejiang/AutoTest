@@ -40,6 +40,18 @@ export interface PlaybackPosition {
   localMs: number
 }
 
+export interface ContentRect {
+  left: number
+  top: number
+  width: number
+  height: number
+}
+
+export interface Point {
+  x: number
+  y: number
+}
+
 function finiteNumber(value: unknown, fallback = 0): number {
   const number = Number(value)
   return Number.isFinite(number) ? number : fallback
@@ -67,6 +79,9 @@ export function parseRecordingVideoMeta(recording: Recording | null | undefined)
         media_start_ms: finiteNumber(seg.media_start_ms),
         gap_before_ms: finiteNumber(seg.gap_before_ms),
         screen: Array.isArray(seg.screen) ? seg.screen.map((v) => finiteNumber(v)) : null,
+        video_screen: Array.isArray(seg.video_screen)
+          ? seg.video_screen.map((v) => finiteNumber(v))
+          : null,
         rotation: typeof seg.rotation === 'number' ? seg.rotation : null,
       },
     ]
@@ -148,6 +163,84 @@ export function segmentAtContent(timeline: RecordingTimeline, contentMs: number)
 
 export function findEventPoint(timeline: RecordingTimeline, seq: number): RecordingEventPoint | null {
   return timeline.events.find((point) => point.event.seq === seq) ?? null
+}
+
+/** 视频元素按 object-fit: contain 显示时的真实画面矩形（相对元素自身的黑边偏移）。 */
+export function videoContentRect(
+  boxWidth: number,
+  boxHeight: number,
+  videoWidth: number,
+  videoHeight: number,
+): ContentRect {
+  if (boxWidth <= 0 || boxHeight <= 0 || videoWidth <= 0 || videoHeight <= 0) {
+    return { left: 0, top: 0, width: 0, height: 0 }
+  }
+  const scale = Math.min(boxWidth / videoWidth, boxHeight / videoHeight)
+  const width = videoWidth * scale
+  const height = videoHeight * scale
+  return {
+    left: Math.max(0, (boxWidth - width) / 2),
+    top: Math.max(0, (boxHeight - height) / 2),
+    width,
+    height,
+  }
+}
+
+function finitePoint(value: unknown): Point | null {
+  if (!value || typeof value !== 'object') return null
+  const raw = value as { x?: unknown; y?: unknown }
+  if (raw.x === null || raw.x === undefined || raw.y === null || raw.y === undefined) return null
+  const x = Number(raw.x)
+  const y = Number(raw.y)
+  return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null
+}
+
+/** 事件在设备屏幕上的锚点：优先 x/y，其次滑动起终点、元素坐标。 */
+export function eventPoint(event: RecordingEvent): Point | null {
+  const payload = event.payload ?? {}
+  const direct = finitePoint(payload)
+  if (direct) return direct
+  const from = finitePoint(payload.from)
+  if (from) return from
+  const to = finitePoint(payload.to)
+  if (to) return to
+  for (const candidate of [payload.node, payload.target]) {
+    const point = finitePoint(candidate)
+    if (point && (candidate as { by?: string }).by === 'point') return point
+  }
+  return null
+}
+
+/** 滑动/拖拽的完整轨迹；没有 path 采样时退化为起终点。 */
+export function eventPathPoints(event: RecordingEvent): Point[] {
+  const payload = event.payload ?? {}
+  const raw = payload.path
+  if (Array.isArray(raw)) {
+    const points: Point[] = []
+    for (const item of raw) {
+      if (Array.isArray(item) && item.length >= 2) {
+        const point = { x: Number(item[0]), y: Number(item[1]) }
+        if (Number.isFinite(point.x) && Number.isFinite(point.y)) points.push(point)
+      } else {
+        const point = finitePoint(item)
+        if (point) points.push(point)
+      }
+    }
+    if (points.length >= 2) return points
+  }
+  const from = finitePoint(payload.from)
+  const to = finitePoint(payload.to)
+  if (from && to) return [from, to]
+  const point = eventPoint(event)
+  return point ? [point] : []
+}
+
+/** 录制总时长（墙钟）；进行中/无结束时间返回 null。 */
+export function recordingDurationMs(recording: Recording | null | undefined): number | null {
+  const start = Date.parse(recording?.started_at ?? '')
+  const end = Date.parse(recording?.ended_at ?? '')
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return null
+  return end - start
 }
 
 export function formatVideoStatus(status: RecordingVideoMeta['status']): string {

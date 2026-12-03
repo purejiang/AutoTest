@@ -34,6 +34,11 @@ export interface CreateRecordingPayload {
 export interface ConvertRecordingPayload {
   name?: string
   include_kinds?: string[]
+  /** 勾选节点：只转换这些 seq。 */
+  include_seqs?: number[]
+  /** 分段生成：只转换 [seq_from, seq_to] 闭区间。 */
+  seq_from?: number
+  seq_to?: number
   exclude_seqs?: number[]
   target_mode?: 'point' | 'element'
 }

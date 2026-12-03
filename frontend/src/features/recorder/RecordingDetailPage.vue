@@ -7,8 +7,8 @@ import {
   VideoPause,
   VideoPlay,
 } from '@element-plus/icons-vue'
-import { ElMessage, ElMessageBox, type TableInstance } from 'element-plus'
-import { computed, nextTick, ref, watch } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { describeApiError } from '@/api/client'
@@ -23,16 +23,30 @@ import {
   useRecordingEvents,
   useResumeRecording,
   useStopRecording,
+  type ConvertRecordingPayload,
 } from '@/api/recordings'
 import { useRecordingEventsWs } from '@/api/useRecordingEventsWs'
+import { useScripts } from '@/api/scripts'
+import { useDevices } from '@/api/devices'
 import type { RecordingEvent } from '@/types/api'
-import { formatVideoStatus, parseRecordingVideoMeta } from './lib/recordingVideo'
+import { parseRecordingVideoMeta } from './lib/recordingVideo'
+import {
+  eventCoordText,
+  eventDurationText,
+  eventScreenshotError,
+  eventScreenshotUrl,
+  eventTargetText,
+  recordingKindMeta,
+} from './lib/eventDisplay'
+import type { ConvertScopeKind } from './lib/convertScope'
+import ConvertToScriptDialog from './ConvertToScriptDialog.vue'
 import RecordingPlayback from './RecordingPlayback.vue'
+import RecordingStepsPanel from './RecordingStepsPanel.vue'
+import RecordingSummaryCard from './RecordingSummaryCard.vue'
 import {
   confidenceMeta,
-  formatBytes,
   formatDateTime,
-  formatDuration,
+  formatTime,
   recordingModeMeta,
   recordingStatusMeta,
 } from '@/lib/format'
@@ -71,12 +85,21 @@ const deleteVideoMutation = useDeleteRecordingVideo()
 const bulkDeleteEventsMutation = useBulkDeleteRecordingEvents(id)
 const convertMutation = useConvertRecording(id)
 const deleteRecordingMutation = useDeleteRecording()
-const eventsTableRef = ref<TableInstance>()
-const selectedEvents = ref<RecordingEvent[]>([])
+const selectedStepSeqs = ref<number[]>([])
+const selectedEvents = computed(() =>
+  events.value.filter((event) => selectedStepSeqs.value.includes(event.seq)),
+)
 const selectedSeq = ref<number | null>(null)
 const playbackRef = ref<{ seekToSeq: (seq: number) => void } | null>(null)
 const videoMeta = computed(() => parseRecordingVideoMeta(recording.value))
-const videoStatusText = computed(() => (videoMeta.value ? formatVideoStatus(videoMeta.value.status) : ''))
+const devicesQuery = useDevices({ refetchInterval: false, suppressError: true })
+const deviceLabel = computed(() => {
+  const serial = recording.value?.serial
+  if (!serial) return ''
+  const device = devicesQuery.data.value?.find((item) => item.serial === serial)
+  if (!device) return ''
+  return [device.brand, device.model].filter(Boolean).join(' ')
+})
 
 /** 录制中通过 WS 删除事件时，后端已删除的 seq 不再从 WS 缓冲区复活。 */
 const suppressedSeqs = ref<Set<number>>(new Set())
@@ -102,33 +125,25 @@ const selectedIndex = computed(() =>
 const statusMeta = computed(() => recordingStatusMeta(recording.value?.status))
 const modeMeta = computed(() => recordingModeMeta(recording.value?.mode))
 const hasScript = computed(() => Boolean(recording.value?.script_id))
-const convertLabel = computed(() => (hasScript.value ? '重新生成' : '转脚本'))
 const isPhysical = computed(() => recording.value?.mode === 'physical')
+
+// 同一录制可多次生成脚本：脚本文件里带 origin_recording_id，按它查出全部“分段脚本”。
+const generatedScriptsQuery = useScripts(
+  computed(() => ({ origin_recording_id: id.value, limit: 100, offset: 0 })),
+  { enabled: isStopped },
+)
+const generatedScripts = computed(() =>
+  (generatedScriptsQuery.data.value?.items ?? []).filter(
+    (script) => String(script.origin_recording_id ?? '') === id.value,
+  ),
+)
+const hasGeneratedScript = computed(() => hasScript.value || generatedScripts.value.length > 0)
+const convertLabel = computed(() => (hasGeneratedScript.value ? '再生成脚本' : '转脚本'))
 
 const captureError = computed(() => {
   const value = recording.value?.meta?.capture_error
   return typeof value === 'string' ? value.trim() : ''
 })
-
-const touchDeviceText = computed(() => {
-  if (!isPhysical.value) return ''
-  const meta = recording.value?.meta ?? {}
-  const name = typeof meta.touch_device_name === 'string' ? meta.touch_device_name : ''
-  const path = typeof meta.touch_device === 'string' ? meta.touch_device : ''
-  const screenValue = Array.isArray(meta.screen) ? meta.screen : []
-  const screen =
-    screenValue.length >= 2 && screenValue[0] != null && screenValue[1] != null
-      ? `${String(screenValue[0])}×${String(screenValue[1])}`
-      : ''
-  const device = name && path ? `${name}（${path}）` : name || path
-  return [device, screen].filter(Boolean).join(' · ')
-})
-
-const eventsEmptyDescription = computed(() =>
-  isPhysical.value
-    ? '暂无事件：在手机上操作后事件会实时出现在这里；若仍为 0，请查看上方采集信息/错误。'
-    : '暂无事件：去控制台在镜像上操作并开启录制。',
-)
 
 const liveHint = computed(() => {
   if (isPaused.value) return '已暂停，事件不会追加'
@@ -141,61 +156,8 @@ const liveHint = computed(() => {
 })
 
 const convertOpen = ref(false)
-const convertName = ref('')
-const convertTargetMode = ref<'point' | 'element'>('point')
+const convertInitialScope = ref<ConvertScopeKind>('all')
 const autoConvertHandled = ref(false)
-
-const KIND_META: Record<string, { label: string; tone: 'blue' | 'violet' | 'cyan' | 'amber' | 'gray' }> = {
-  tap: { label: '点击 tap', tone: 'blue' },
-  long_press: { label: '长按 long_press', tone: 'violet' },
-  swipe: { label: '滑动 swipe', tone: 'cyan' },
-  drag: { label: '拖拽 drag', tone: 'violet' },
-  input: { label: '输入 input', tone: 'amber' },
-  key: { label: '按键 key', tone: 'amber' },
-  app: { label: '应用 app', tone: 'violet' },
-}
-
-function kindMeta(kind: string): { label: string; tone: 'blue' | 'violet' | 'cyan' | 'amber' | 'gray' } {
-  return KIND_META[kind] ?? { label: kind, tone: 'gray' }
-}
-
-function rowClassName({ row }: { row: RecordingEvent }): string {
-  return row.confidence === 'low' ? 'recording-event-low' : ''
-}
-
-function targetText(event: RecordingEvent): string {
-  const target = event.payload.node ?? null
-  if (!target) return '—'
-  if (target.by === 'point') return `point (${target.x ?? '?'}, ${target.y ?? '?'})`
-  return `${target.by} = ${target.value ?? ''}`
-}
-
-function formatPoint(point: { x?: number; y?: number } | undefined): string {
-  if (!point) return '—'
-  return `(${point.x ?? '?'}, ${point.y ?? '?'})`
-}
-
-function coordText(event: RecordingEvent): string {
-  const payload = event.payload
-  if (payload.from || payload.to) return `${formatPoint(payload.from)} → ${formatPoint(payload.to)}`
-  if (payload.x !== undefined || payload.y !== undefined) return `${payload.x ?? '?'}, ${payload.y ?? '?'}`
-  return '—'
-}
-
-function locationText(event: RecordingEvent): string {
-  const target = targetText(event)
-  return target !== '—' ? target : coordText(event)
-}
-
-function eventScreenshot(event: RecordingEvent): string | null {
-  const value = event.payload.screenshot
-  return typeof value === 'string' && value.trim() ? value : null
-}
-
-function eventScreenshotError(event: RecordingEvent): string {
-  const value = event.payload.screenshot_error
-  return typeof value === 'string' ? value : ''
-}
 
 function selectEvent(seq: number): void {
   selectedSeq.value = seq
@@ -206,23 +168,6 @@ function moveEventSelection(delta: number): void {
   if (selectedIndex.value < 0) return
   const next = events.value[Math.min(events.value.length - 1, Math.max(0, selectedIndex.value + delta))]
   if (next) selectEvent(next.seq)
-}
-
-function durationText(event: RecordingEvent): string | null {
-  const duration = event.payload.duration_ms
-  return typeof duration === 'number' ? formatDuration(duration) : null
-}
-
-function onEventRowClick(
-  row: RecordingEvent,
-  column?: { type?: string; label?: string } | null,
-): void {
-  if (column?.type === 'selection') return
-  selectEvent(row.seq)
-}
-
-function onEventSelect(seq: number): void {
-  selectEvent(seq)
 }
 
 async function removeVideo(): Promise<void> {
@@ -244,28 +189,14 @@ async function removeVideo(): Promise<void> {
   })
 }
 
-function handleEventSelectionChange(rows: RecordingEvent[]): void {
-  selectedEvents.value = rows
-}
-
-function clearEventSelection(): void {
-  eventsTableRef.value?.clearSelection()
-  selectedEvents.value = []
-}
-
 function suppressSeqs(seqs: number[]): void {
   const next = new Set(suppressedSeqs.value)
   for (const seq of seqs) next.add(seq)
   suppressedSeqs.value = next
 }
 
-async function scrollEventsToBottom(): Promise<void> {
-  await nextTick()
-  eventsTableRef.value?.setScrollTop(Number.MAX_SAFE_INTEGER)
-}
-
 async function refreshAll(): Promise<void> {
-  clearEventSelection()
+  selectedStepSeqs.value = []
   await Promise.all([recordingQuery.refetch(), eventsQuery.refetch()])
 }
 
@@ -286,40 +217,31 @@ async function bulkDeleteEvents(): Promise<void> {
     notifyBulkDeleteResult(result, '事件')
     const failed = new Set((Array.isArray(result.failed) ? result.failed : []).map((item) => Number(item.id)))
     suppressSeqs(seqs.filter((seq) => !failed.has(seq)))
-    clearEventSelection()
+    selectedStepSeqs.value = []
     await Promise.all([eventsQuery.refetch(), recordingQuery.refetch()])
   } catch {
     // 全局错误提示
   }
 }
 
-function openConvert(): void {
-  convertName.value = `${recording.value?.name || '录制'} 脚本`
-  convertTargetMode.value = 'point'
+function openConvert(scope: ConvertScopeKind = 'all'): void {
+  convertInitialScope.value = scope
   convertOpen.value = true
 }
 
-async function primaryConvert(): Promise<void> {
-  if (hasScript.value) {
-    try {
-      await ElMessageBox.confirm(
-        '该录制已关联脚本。重新生成会基于当前事件创建一个新的关联脚本；之前的脚本不会被自动删除，但录制将指向新脚本。已删除的事件不会参与生成。',
-        '重新生成脚本',
-        { type: 'warning', confirmButtonText: '重新生成', cancelButtonText: '取消' },
-      )
-    } catch {
-      return
-    }
-  }
-  openConvert()
+/** 页头按钮：默认全部节点；勾选态的入口在节点列表批量条。 */
+function primaryConvert(): void {
+  openConvert('all')
 }
 
-async function handleConvert(): Promise<void> {
+function openConvertFromSelection(): void {
+  if (selectedEvents.value.length === 0) return
+  openConvert('selected')
+}
+
+async function handleConvert(payload: ConvertRecordingPayload): Promise<void> {
   try {
-    const result = await convertMutation.mutateAsync({
-      name: convertName.value.trim() || undefined,
-      target_mode: convertTargetMode.value,
-    })
+    const result = await convertMutation.mutateAsync(payload)
     const warnings = Array.isArray(result.warnings) ? result.warnings : []
     if (warnings.length > 0) {
       const first = warnings[0]
@@ -347,6 +269,11 @@ async function handleConvert(): Promise<void> {
 
 function openScript(): void {
   if (recording.value?.script_id) void router.push(`/scripts/${recording.value.script_id}`)
+}
+
+function openScriptById(scriptId: string): void {
+  if (!scriptId) return
+  void router.push(`/scripts/${scriptId}`)
 }
 
 async function pauseRecording(): Promise<void> {
@@ -390,7 +317,7 @@ async function removeEvent(seq: number): Promise<void> {
     onSuccess: () => {
       ElMessage.success(`已删除事件 #${seq}`)
       suppressSeqs([seq])
-      clearEventSelection()
+      selectedStepSeqs.value = []
       void eventsQuery.refetch()
       void recordingQuery.refetch()
     },
@@ -464,20 +391,12 @@ watch(
       return
     }
     if (!selectedSeq.value || !list.some((event) => event.seq === selectedSeq.value)) {
-      selectedSeq.value = list[list.length - 1]?.seq ?? null
+      selectedSeq.value = list[0]?.seq ?? null
     }
   },
   { immediate: true },
 )
 
-// 实时追加时事件表自动滚到底；首帧/首次加载也贴底。
-watch(
-  () => [events.value.length, isLive.value] as const,
-  ([length, live], [previousLength, previousLive]) => {
-    if (!live) return
-    if (length > previousLength || (!previousLive && length > 0)) void scrollEventsToBottom()
-  },
-)
 </script>
 
 <template>
@@ -556,156 +475,63 @@ watch(
       </div>
     </Notice>
 
-    <section class="card">
-      <div class="card-head">
-        <h2>录制摘要</h2>
-        <span class="hint">停止后可转脚本</span>
+    <Notice
+      v-if="eventsQuery.isError.value && !recordingWs.connected.value"
+      severity="danger"
+      title="事件加载失败"
+      style="margin: 0"
+    >
+      <div class="row wrap">
+        <span>{{ describeApiError(eventsQuery.error.value) }}</span>
+        <el-button size="small" @click="refreshAll">重试</el-button>
       </div>
-      <div class="card-body">
-        <div class="recording-summary">
-          <div class="kv">
-            <span>事件数</span>
-            <strong>{{ eventCount }}</strong>
-          </div>
-          <div class="kv">
-            <span>开始时间</span>
-            <strong>{{ formatDateTime(recording.started_at) }}</strong>
-          </div>
-          <div class="kv">
-            <span>结束时间</span>
-            <strong>{{ formatDateTime(recording.ended_at) }}</strong>
-          </div>
-          <div class="kv">
-            <span>关联脚本</span>
-            <strong>
-              <span v-if="recording.script_id">{{ recording.script_name || recording.script_id }}</span>
-              <span v-else class="muted">尚未生成</span>
-            </strong>
-          </div>
-          <div v-if="touchDeviceText" class="kv kv-wide">
-            <span>采集设备</span>
-            <strong class="code-text" :title="touchDeviceText">{{ touchDeviceText }}</strong>
-          </div>
-          <div v-if="videoMeta" class="kv kv-wide">
-            <span>视频</span>
-            <strong>
-              <StatusTag :tone="videoMeta.segments.length > 0 ? 'green' : 'gray'">{{ videoStatusText }}</StatusTag>
-              <span v-if="videoMeta.segments.length > 0" class="hint" style="margin-left: 6px">
-                {{ videoMeta.segments.length }} 段 · {{ formatBytes(videoMeta.total_bytes) }}
-              </span>
-            </strong>
-          </div>
-        </div>
-      </div>
-    </section>
+    </Notice>
 
-    <RecordingPlayback
-      ref="playbackRef"
+    <RecordingSummaryCard
       :recording="recording"
       :events="events"
-      :selected-seq="selectedSeq"
-      @select-event="onEventSelect"
-      @delete-video="removeVideo"
+      :scripts="generatedScripts"
+      :device-label="deviceLabel"
+      :video-meta="videoMeta"
+      @open-script="openScriptById"
     />
 
-    <div class="recording-workspace">
-      <section class="card recording-nodes">
-        <div class="card-head">
-          <h2>
-            节点列表
-            <span class="tag blue" style="margin-left: 4px">{{ eventCount }}</span>
-          </h2>
-          <span class="hint">点击节点查看详情与截图 · 可勾选批量删除 · 最多 {{ MAX_EVENTS }} 条</span>
-        </div>
+    <div class="recording-main">
+      <RecordingPlayback
+        ref="playbackRef"
+        class="recording-main-playback"
+        :recording="recording"
+        :events="events"
+        :selected-seq="selectedSeq"
+        @select-event="selectEvent"
+        @delete-video="removeVideo"
+      />
 
-        <div v-if="selectedEvents.length > 0" class="batch-bar">
-          <strong>已选 {{ selectedEvents.length }} 个节点</strong>
-          <span class="small">删除后转脚本不包含这些事件</span>
-          <span class="spacer" />
-          <el-button
-            size="small"
-            type="danger"
-            :loading="bulkDeleteEventsMutation.isPending.value"
-            @click="bulkDeleteEvents"
-          >
-            删除选中
-          </el-button>
-          <el-button size="small" @click="clearEventSelection">取消</el-button>
-        </div>
-
-        <Notice
-          v-if="eventsQuery.isError.value && !recordingWs.connected.value"
-          severity="danger"
-          title="事件加载失败"
-          style="margin: 8px"
-        >
-          <div class="row wrap">
-            <span>{{ describeApiError(eventsQuery.error.value) }}</span>
-            <el-button size="small" @click="refreshAll">重试</el-button>
-          </div>
-        </Notice>
-
-        <el-table
-          ref="eventsTableRef"
-          v-loading="eventsQuery.isLoading.value"
-          :data="events"
-          row-key="seq"
-          :row-class-name="rowClassName"
-          max-height="640"
-          @row-click="onEventRowClick"
-          @selection-change="handleEventSelectionChange"
-        >
-          <el-table-column type="selection" width="34" />
-          <el-table-column label="seq" width="52">
-            <template #default="{ row }"><span class="code-text small">{{ row.seq }}</span></template>
-          </el-table-column>
-          <el-table-column label="类型" width="104">
-            <template #default="{ row }">
-              <StatusTag :tone="kindMeta(row.kind).tone">{{ kindMeta(row.kind).label }}</StatusTag>
-            </template>
-          </el-table-column>
-          <el-table-column label="目标 / 坐标" min-width="150">
-            <template #default="{ row }">
-              <span class="code-text small">{{ locationText(row) }}</span>
-              <div v-if="durationText(row)" class="cell-sub">时长 {{ durationText(row) }}</div>
-            </template>
-          </el-table-column>
-          <el-table-column label="截图" width="52" align="center">
-            <template #default="{ row }">
-              <img v-if="eventScreenshot(row)" class="event-thumb" :src="eventScreenshot(row) ?? ''" alt="" loading="lazy" />
-              <span v-else class="event-thumb-empty">—</span>
-            </template>
-          </el-table-column>
-          <template #empty>
-            <el-empty :description="eventsEmptyDescription">
-              <el-button
-                v-if="!isPhysical"
-                type="primary"
-                @click="router.push({ path: '/console', query: { tab: 'manual', manual: 'record' } })"
-              >
-                去控制台录制
-              </el-button>
-            </el-empty>
-          </template>
-        </el-table>
-
-        <div v-if="events.length < eventCount" class="table-foot">
-          <span>当前加载 {{ events.length }} / 共 {{ eventCount }} 个事件</span>
-        </div>
-      </section>
+      <RecordingStepsPanel
+        v-model:selected-seqs="selectedStepSeqs"
+        class="recording-main-steps"
+        :events="events"
+        :event-count="eventCount"
+        :selected-seq="selectedSeq"
+        @select="selectEvent"
+        @generate="openConvertFromSelection"
+        @delete-selected="bulkDeleteEvents"
+      />
 
       <section class="card recording-node-detail">
         <div class="card-head">
-          <h2>节点详情</h2>
-          <span v-if="selectedEvent" class="hint">#{{ selectedEvent.seq }} · {{ formatDateTime(selectedEvent.created_at) }}</span>
+          <h2>步骤详情</h2>
+          <span v-if="selectedEvent" class="hint">
+            #{{ selectedEvent.seq }} · {{ formatDateTime(selectedEvent.created_at) }}
+          </span>
         </div>
 
         <template v-if="selectedEvent">
           <div class="node-shot">
             <el-image
-              v-if="eventScreenshot(selectedEvent)"
-              :src="eventScreenshot(selectedEvent) ?? ''"
-              :preview-src-list="[eventScreenshot(selectedEvent) ?? '']"
+              v-if="eventScreenshotUrl(selectedEvent)"
+              :src="eventScreenshotUrl(selectedEvent) ?? ''"
+              :preview-src-list="[eventScreenshotUrl(selectedEvent) ?? '']"
               fit="contain"
               class="node-shot-image"
               preview-teleported
@@ -730,27 +556,35 @@ watch(
           <div class="node-detail-grid">
             <div class="kv">
               <span>类型</span>
-              <strong><StatusTag :tone="kindMeta(selectedEvent.kind).tone">{{ kindMeta(selectedEvent.kind).label }}</StatusTag></strong>
+              <strong>
+                <StatusTag :tone="recordingKindMeta(selectedEvent.kind).tone">
+                  {{ recordingKindMeta(selectedEvent.kind).label }}
+                </StatusTag>
+              </strong>
             </div>
             <div class="kv">
               <span>置信度</span>
-              <strong><StatusTag :tone="confidenceMeta(selectedEvent.confidence).tone">{{ confidenceMeta(selectedEvent.confidence).label }}</StatusTag></strong>
+              <strong>
+                <StatusTag :tone="confidenceMeta(selectedEvent.confidence).tone">
+                  {{ confidenceMeta(selectedEvent.confidence).label }}
+                </StatusTag>
+              </strong>
             </div>
             <div class="kv">
               <span>目标</span>
-              <strong class="code-text">{{ targetText(selectedEvent) }}</strong>
+              <strong class="code-text">{{ eventTargetText(selectedEvent) }}</strong>
             </div>
             <div class="kv">
               <span>坐标</span>
-              <strong class="code-text">{{ coordText(selectedEvent) }}</strong>
+              <strong class="code-text">{{ eventCoordText(selectedEvent) }}</strong>
             </div>
             <div class="kv">
               <span>时间</span>
-              <strong>{{ formatDateTime(selectedEvent.created_at) }}</strong>
+              <strong>{{ formatTime(selectedEvent.created_at) }}</strong>
             </div>
             <div class="kv">
               <span>时长</span>
-              <strong>{{ durationText(selectedEvent) || '—' }}</strong>
+              <strong>{{ eventDurationText(selectedEvent) || '—' }}</strong>
             </div>
           </div>
 
@@ -759,7 +593,9 @@ watch(
           </div>
 
           <div class="node-detail-actions">
-            <el-button size="small" :disabled="selectedIndex <= 0" @click="moveEventSelection(-1)">上一个</el-button>
+            <el-button size="small" :disabled="selectedIndex <= 0" @click="moveEventSelection(-1)">
+              上一个
+            </el-button>
             <el-button
               size="small"
               :disabled="selectedIndex < 0 || selectedIndex >= events.length - 1"
@@ -769,76 +605,62 @@ watch(
             </el-button>
             <el-button size="small" @click="selectEvent(selectedEvent.seq)">在视频中定位</el-button>
             <span class="spacer" />
-            <el-button size="small" type="danger" :icon="Delete" @click="removeEvent(selectedEvent.seq)">
-              删除节点
+            <el-button
+              size="small"
+              type="danger"
+              :icon="Delete"
+              @click="removeEvent(selectedEvent.seq)"
+            >
+              删除步骤
             </el-button>
           </div>
         </template>
 
-        <el-empty v-else description="点击左侧节点查看截图与详情" :image-size="72" />
+        <el-empty v-else description="点击步骤查看截图与定位" :image-size="72" />
       </section>
     </div>
 
-    <el-dialog v-model="convertOpen" :title="hasScript ? '重新生成脚本' : '转脚本'" width="540px" append-to-body>
-      <el-form label-position="top" size="small">
-        <el-form-item label="脚本名称">
-          <el-input
-            v-model="convertName"
-            :placeholder="recording ? `默认：${recording.name}` : '默认：录制名称'"
-            maxlength="200"
-          />
-        </el-form-item>
-        <el-form-item label="点击定位方式">
-          <el-radio-group v-model="convertTargetMode">
-            <el-radio-button value="point">绝对坐标（推荐）</el-radio-button>
-            <el-radio-button value="element">元素定位</el-radio-button>
-          </el-radio-group>
-          <div class="hint" style="margin-top: 4px">
-            坐标：只记绝对像素点，游戏/自绘界面等无障碍树不可靠时最稳；元素：优先用文本/资源 id 定位。
-          </div>
-        </el-form-item>
-        <div class="hint">已删除的事件不会参与转换；转换完成后会跳转到脚本编辑器。</div>
-      </el-form>
-      <template #footer>
-        <el-button @click="convertOpen = false">取消</el-button>
-        <el-button type="primary" :loading="convertMutation.isPending.value" @click="handleConvert">
-          {{ hasScript ? '重新生成' : '生成脚本' }}
-        </el-button>
-      </template>
-    </el-dialog>
+    <ConvertToScriptDialog
+      v-model:open="convertOpen"
+      :recording-name="recording.name || '录制'"
+      :event-count="eventCount"
+      :events="events"
+      :selected-events="selectedEvents"
+      :has-existing-script="hasGeneratedScript"
+      :pending="convertMutation.isPending.value"
+      :initial-scope="convertInitialScope"
+      @submit="handleConvert"
+    />
   </div>
 </template>
 
 <style scoped>
-.recording-workspace {
+.recording-main {
   display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(320px, 0.85fr);
+  grid-template-columns: minmax(0, 1.45fr) minmax(340px, 0.85fr) minmax(300px, 0.7fr);
+  grid-template-rows: 640px;
   gap: 10px;
-  align-items: start;
+  align-items: stretch;
 }
 
-.recording-nodes {
+.recording-main-steps {
+  max-height: 640px;
+}
+
+.recording-main > * {
+  min-width: 0;
+  min-height: 0;
+}
+
+.recording-main-playback,
+.recording-main-steps {
   min-width: 0;
 }
 
 .recording-node-detail {
-  position: sticky;
-  top: 10px;
   min-width: 0;
-}
-
-.event-thumb {
-  width: 32px;
-  height: 46px;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  object-fit: cover;
-  background: #0a0c10;
-}
-
-.event-thumb-empty {
-  color: var(--muted-2);
-  font-size: 9px;
+  max-height: 640px;
+  overflow: auto;
 }
 
 .node-shot {
@@ -846,7 +668,7 @@ watch(
   align-items: center;
   justify-content: center;
   min-height: 220px;
-  max-height: 460px;
+  max-height: 320px;
   margin-bottom: 8px;
   overflow: hidden;
   border: 1px solid var(--line);
@@ -856,11 +678,11 @@ watch(
 
 .node-shot-image {
   width: 100%;
-  max-height: 460px;
+  max-height: 320px;
 }
 
 .node-shot-image :deep(img) {
-  max-height: 460px;
+  max-height: 320px;
   object-fit: contain;
 }
 
@@ -918,13 +740,25 @@ watch(
   margin-top: 9px;
 }
 
-@media (max-width: 1100px) {
-  .recording-workspace {
-    grid-template-columns: 1fr;
+@media (max-width: 1499px) {
+  .recording-main {
+    grid-template-columns: minmax(0, 1fr) minmax(320px, 0.85fr);
+    grid-template-rows: 640px auto;
   }
 
   .recording-node-detail {
-    position: static;
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 1099px) {
+  .recording-main {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+  }
+
+  .recording-node-detail {
+    grid-column: auto;
   }
 }
 
@@ -964,24 +798,6 @@ watch(
   flex: 1;
 }
 
-.recording-summary {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.recording-summary .kv strong {
-  font-size: 11.5px;
-}
-
-.recording-summary .kv > span {
-  white-space: nowrap;
-}
-
-.recording-summary .kv-wide {
-  grid-column: 1 / -1;
-}
-
 @keyframes recording-live-pulse {
   0%,
   100% {
@@ -989,12 +805,6 @@ watch(
   }
   50% {
     opacity: 0.35;
-  }
-}
-
-@media (max-width: 900px) {
-  .recording-summary {
-    grid-template-columns: 1fr 1fr;
   }
 }
 </style>

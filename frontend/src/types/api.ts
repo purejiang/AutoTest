@@ -221,6 +221,8 @@ export interface ScriptData {
   name: string
   notes: string
   variables: Record<string, string>
+  /** 必填参数名：必须在 variables 里；运行创建时解析后为空会被拦截。 */
+  required_variables?: string[]
   settings: ScriptSettings
   defaults: { retry: Retry | null }
   steps: StepNode[]
@@ -336,9 +338,9 @@ export interface Run {
   } | null
   created_at: string
   debug?: { step_mode?: boolean; breakpoints?: string[] } | null
-  /** 本次运行的变量覆盖（只含与脚本默认值不同的项）。 */
+  /** 新运行 = 创建时解析后的固定参数表（根变量已解析）；旧运行 = 本次变量覆盖。 */
   variables?: Record<string, string>
-  /** 本次运行实际生效的变量（脚本默认 + 覆盖）。 */
+  /** 本次运行实际生效值；新运行等于参数表，旧运行为脚本默认 + 覆盖。 */
   effective_variables?: Record<string, string>
 }
 
@@ -465,6 +467,8 @@ export interface RecordingVideoSegment {
   media_start_ms: number
   gap_before_ms: number
   screen?: number[] | null
+  /** 实际录制尺寸（缩放到长边上限时与 screen 不同）；旧录制没有此字段。 */
+  video_screen?: number[] | null
   rotation?: number | null
 }
 
@@ -486,15 +490,21 @@ export interface RecordingEvent {
   seq: number
   kind: string
   payload: {
-    x?: number
-    y?: number
-    duration_ms?: number
-    text?: string
-    key?: string
+    x?: number | null
+    y?: number | null
+    duration_ms?: number | null
+    text?: string | null
+    key?: string | null
     /** 后端落库字段为 node */
     node?: Target | null
-    from?: { x: number; y: number }
-    to?: { x: number; y: number }
+    from?: { x: number; y: number } | null
+    to?: { x: number; y: number } | null
+    /** 滑动/拖拽轨迹采样点（后端落库字段），兼容 {x,y} 与 [x,y]。 */
+    path?: Array<{ x: number; y: number } | [number, number]> | null
+    target?: Target | null
+    screenshot?: string | null
+    screenshot_error?: string | null
+    screenshot_at?: string | null
     confidence_reason?: string
     [key: string]: unknown
   }
@@ -546,6 +556,12 @@ export interface SettingsResponse {
   /** POST /api/settings/reload 时：改了但需要重启才生效的启动项 */
   restart_required?: string[] | null
   schema: SettingEntry[]
+}
+
+export interface RootVariablesResponse {
+  variables: Record<string, string>
+  /** 根变量文件路径（默认 ~/.autotest/variables.json） */
+  path: string
 }
 
 export interface HealthResponse {

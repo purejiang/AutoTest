@@ -4,9 +4,13 @@ import type { Recording, RecordingEvent, RecordingVideoSegment } from '@/types/a
 
 import {
   buildRecordingTimeline,
+  eventPathPoints,
+  eventPoint,
   formatVideoStatus,
   parseRecordingVideoMeta,
+  recordingDurationMs,
   segmentAtContent,
+  videoContentRect,
 } from './recordingVideo'
 
 const segments: RecordingVideoSegment[] = [
@@ -92,5 +96,69 @@ describe('recording video timeline', () => {
     expect(parseRecordingVideoMeta(null)).toBeNull()
     expect(parseRecordingVideoMeta({ meta: { video: { status: 'weird' } } } as unknown as Recording)?.status).toBe('failed')
     expect(formatVideoStatus('disk_full')).toContain('磁盘')
+  })
+})
+
+describe('recording path geometry', () => {
+  it('computes the letterboxed video content rect', () => {
+    const portrait = videoContentRect(600, 440, 1200, 2670)
+    expect(portrait.height).toBeCloseTo(440)
+    expect(portrait.width).toBeCloseTo((1200 * 440) / 2670)
+    expect(portrait.left).toBeCloseTo((600 - portrait.width) / 2)
+    expect(portrait.top).toBeCloseTo(0)
+
+    const landscape = videoContentRect(600, 440, 1920, 1080)
+    expect(landscape.width).toBeCloseTo(600)
+    expect(landscape.height).toBeCloseTo((1080 * 600) / 1920)
+    expect(landscape.top).toBeCloseTo((440 - landscape.height) / 2)
+
+    expect(videoContentRect(0, 440, 1200, 2670)).toEqual({ left: 0, top: 0, width: 0, height: 0 })
+  })
+
+  it('extracts tap and swipe anchor points', () => {
+    const tap = { ...event(1, new Date(1_005_000).toISOString()), payload: { x: 10, y: 20 } }
+    expect(eventPoint(tap)).toEqual({ x: 10, y: 20 })
+
+    const swipe = {
+      ...event(2, new Date(1_006_000).toISOString()),
+      kind: 'swipe',
+      payload: {
+        from: { x: 1, y: 2 },
+        to: { x: 3, y: 4 },
+        path: [
+          { x: 1, y: 2 },
+          { x: 2, y: 3 },
+          { x: 3, y: 4 },
+        ],
+      },
+    }
+    expect(eventPoint(swipe)).toEqual({ x: 1, y: 2 })
+    expect(eventPathPoints(swipe)).toEqual([
+      { x: 1, y: 2 },
+      { x: 2, y: 3 },
+      { x: 3, y: 4 },
+    ])
+
+    const noCoords = {
+      ...event(3, new Date(1_007_000).toISOString()),
+      payload: { x: null, y: null },
+    }
+    expect(eventPoint(noCoords)).toBeNull()
+    expect(eventPathPoints(noCoords)).toEqual([])
+
+    const pointNode = {
+      ...event(4, new Date(1_008_000).toISOString()),
+      payload: { node: { by: 'point' as const, x: 5, y: 6 } },
+    }
+    expect(eventPoint(pointNode)).toEqual({ x: 5, y: 6 })
+  })
+
+  it('computes the recording wall-clock duration', () => {
+    const recording = {
+      started_at: '2026-12-02T10:00:00Z',
+      ended_at: '2026-12-02T10:12:13Z',
+    } as Recording
+    expect(recordingDurationMs(recording)).toBe(733_000)
+    expect(recordingDurationMs({ ...recording, ended_at: null } as Recording)).toBeNull()
   })
 })

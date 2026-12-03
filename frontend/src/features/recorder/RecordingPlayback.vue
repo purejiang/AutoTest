@@ -2,19 +2,22 @@
 // 录制回放：分段 mp4 自动续播 + 一条内容时间轴 + 事件刻度。
 // 段间空隙已压缩；事件墙钟通过 meta.video.segments 映射到内容时间。
 import { CaretRight, Delete, Download, VideoPause } from '@element-plus/icons-vue'
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import type { Recording, RecordingEvent } from '@/types/api'
+import { usePersistentFlag } from '@/composables/usePersistentFlag'
 import { formatBytes, formatElapsedClock } from '@/lib/format'
 import StatusTag from '@/components/StatusTag.vue'
 
 import EventMap from './EventMap.vue'
+import RecordingPathOverlay from './RecordingPathOverlay.vue'
 import {
   buildRecordingTimeline,
   findEventPoint,
   formatVideoStatus,
   parseRecordingVideoMeta,
   segmentAtContent,
+  videoContentRect,
 } from './lib/recordingVideo'
 
 const props = withDefaults(
@@ -44,6 +47,11 @@ const playing = ref(false)
 const error = ref<string | null>(null)
 const pendingSeekMs = ref<number | null>(null)
 const pendingPlay = ref(false)
+const stageRef = ref<HTMLElement | null>(null)
+const overlayRect = ref({ left: 0, top: 0, width: 0, height: 0 })
+const intrinsicSize = ref({ width: 0, height: 0 })
+const showPaths = usePersistentFlag('autotest.recording.show-paths')
+let overlayObserver: ResizeObserver | null = null
 
 const hasVideo = computed(() => segments.value.length > 0 && Boolean(currentUrl.value))
 const statusText = computed(() => (meta.value ? formatVideoStatus(meta.value.status) : '无视频'))
@@ -56,6 +64,82 @@ const progressPercent = computed(() =>
 const segmentLabel = computed(() =>
   segments.value.length > 0 ? `第 ${currentIndex.value + 1} / ${segments.value.length} 段` : '',
 )
+
+const currentSegmentEvents = computed(() => {
+  const index = currentSegment.value?.index
+  if (index === undefined || index === null) return []
+  return timeline.value.events
+    .filter((point) => point.segmentIndex === index)
+    .map((point) => point.event)
+})
+
+const overlayScreen = computed<[number, number] | null>(() => {
+  const segment = currentSegment.value
+  const segmentScreen = segment?.screen
+  if (
+    Array.isArray(segmentScreen) &&
+    segmentScreen.length >= 2 &&
+    Number(segmentScreen[0]) > 0 &&
+    Number(segmentScreen[1]) > 0
+  ) {
+    return [Number(segmentScreen[0]), Number(segmentScreen[1])]
+  }
+  const metaScreen = (props.recording.meta as Record<string, unknown> | undefined)?.screen
+  if (
+    Array.isArray(metaScreen) &&
+    metaScreen.length >= 2 &&
+    Number(metaScreen[0]) > 0 &&
+    Number(metaScreen[1]) > 0
+  ) {
+    return [Number(metaScreen[0]), Number(metaScreen[1])]
+  }
+  const size = intrinsicSize.value
+  if (size.width > 0 && size.height > 0) return [size.width, size.height]
+  return null
+})
+
+const activeSeq = computed<number | null>(() => {
+  const index = currentSegment.value?.index
+  if (index === undefined || index === null) return null
+  let best: { seq: number; contentMs: number } | null = null
+  for (const point of timeline.value.events) {
+    if (point.segmentIndex !== index) continue
+    if (point.contentMs > currentContentMs.value + 1) continue
+    if (!best || point.contentMs >= best.contentMs) {
+      best = { seq: point.event.seq, contentMs: point.contentMs }
+    }
+  }
+  return best?.seq ?? null
+})
+
+function updateOverlayRect(): void {
+  const stage = stageRef.value
+  const video = videoRef.value
+  if (!stage || !video || video.videoWidth <= 0 || video.videoHeight <= 0) {
+    overlayRect.value = { left: 0, top: 0, width: 0, height: 0 }
+    return
+  }
+  intrinsicSize.value = { width: video.videoWidth, height: video.videoHeight }
+  const stageRect = stage.getBoundingClientRect()
+  const videoRect = video.getBoundingClientRect()
+  const content = videoContentRect(
+    videoRect.width,
+    videoRect.height,
+    video.videoWidth,
+    video.videoHeight,
+  )
+  overlayRect.value = {
+    left: videoRect.left - stageRect.left + content.left,
+    top: videoRect.top - stageRect.top + content.top,
+    width: content.width,
+    height: content.height,
+  }
+}
+
+function scheduleOverlayRect(): void {
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(updateOverlayRect)
+  else updateOverlayRect()
+}
 
 function clampIndex(index: number): number {
   return Math.min(Math.max(0, index), Math.max(0, segments.value.length - 1))
@@ -86,6 +170,7 @@ function togglePlay(): void {
 function onLoadedMetadata(): void {
   const video = videoRef.value
   if (!video) return
+  scheduleOverlayRect()
   if (pendingSeekMs.value !== null) {
     const seconds = pendingSeekMs.value / 1000
     try {
@@ -221,6 +306,41 @@ watch(
   },
 )
 
+onMounted(() => {
+  window.addEventListener('resize', scheduleOverlayRect)
+  if (typeof ResizeObserver !== 'undefined') {
+    overlayObserver = new ResizeObserver(scheduleOverlayRect)
+    if (stageRef.value) overlayObserver.observe(stageRef.value)
+    if (videoRef.value) overlayObserver.observe(videoRef.value)
+  }
+  scheduleOverlayRect()
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', scheduleOverlayRect)
+  overlayObserver?.disconnect()
+  overlayObserver = null
+})
+
+watch(currentIndex, () => {
+  void nextTick(scheduleOverlayRect)
+})
+
+watch(
+  () => currentUrl.value,
+  () => {
+    void nextTick(scheduleOverlayRect)
+  },
+)
+
+watch(hasVideo, (value) => {
+  if (!value || typeof ResizeObserver === 'undefined') return
+  overlayObserver?.disconnect()
+  overlayObserver = new ResizeObserver(scheduleOverlayRect)
+  if (stageRef.value) overlayObserver.observe(stageRef.value)
+  if (videoRef.value) overlayObserver.observe(videoRef.value)
+})
+
 defineExpose({ seekToSeq, seekContent, play: playVideo })
 </script>
 
@@ -231,6 +351,9 @@ defineExpose({ seekToSeq, seekContent, play: playVideo })
       <StatusTag class="video-status" :tone="hasVideo ? 'green' : 'gray'">{{ statusText }}</StatusTag>
       <span v-if="meta && meta.total_bytes > 0" class="hint">{{ formatBytes(meta.total_bytes) }}</span>
       <span class="spacer" />
+      <el-button v-if="hasVideo" size="small" text @click="showPaths = !showPaths">
+        {{ showPaths ? '隐藏操作路径' : '显示操作路径' }}
+      </el-button>
       <el-button size="small" text :icon="Download" :disabled="!currentUrl" @click="redownloadCurrent">
         下载本段
       </el-button>
@@ -240,7 +363,7 @@ defineExpose({ seekToSeq, seekContent, play: playVideo })
     </div>
 
     <div v-if="hasVideo" class="playback-body">
-      <div class="playback-stage">
+      <div ref="stageRef" class="playback-stage">
         <video
           ref="videoRef"
           class="playback-video"
@@ -254,6 +377,14 @@ defineExpose({ seekToSeq, seekContent, play: playVideo })
           @play="onPlay"
           @pause="onPause"
           @error="onVideoError"
+        />
+        <RecordingPathOverlay
+          v-if="showPaths && overlayScreen"
+          :events="currentSegmentEvents"
+          :screen="overlayScreen"
+          :rect="overlayRect"
+          :selected-seq="selectedSeq"
+          :active-seq="activeSeq"
         />
         <div class="playback-controls">
           <el-button size="small" circle :icon="playing ? VideoPause : CaretRight" @click="togglePlay" />

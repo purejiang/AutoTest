@@ -7,7 +7,7 @@
 //
 // 允许的差异：手写类型可以比后端更窄（如 `error` 用 `{code?, message?}` 代替 free-form dict）、
 // 可以多出客户端补充字段。任何一侧漂移都会让 `npm run typecheck` 失败。
-import type { Artifact, Recording, Run, RunDetail, Script, SettingEntry, SettingsResponse, StepResult } from './api'
+import type { Artifact, Recording, RootVariablesResponse, Run, RunDetail, Script, SettingEntry, SettingsResponse, StepResult } from './api'
 import type { components } from './generated'
 
 type Schema<K extends keyof components['schemas']> = components['schemas'][K]
@@ -56,6 +56,12 @@ export const runDetailArraysCheck: DetailArraysOk = true
 // 设置页：后端 SettingsOut 与手写 SettingsResponse / SettingEntry 的字段与可空性对齐。
 export const settingsContractCheck: AssertCompatible<Plain<Schema<'SettingsOut'>>, SettingsResponse> = true
 export const settingEntryContractCheck: AssertCompatible<Plain<Schema<'SettingEntryOut'>>, SettingEntry> = true
+
+// 根变量：GET/PUT /api/variables 的响应与手写类型对齐。
+export const rootVariablesContractCheck: AssertCompatible<
+  Plain<Schema<'RootVariablesOut'>>,
+  RootVariablesResponse
+> = true
 
 // 脚本 / 录制：列表项与详情共用同一模型（RecordingOut / ScriptOut）。
 export const scriptContractCheck: AssertCompatible<Plain<Schema<'ScriptOut'>>, Script> = true

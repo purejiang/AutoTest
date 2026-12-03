@@ -120,7 +120,7 @@ function kindMeta(kind: string): { label: string; tone: 'blue' | 'violet' | 'cya
   return EVENT_KIND_META[kind] ?? { label: kind, tone: 'gray' }
 }
 
-function pointText(point?: { x?: number; y?: number }): string {
+function pointText(point?: { x?: number | null; y?: number | null } | null): string {
   if (!point) return '—'
   return `(${point.x ?? '?'}, ${point.y ?? '?'})`
 }
