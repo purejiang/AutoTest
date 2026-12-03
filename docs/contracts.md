@@ -141,17 +141,25 @@ recording_events/reports，索引见 models.py。
 结构校验用 `app.schemas`（Lead 已写，12 类节点 params 见其模型定义）；语义校验（id 唯一、
 goto 目标、sub_script 存在性 warning）用 `schemas.validate_script()`。
 
-- `variables`：`{name: str}`，脚本级默认值；运行时可被请求 `variables` 覆盖（只影响这一次运行）。
-  根脚本生效值 = 脚本 `variables` + 本次请求覆盖（请求优先）。
-  **子脚本不自动继承父上下文变量**：进入 `sub_script` 时，子上下文只包含子脚本自己的 `variables` +
-  `sub_script` 节点的 `variables` 显式映射（映射值先在父上下文插值，优先级最高）；原始值为空字符串的
-  映射项视为“不传”，回退子脚本默认。嵌套子脚本需要逐层显式映射。
-  子脚本用到但未声明、且没有显式传值的变量，运行时保持 `{{name}}` 字面量并 emit 一条 `log` warn。
-  **变量值自身允许引用其他变量**：运行开始时对生效变量（脚本默认 + 本次覆盖，含控制台全局面板）
-  做一次递归解析，例如全局面板 `{"base": "alice", "full": "{{base}}/x"}` 会把 `full` 解析为
-  `alice/x`。未知引用保留 `{{name}}` 字面量并告警；**自引用/循环引用是非法输入**：运行参数弹窗会
-  直接提示并阻止开始，`POST /api/runs` 返回 `VALIDATION_ERROR`（循环链如 `name → name`）。解析只发生在
-  变量值层面，节点字段插值仍保持**单遍替换**，避免把用户文本里的 `{{...}}` 无限展开。
+- `variables`：`{name: str}`，脚本级**固定参数表**；创建运行时可被请求 `variables` 覆盖（只影响这一次运行，
+  且只能改已声明的键；未声明 → `VALIDATION_ERROR`）。
+  变量分三层（L0 根变量 / L1 主脚本变量 / L2 子脚本变量），只允许通过引用逐层传递：
+  - **L0 根变量**：`~/.autotest/variables.json`（`AUTOTEST_VARIABLES` 可覆盖路径），控制台「根变量」
+    表单编辑；`GET/PUT /api/variables`。根变量**不自动进入参数表**；主脚本变量默认值/运行参数值里
+    用 `{{name}}` 显式引用。根变量之间可互相引用（同层），必须无环、无未知引用。
+  - **L1 主脚本变量**：脚本 `data.variables` 就是本次运行的固定参数表。创建运行时解析
+    （引用源 = 根变量 + 参数表，同名时参数表优先），解析后的完整表写入 `runs.variables`；执行与历史
+    展示都用这份冻结值。节点字段只能引用本脚本变量表；根变量名未在表中声明时，节点里保留字面量并 warn。
+  - **L2 子脚本变量**：进入 `sub_script` 时，子上下文只包含子脚本自己的 `variables` +
+    `sub_script` 节点的 `variables` 显式映射（映射值先在父表插值，优先级最高）；原始值为空字符串的
+    映射项视为“不传”，回退子脚本默认。子脚本不继承父脚本变量，也不读取根变量；嵌套子脚本需要逐层显式映射。
+  - **同名遮蔽**：脚本变量优先于根变量，因此**建议根变量统一加 `root.` 前缀**（如 `root.account`）。
+    同名且脚本默认值写 `{{同名}}` 会被判为自引用，前后端错误提示会建议给根变量换名。
+  变量值自身允许引用其他变量，且支持**字符串内嵌引用**：例如 `{"base":"alice","full":"nice {{base}}"}` 会把
+  `full` 解析为 `nice alice`；多引用、`{{ base }}` 带空格、值里再引用其他值都支持。解析只在变量值层面
+  递归进行；未知引用保留 `{{name}}` 字面量，根变量/参数表里作为校验错误阻止保存/启动；**自引用/循环引用是
+  非法输入**：运行参数弹窗会直接提示并阻止开始，`POST /api/runs` 返回 `VALIDATION_ERROR`（循环链如
+  `name → name`）。节点字段插值仍保持**单遍替换**，避免把用户文本里的 `{{...}}` 无限展开。
   节点字段插值（`{{name}}`，变量名 `[A-Za-z0-9_.-]+`）作用范围：
   - 所有 target 的 `value`（click / long_click / swipe / drag / wait / assert / when 条件）；
   - `input.text`、`input.target.value`；`app.package|activity`；`shell.command`；`assert.value`；
@@ -160,10 +168,20 @@ goto 目标、sub_script 存在性 warning）用 `schemas.validate_script()`。
     `on_fail.target_id`、wait 的时长等数字/枚举字段。
   未知变量（未声明且未覆盖）运行时原样保留并 emit 一条 `log` warn。
   前端编辑器对上述可插值字段提供「{{ }}」变量选择器（插入到光标处），并在节点用到未声明变量时提示；
-  控制台「变量覆盖」全局面板与运行参数弹窗的输入框同样提供「{{ }}」选择器，可把已有参数插入变量值；
-  运行参数弹窗会列出**所有全局面板参数**（即使当前脚本未声明/使用），方便在任意参数值里引用全局值。
-  全局面板原文持久化在浏览器 `localStorage`（key `autotest.globalVars.v1`），不写入后端/DB；
-  换浏览器或清缓存会丢失。按脚本记忆的上次运行参数同样在 localStorage。
+  输入框内的 `{{name}}` 显示为**内联标签**（变量名 + `×` 删除按钮），底层值仍是原始字符串，保存/复制/接口
+  格式不变。脚本设置里的变量值输入框可引用“根变量 + 同表其他变量”；运行参数弹窗的值输入框可引用
+  “根变量 + 本次参数表其他值”；节点字段只列本脚本变量。
+  运行参数弹窗只列脚本声明的固定参数表，不能临时增删/改名变量；按脚本记忆的上次运行参数仍在
+  浏览器 `localStorage`（key 前缀 `autotest.runVars.v1.`），根变量不再存浏览器 localStorage。
+
+- `required_variables`：`[name]`，必填参数名单；名字必须在 `variables` 里（保存/校验报错，重复也报错）。
+  创建运行前对**解析后的参数表**校验：值为空或纯空白 → `VALIDATION_ERROR`，details 带
+  `missing_required`，不占用设备、不创建 Run。创建运行还会**递归预检 sub_script 调用树**：用父脚本
+  解析后的参数表插值映射值，任何启用的子脚本必填参数为空 → `VALIDATION_ERROR`，details 带
+  `missing_sub_script_required`（含调用路径），同样不创建 Run、不占设备。子脚本进入执行前仍会兜底
+  校验（手工改文件/运行中改脚本时）。前端脚本设置的每个变量有「必填」开关；运行参数弹窗标出
+  「必填」并在为空/空白时禁用「开始运行」。
+
 - 存储位置：脚本 JSON（含 steps）是**文件**，`<scripts_dir>/<id>.json`；DB 只存运行记录和
   `runs.script_snapshot`（运行时的脚本快照，改脚本不影响历史记录）。
 - 子脚本内部节点的 `step_results.output.sub_script` 带
@@ -376,7 +394,7 @@ POST /api/devices/{serial}/mirror/diag：浏览器每 5s 上报一条诊断采�
 > 录制挂钩：serial 有活跃录制时注入动作必须经 `app.recorder.hooks` 留痕（on_before_pointer→注入→on_action）。
 
 ### 7.2 脚本（be-core）
-GET /api/scripts?query=&limit=&offset=；POST /api/scripts；GET/PUT/DELETE /api/scripts/{id}；
+GET /api/scripts?query=&origin_recording_id=&limit=&offset=；POST /api/scripts；GET/PUT/DELETE /api/scripts/{id}；
 POST /api/scripts/{id}/duplicate；POST /api/scripts/validate {data}；
 DELETE 脚本时若仍被其他脚本的启用/禁用 `sub_script` 节点引用 → 409 CONFLICT，details.references 列出
 引用方；批量删除时引用方也在同一批里则不阻塞。
@@ -387,6 +405,8 @@ POST /api/scripts/restore-from-run {run_id}：脚本文件丢失时从该运行�
 创建运行前会递归预检所有 `sub_script` 引用；缺失（含子脚本里的嵌套引用）→ 400 VALIDATION_ERROR，
 details.missing_sub_scripts 列出引用节点，不创建 Run。
 - 脚本资源带 `source`（四值，见 §2.1）与 `origin_recording_id`（nullable）。
+- `origin_recording_id` 过滤（v0.2.8 录制拆分）：只返回该次录制生成的脚本，在分页前过滤；
+  与 `query` 叠加。同一录制可生成多份脚本，录制页按它展示「已生成脚本」。
 - 脚本资源新增 **additive** 字段 `last_run`：当前脚本最新一条 Run 的摘要
   `{id,status,started_at,ended_at,created_at,device_serial,error,summary}` 或 `null`；
   list/get/update 返回（新建/复制/导入为 `null`）。列表按当前页 script_ids 用一次窗口查询
@@ -397,11 +417,14 @@ details.missing_sub_scripts 列出引用节点，不创建 Run。
   删除成功的脚本同样清空 `recordings.script_id`。
 
 ### 7.3 运行（be-runner）
-POST /api/runs {script_id,serial?,variables?,debug?}（占用/录制中→409）；
+POST /api/runs {script_id,serial?,variables?,debug?}（占用/录制中→409；必填参数解析后为空 → 422
+VALIDATION_ERROR，details.missing_required；子脚本必填为空 → 422 VALIDATION_ERROR，
+details.missing_sub_script_required；两种情况都不占用设备、不创建 Run）；
 GET /api/runs?status=&script_id=&limit=&offset=；GET /api/runs/{id}（含 steps + artifacts：
 `[{id,kind,name,path,url,size,created_at}]`，url 为 `/artifacts/<相对 artifacts_dir 路径>`，无直链为 null）；
-运行资源 additive 字段：`variables`（本次请求的覆盖，只含与脚本默认不同的项）与
-`effective_variables`（脚本快照 variables + 覆盖，即本次运行实际生效值），用于回查运行参数；
+运行资源 additive 字段：`variables`（当前版本起新运行 = 创建时完全解析后的**固定参数表**，根变量已解析；
+旧运行 = 本次请求覆盖项）与 `effective_variables`（脚本快照 variables + `variables`，新运行即参数表），
+用于回查运行参数；
 DELETE /api/runs/{id}（只允许终态，或没有活跃 future 的 stopping 僵尸；queued/running/paused 与
 active stopping → 409 CONFLICT，需先停止并等终态）；GET /api/runs/{id}/events?since_seq=&limit=；
 POST /api/runs/{id}/pause；**POST** /api/runs/{id}/resume-check（返回 §7.3 预检字段）；
@@ -419,12 +442,18 @@ POST /api/runs/{id}/debug {action:"step"|"continue"|"run_from", step_id?}。
 POST /api/recordings {name?,serial,mode,video?}（video=None 跟随设置，false 只录事件不录屏）；GET /api/recordings?status=&mode=&limit=&offset=（v0.2.5 起支持 mode/offset）；
 GET /api/recordings/{id}；POST /api/recordings/{id}/pause|resume|stop；
 GET /api/recordings/{id}/events?since_seq=&limit=；DELETE /api/recordings/{id}/events/{seq}；
-POST /api/recordings/{id}/to_script {name?,include_kinds?,exclude_seqs?}
+POST /api/recordings/{id}/to_script {name?,include_kinds?,exclude_seqs?,include_seqs?,seq_from?,seq_to?}
 → `{id, script_id, name, data, source, origin_recording_id, warnings:[{seq,reason}]}`；DELETE /api/recordings/{id}。
 - 录制资源（创建/查询/列表/暂停恢复停止）响应新增 `script_name`：由 `script_id` 软关联查询；
   列表按当前页 `script_ids` 批量查询一次，禁止 N+1。未关联/脚本已删除时为 `null`。
 - `to_script` 按 `Recording.mode` 写 `source`：`web → mirror`、`physical → physical`；写
   `origin_recording_id=recording_id`。转换出的所有节点（含自动聚焦节点）`when` 恒为 `null`。
+- 节点范围（v0.2.8 录制拆分）：
+  - `include_seqs`：白名单，只转换这些 seq（勾选节点，≤1000）；`null` 表示不按 seq 白名单过滤；
+  - `seq_from`/`seq_to`：闭区间（分段生成），`null` 表示该侧不限；`seq_from > seq_to` → 400 `INVALID_ARGUMENT`；
+  - 与 `include_kinds`、`exclude_seqs` 按 AND 叠加；不包含的 seq 直接跳过，顺序与 delay 还原不变；
+  - 同一录制可多次调用：每次新建脚本，`recordings.script_id` 只指向最近一次；旧脚本保留，
+    可按 `origin_recording_id` 查全。脚本 `notes` 追加范围说明（如「（节点 1–10）」）。
 - `DELETE /api/recordings/{id}` 只删录制与事件，不删除/改动关联脚本的 `source` / `origin_recording_id`。
 - `POST /api/recordings/bulk-delete {ids: [str]}（≤200）` → `{deleted, failed:[{id,code,message}]}`；
   ids 去重，空列表 400 INVALID_ARGUMENT；只允许 stopped，recording/paused → failed CONFLICT，
@@ -444,10 +473,17 @@ POST /api/recordings/{id}/to_script {name?,include_kinds?,exclude_seqs?}
 - 默认不限总时长（`recording.video_max_minutes=0`）；磁盘剩余 < `recording.video_min_free_mb`（默认 500）
   时只停录屏，录制事件继续；达到上限状态 `capped`。
 - 设备没有 `screenrecord`（HarmonyOS/EMUI 常见）→ `skipped`，前端回放降级为坐标示意图，录制不中断。
-- 每个录制事件异步保存截图：`payload.screenshot` = `/artifacts/recordings/<id>/shots/<seq>.png`，`payload.screenshot_error` 可能表示失败；删除事件/录制会清理截图文件。
+- 每个录制事件挂“操作前最近一帧”：后台采样线程活跃期约 1s、空闲约 4s 抓一张（优先 u2 JPEG，
+  回退全量 PNG），事件落库时复制为 `payload.screenshot` = `/artifacts/recordings/<id>/shots/<seq>.jpg`
+  （旧录制为 `.png`），`payload.screenshot_at` 是该帧抓取时间；超过 8s 的旧帧宁可不挂，
+  也不拿动作后的画面充数。删除事件/录制会同时清理 jpg/png。
+- 分段 mp4 收尾校验（v0.2.8 修复）：按顶层 box 链查找 `moov`（兼容 moov 在尾/在前、64 位 largesize），
+  不再依赖固定 64KB 尾部窗口；长录制（>约 100s）不会被误判为损坏而删除。
 - `DELETE /api/recordings/{id}/video`：只删视频文件（segments 置空、meta.video.status=deleted），保留事件；
   录制进行中 → 409。视频文件必须是 artifacts 根内路径。
-- 录制详情事件行点击会 seek 到视频内容时间；无视频时显示 EventMap 坐标示意图。
+- 录制详情步骤行点击会 seek 到视频内容时间；视频画面按当前分段 `screen` 叠加点击点、
+  按 seq 连成的操作路径、选中/播放中高亮（`video_screen` 只影响视频像素，坐标仍按 `screen`）；
+  无视频时显示 EventMap 坐标示意图。
 
 ### 7.5 报告与维护（be-report）
 POST /api/runs/{id}/report {include_video?}；GET /api/reports?run_id=；
@@ -486,6 +522,13 @@ v0.2.6 另新增 `scrcpy.scale`（int，50..100，按设备自然长边缩放百
 （默认 4096，不再放大）；`scrcpy.max_fps` 范围改为 0..240、**默认 0（不限，跟随设备刷新率，与 scrcpy 一致）**；
 `MirrorStartRequest.max_fps` 同步为 0..240。
 不改 settings 表结构、不做 migration；主题/语言只存前端 localStorage。
+
+### 7.7 根变量（be-core）
+GET /api/variables → `{variables: {name: str}, path}`；文件不存在/空文件 → `variables={}`。
+PUT /api/variables `{variables}` → 原子写 `~/.autotest/variables.json`（`AUTOTEST_VARIABLES` 可覆盖路径），
+返回同一结构。校验：必须是 JSON 对象；键匹配 `[A-Za-z0-9_.-]+`；值是字符串（文件里的数字/布尔会转字符串）；
+根变量之间不得有循环引用或未知引用（`VALIDATION_ERROR`，details 带 `path` 与 `errors`）。
+文件损坏时 GET 也返回 `VALIDATION_ERROR`，不会静默清空/覆盖原文件。
 
 ## 8. 录制挂钩（`app/recorder/hooks.py`，Lead 已写）
 
@@ -596,7 +639,8 @@ v0.2.5 手势回放补充：
   **绝不覆盖用户手写的文件**。
 - 环境变量：`ENV_MAP` 白名单（`AUTOTEST_DATA_DIR` / `AUTOTEST_ARTIFACTS_DIR` / `AUTOTEST_ADB` /
   `AUTOTEST_HOST` / `AUTOTEST_PORT` / `AUTOTEST_TOKEN` / `AUTOTEST_SCRCPY_JAR`），优先级最高；
-  `AUTOTEST_CONFIG` 只用于选配置文件路径，不参与值合并。
+  `AUTOTEST_CONFIG` 只用于选配置文件路径，不参与值合并；
+  `AUTOTEST_VARIABLES` 只用于选根变量文件路径（默认与 config.json 同目录的 `variables.json`），不参与值合并。
 
 **启动项（bootstrap，`config.BOOTSTRAP_KEYS`）**：打开数据库之前就要确定的值——
 `runtime.data_dir`、`runtime.artifacts_dir`、`runtime.frontend_dir`、`server.host`、`server.port`。
@@ -648,7 +692,8 @@ v0.2.5 路由与导航：
   （列表项带 `"fake": true`）；默认无真机返回空列表，不把“未连接/adb 不可用”伪装成可用设备。
   `get_driver("fake-*")` 显式传参始终可用，供联调/测试。
 - **环境变量层**（优先级最高）：`AUTOTEST_DATA_DIR` / `AUTOTEST_ARTIFACTS_DIR` / `AUTOTEST_ADB` /
-  `AUTOTEST_HOST` / `AUTOTEST_PORT` / `AUTOTEST_TOKEN` / `AUTOTEST_SCRCPY_JAR` / `AUTOTEST_CONFIG`。
+  `AUTOTEST_HOST` / `AUTOTEST_PORT` / `AUTOTEST_TOKEN` / `AUTOTEST_SCRCPY_JAR` / `AUTOTEST_CONFIG` /
+  `AUTOTEST_VARIABLES`。
   优先级：默认 < 配置文件 < DB settings < 环境变量；启动项不参与 DB 层（§11）。
 - **ScreenRecorder 产物**：设备端 `screenrecord` 录 mp4 → SIGINT 收尾 → `adb pull` → 校验 ftyp/moov → 清理设备端临时文件；
   `stop() -> (Path, size)`，失败不留损坏文件（报 DEVICE_UNAVAILABLE）。

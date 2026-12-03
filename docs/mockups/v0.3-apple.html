@@ -1,0 +1,2937 @@
+<!doctype html>
+<!--
+  用法：直接双击打开，无需服务、无外部依赖。
+  指定页面：?view=console|scripts|editor|run|recorder|settings|components
+  主题：?theme=light|dark|system    对话框：?dialog=1    抽屉：?drawer=hierarchy|logcat|network
+-->
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AutoTest v0.3 · Apple 设计原型</title>
+<script>
+  try {
+    var t = localStorage.getItem('autotest.theme.preview')
+    if (t === 'dark' || (t === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+      document.documentElement.setAttribute('data-theme', 'dark')
+    }
+  } catch (error) {}
+</script>
+<style>
+/* ==========================================================================
+   AutoTest v0.3 · Apple 设计原型（单文件，无依赖）
+   设计方向：macOS 桌面应用；浮动窗口 + 玻璃侧栏/工具栏 + 系统蓝 + 弹簧动效。
+   本文件是视觉/交互原型，不是最终代码；token 名称与后续 Vue 改造保持一致。
+   ========================================================================== */
+
+/* ---------------------------------------------------------------- tokens */
+:root {
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", "PingFang SC",
+    "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+
+  --inset: 10px;
+  --sidebar: 216px;
+  --top: 54px;
+  --content-h: calc(100dvh - var(--inset) * 2 - var(--top) - 42px);
+
+  --bg: #f2f2f7;
+  --window-bg: linear-gradient(180deg, #fbfbfd 0%, #f2f2f7 100%);
+  --wallpaper:
+    radial-gradient(1100px 700px at 12% 0%, #d7e5fb 0%, rgba(215, 229, 251, 0) 58%),
+    radial-gradient(900px 650px at 92% 8%, #f4e5d8 0%, rgba(244, 229, 216, 0) 55%),
+    linear-gradient(160deg, #dde5f1 0%, #f0eae4 100%);
+  --surface: #ffffff;
+  --surface-2: #f7f7fa;
+  --surface-3: #eeeef2;
+  --surface-hover: #fafafc;
+  --ink: #1d1d1f;
+  --muted: #5f5f66;
+  --muted-2: #6b6b70;
+  --line: rgba(60, 60, 67, 0.14);
+  --line-2: rgba(60, 60, 67, 0.22);
+  --line-soft: rgba(60, 60, 67, 0.08);
+  --accent: #0a6ce8;
+  --accent-hover: #085bc4;
+  --accent-fill: #0a6ce8;
+  --accent-soft: rgba(10, 108, 232, 0.1);
+  --accent-ink: #084c9e;
+  --green: #1c7a36;
+  --green-soft: rgba(28, 122, 54, 0.1);
+  --amber: #b25000;
+  --amber-soft: rgba(178, 80, 0, 0.1);
+  --red: #d70015;
+  --red-soft: rgba(215, 0, 21, 0.08);
+  --violet: #5e5ce6;
+  --violet-soft: rgba(94, 92, 230, 0.1);
+  --cyan: #0071a4;
+  --cyan-soft: rgba(0, 113, 164, 0.1);
+
+  --material-bar: rgba(255, 255, 255, 0.72);
+  --material-rail: rgba(240, 240, 244, 0.72);
+  --material-pop: rgba(252, 252, 253, 0.86);
+  --scrim: rgba(0, 0, 0, 0.28);
+  --blur-bar: saturate(180%) blur(20px);
+  --blur-pop: saturate(180%) blur(30px);
+  --window-edge: rgba(15, 23, 42, 0.10);
+
+  --rail-ink: #5f5f66;
+  --rail-ink-strong: #1d1d1f;
+  --rail-hover: rgba(0, 0, 0, 0.045);
+  --rail-active-bg: rgba(10, 108, 232, 0.1);
+  --rail-active-ink: #0a6ce8;
+
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 20px;
+  --window-radius: 18px;
+  --pill: 999px;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05), 0 0 0 0.5px rgba(0, 0, 0, 0.03);
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.1), 0 2px 8px rgba(0, 0, 0, 0.05);
+  --shadow-window: 0 32px 90px rgba(0, 0, 0, 0.22), 0 2px 10px rgba(0, 0, 0, 0.1);
+  --shadow-pop: 0 18px 50px rgba(0, 0, 0, 0.18), 0 0 0 0.5px rgba(0, 0, 0, 0.08);
+
+  --text-caption: 11px;
+  --text-footnote: 12px;
+  --text-body: 13px;
+  --text-body-lg: 14px;
+  --text-title3: 15px;
+  --text-title2: 17px;
+  --text-title1: 20px;
+  --text-display: 28px;
+
+  --code-bg: #151517;
+  --code-ink: #d7d7db;
+
+  color-scheme: light;
+}
+
+html[data-theme="dark"] {
+  --bg: #1c1c1e;
+  --window-bg: linear-gradient(180deg, #232326 0%, #1a1a1c 100%);
+  --wallpaper:
+    radial-gradient(1100px 700px at 12% 0%, #12203a 0%, rgba(18, 32, 58, 0) 58%),
+    radial-gradient(900px 650px at 92% 8%, #231a2c 0%, rgba(35, 26, 44, 0) 55%),
+    linear-gradient(160deg, #08080a 0%, #111114 100%);
+  --surface: #2c2c2e;
+  --surface-2: #242426;
+  --surface-3: #3a3a3c;
+  --surface-hover: #333336;
+  --ink: #f5f5f7;
+  --muted: #b0b0b6;
+  --muted-2: #9a9aa0;
+  --line: rgba(235, 235, 245, 0.16);
+  --line-2: rgba(235, 235, 245, 0.24);
+  --line-soft: rgba(235, 235, 245, 0.1);
+  --accent: #4c9cff;
+  --accent-hover: #6fb0ff;
+  --accent-fill: #0a6fe8;
+  --accent-soft: rgba(76, 156, 255, 0.14);
+  --accent-ink: #d6e8ff;
+  --green: #30d158;
+  --green-soft: rgba(48, 209, 88, 0.14);
+  --amber: #ff9f0a;
+  --amber-soft: rgba(255, 159, 10, 0.14);
+  --red: #ff453a;
+  --red-soft: rgba(255, 69, 58, 0.14);
+  --violet: #bf5af2;
+  --violet-soft: rgba(191, 90, 242, 0.14);
+  --cyan: #64d2ff;
+  --cyan-soft: rgba(100, 210, 255, 0.14);
+
+  --material-bar: rgba(28, 28, 30, 0.72);
+  --material-rail: rgba(24, 24, 26, 0.7);
+  --material-pop: rgba(44, 44, 46, 0.88);
+  --scrim: rgba(0, 0, 0, 0.48);
+  --window-edge: rgba(255, 255, 255, 0.08);
+
+  --rail-ink: #b0b0b6;
+  --rail-ink-strong: #f5f5f7;
+  --rail-hover: rgba(255, 255, 255, 0.06);
+  --rail-active-bg: rgba(76, 156, 255, 0.16);
+  --rail-active-ink: #4c9cff;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35), 0 0 0 0.5px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 14px 36px rgba(0, 0, 0, 0.4);
+  --shadow-window: 0 32px 90px rgba(0, 0, 0, 0.6), 0 2px 10px rgba(0, 0, 0, 0.4);
+  --shadow-pop: 0 18px 50px rgba(0, 0, 0, 0.55), 0 0 0 0.5px rgba(255, 255, 255, 0.06);
+
+  --code-bg: #0f0f11;
+  color-scheme: dark;
+}
+
+/* ---------------------------------------------------------------- base */
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  overflow: hidden;
+  background: var(--wallpaper);
+  background-attachment: fixed;
+  color: var(--ink);
+  font: var(--text-body)/1.5 var(--font);
+  font-optical-sizing: auto;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+a { color: var(--accent); text-decoration: none; }
+h1, h2, h3, h4, p { margin: 0; }
+svg.ic {
+  width: 16px; height: 16px; flex: none;
+  fill: none; stroke: currentColor; stroke-width: 1.8;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+svg.ic.sm { width: 14px; height: 14px; }
+svg.ic.lg { width: 18px; height: 18px; }
+.spacer { flex: 1; }
+.grow { flex: 1; min-width: 0; }
+.muted { color: var(--muted); }
+.meta { color: var(--muted-2); font-size: var(--text-caption); }
+.num { font-variant-numeric: tabular-nums; }
+.mono { font-family: var(--mono); }
+.sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+button:focus:not(:focus-visible), input:focus:not(:focus-visible), select:focus:not(:focus-visible) { outline: none; }
+::selection { background: var(--accent-soft); }
+
+/* ---------------------------------------------------------------- window */
+.app-window {
+  position: fixed; inset: var(--inset);
+  display: grid; grid-template-columns: var(--sidebar) minmax(0, 1fr);
+  border-radius: var(--window-radius);
+  background: var(--window-bg);
+  border: 1px solid var(--window-edge);
+  box-shadow: var(--shadow-window);
+  overflow: hidden;
+}
+html[data-theme="dark"] .app-window { border-color: rgba(255, 255, 255, 0.08); }
+
+/* ---------------------------------------------------------------- sidebar */
+.sidebar {
+  display: flex; flex-direction: column; min-height: 0;
+  background: var(--material-rail);
+  -webkit-backdrop-filter: var(--blur-bar);
+  backdrop-filter: var(--blur-bar);
+  border-right: 1px solid var(--line-soft);
+  position: relative;
+}
+html[data-theme="dark"] .sidebar { border-right-color: rgba(255, 255, 255, 0.07); }
+
+.brand { height: var(--top); flex: none; display: flex; align-items: center; gap: 10px; padding: 0 16px; }
+.brand-icon {
+  width: 32px; height: 32px; border-radius: 9px; flex: none;
+  display: grid; place-items: center;
+  background: linear-gradient(145deg, #4aa3ff 0%, #0a6ce8 55%, #0855b8 100%);
+  color: #fff; font-size: 12px; font-weight: 800; letter-spacing: 0.3px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 4px 10px rgba(10, 108, 232, 0.28);
+}
+html[data-theme="dark"] .brand-icon {
+  background: linear-gradient(145deg, #3f8ff0 0%, #0a6fe8 55%, #084ba0 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 4px 12px rgba(0, 0, 0, 0.4);
+}
+.brand-text { display: flex; flex-direction: column; min-width: 0; }
+.brand-text strong { font-size: 13.5px; font-weight: 650; letter-spacing: -0.01em; line-height: 1.2; }
+.brand-text span { font-size: var(--text-caption); color: var(--muted); line-height: 1.3; white-space: nowrap; }
+
+.nav { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; min-height: 0; }
+.nav-label { padding: 12px 10px 4px; color: var(--muted-2); font-size: var(--text-caption); font-weight: 600; letter-spacing: 0.01em; }
+.nav-item {
+  display: flex; align-items: center; gap: 10px; width: 100%; height: 36px; padding: 0 10px;
+  border: 0; border-radius: 9px; background: transparent; color: var(--rail-ink);
+  font-size: var(--text-body); font-weight: 500; text-align: left;
+  transition: background 0.15s ease, color 0.15s ease, transform 0.12s ease;
+}
+.nav-item .ic { color: var(--muted); transition: color 0.15s ease; }
+.nav-item:hover { background: var(--rail-hover); color: var(--rail-ink-strong); }
+.nav-item:hover .ic { color: var(--rail-ink-strong); }
+.nav-item:active { transform: scale(0.98); }
+.nav-item.active { background: var(--rail-active-bg); color: var(--rail-active-ink); font-weight: 600; }
+.nav-item.active .ic { color: var(--rail-active-ink); }
+.nav-item > span:not(.nav-count) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav-count {
+  margin-left: auto; min-width: 20px; height: 18px; padding: 0 6px; border-radius: var(--pill);
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--surface-3); color: var(--muted-2);
+  font-family: var(--mono); font-size: 10.5px; font-weight: 600;
+}
+.nav-item.active .nav-count { background: var(--accent-soft); color: var(--accent); }
+
+.sidebar-foot { margin-top: auto; padding: 10px; border-top: 1px solid var(--line-soft); display: flex; flex-direction: column; gap: 8px; }
+.device-chip {
+  display: flex; align-items: center; gap: 9px; padding: 8px 10px;
+  border-radius: 10px; background: rgba(255, 255, 255, 0.38); border: 1px solid var(--line-soft);
+}
+html[data-theme="dark"] .device-chip { background: rgba(255, 255, 255, 0.04); }
+.device-chip strong { display: block; font-size: 12.5px; font-weight: 600; line-height: 1.3; }
+.device-chip small { display: block; color: var(--muted); font-size: var(--text-caption); line-height: 1.3; white-space: nowrap; }
+.health { display: flex; align-items: center; gap: 7px; padding: 0 6px; color: var(--muted); font-size: var(--text-caption); white-space: nowrap; }
+
+.dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--muted-2); display: inline-block; }
+.dot.online { background: var(--green); box-shadow: 0 0 0 3px var(--green-soft); }
+.dot.rec { background: #ff453a; box-shadow: 0 0 0 3px rgba(255, 69, 58, 0.16); }
+[hidden] { display: none !important; }
+.dot.pulse { animation: dot-pulse 1.8s ease-in-out infinite; }
+@keyframes dot-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+/* ---------------------------------------------------------------- topbar */
+.main { position: relative; min-width: 0; min-height: 0; }
+.topbar {
+  position: absolute; top: 0; left: 0; right: 0; z-index: 30;
+  height: var(--top); display: flex; align-items: center; gap: 12px; padding: 0 20px;
+  background: var(--material-bar);
+  -webkit-backdrop-filter: var(--blur-bar);
+  backdrop-filter: var(--blur-bar);
+  border-bottom: 1px solid var(--line-soft);
+}
+.crumb { display: flex; align-items: center; gap: 7px; min-width: 0; color: var(--muted); font-size: var(--text-footnote); }
+.crumb strong { color: var(--ink); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.crumb-sep { color: var(--muted-2); }
+.top-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.top-device { display: inline-flex; align-items: center; gap: 7px; height: 26px; padding: 0 10px; border-radius: var(--pill); background: var(--surface-2); border: 1px solid var(--line-soft); color: var(--muted); font-size: var(--text-caption); white-space: nowrap; }
+.top-pill { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: var(--pill); background: var(--accent-soft); color: var(--accent); font-size: 10.5px; font-weight: 600; letter-spacing: 0.02em; }
+.icon-btn {
+  width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center;
+  padding: 0; border: 1px solid transparent; border-radius: 8px;
+  background: transparent; color: var(--muted);
+  transition: background 0.15s ease, color 0.15s ease, transform 0.12s ease;
+}
+.icon-btn:hover { background: var(--surface-2); color: var(--ink); }
+.icon-btn:active { transform: scale(0.94); }
+.icon-btn .sun { display: none; }
+html[data-theme="dark"] .icon-btn .sun { display: block; }
+html[data-theme="dark"] .icon-btn .moon { display: none; }
+
+/* ---------------------------------------------------------------- content */
+.content {
+  height: 100%; overflow: auto; padding: calc(var(--top) + 18px) 20px 24px;
+  scrollbar-width: thin; scrollbar-color: var(--line-2) transparent;
+  overscroll-behavior: contain;
+}
+.content::-webkit-scrollbar, .dock-body::-webkit-scrollbar, .panel-body::-webkit-scrollbar,
+.event-list::-webkit-scrollbar, .tree::-webkit-scrollbar { width: 10px; height: 10px; }
+.content::-webkit-scrollbar-thumb, .dock-body::-webkit-scrollbar-thumb, .panel-body::-webkit-scrollbar-thumb,
+.event-list::-webkit-scrollbar-thumb, .tree::-webkit-scrollbar-thumb {
+  background: var(--line-2); border-radius: 99px; border: 3px solid transparent; background-clip: content-box;
+}
+.content::-webkit-scrollbar-track, .dock-body::-webkit-scrollbar-track, .panel-body::-webkit-scrollbar-track,
+.event-list::-webkit-scrollbar-track, .tree::-webkit-scrollbar-track { background: transparent; }
+
+.view { display: none; }
+.view.active { display: block; animation: view-in 0.26s cubic-bezier(0.22, 1, 0.36, 1); }
+@keyframes view-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+/* ---------------------------------------------------------------- shared */
+.page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 18px; flex-wrap: wrap; margin: 2px 0 16px; }
+.page-head h1 { font-size: var(--text-title1); font-weight: 700; letter-spacing: -0.015em; line-height: 1.2; }
+.title-row { display: flex; align-items: center; gap: 9px; min-width: 0; flex-wrap: wrap; }
+.page-sub { margin-top: 4px; color: var(--muted); font-size: var(--text-footnote); line-height: 1.5; }
+.page-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.count-pill { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: var(--pill); background: var(--surface-3); color: var(--muted); font-size: var(--text-caption); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+.card { min-width: 0; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow-sm); }
+.card-head { display: flex; align-items: center; gap: 10px; padding: 13px 16px; border-bottom: 1px solid var(--line-soft); }
+.card-title { display: flex; align-items: center; gap: 7px; font-size: var(--text-title3); font-weight: 600; letter-spacing: -0.005em; }
+.card-title .ic { color: var(--muted); }
+.card-body { padding: 16px; }
+
+.btn {
+  height: 32px; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 0 12px; border-radius: 9px; border: 1px solid var(--line-2);
+  background: var(--surface); color: var(--ink); font-size: 12.5px; font-weight: 500;
+  white-space: nowrap; transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease, color 0.15s ease;
+}
+.btn:hover { background: var(--surface-2); }
+.btn:active { transform: scale(0.97); }
+.btn-primary {
+  background: var(--accent-fill); border-color: transparent; color: #fff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+.btn-primary:hover { background: var(--accent-hover); }
+.btn-ghost { border-color: transparent; background: transparent; color: var(--muted); }
+.btn-ghost:hover { background: var(--surface-2); color: var(--ink); }
+.btn-danger { border-color: transparent; background: transparent; color: var(--red); }
+.btn-danger:hover { background: var(--red-soft); }
+.btn-sm { height: 28px; padding: 0 10px; border-radius: 8px; font-size: 12px; }
+.btn-icon { width: 30px; height: 30px; padding: 0; border-radius: 8px; }
+.btn[disabled] { opacity: 0.45; pointer-events: none; }
+.mini-btn {
+  width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center;
+  border: 0; border-radius: 7px; background: transparent; color: inherit;
+}
+.mini-btn:hover { background: rgba(255, 255, 255, 0.1); }
+.mini-btn:active { transform: scale(0.94); }
+
+.seg {
+  position: relative; display: inline-flex; align-items: center; padding: 2px; gap: 0;
+  align-self: flex-start;
+  border-radius: 10px; background: var(--surface-3); border: 1px solid var(--line-soft);
+  max-width: 100%;
+}
+.seg-thumb {
+  position: absolute; top: 2px; left: 0; height: 26px; width: 0;
+  border-radius: 8px; background: var(--surface); z-index: 0; opacity: 0;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
+}
+.seg.ready .seg-thumb { opacity: 1; }
+html[data-theme="dark"] .seg-thumb { background: #48484a; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 0 0 0.5px rgba(255, 255, 255, 0.06); }
+.seg-btn {
+  position: relative; z-index: 1; height: 26px; padding: 0 12px; border: 0; border-radius: 8px;
+  background: transparent; color: var(--muted); font-size: 12px; font-weight: 500;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  white-space: nowrap; transition: color 0.15s ease;
+}
+.seg-btn:hover { color: var(--ink); }
+.seg-btn.active { color: var(--ink); font-weight: 600; }
+.seg-btn .ic { width: 14px; height: 14px; }
+.seg-count { font-family: var(--mono); font-size: 10.5px; opacity: 0.72; }
+
+.toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.search {
+  display: flex; align-items: center; gap: 7px; height: 32px; width: 260px; max-width: 100%;
+  padding: 0 10px; border-radius: 9px; border: 1px solid var(--line-2); background: var(--surface);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.search .ic { color: var(--muted-2); }
+.search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font-size: var(--text-footnote); }
+.search input::placeholder { color: var(--muted-2); }
+
+.field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.label { color: var(--muted); font-size: var(--text-caption); font-weight: 500; }
+.hint { color: var(--muted-2); font-size: var(--text-caption); line-height: 1.5; }
+.input, .select, .textarea {
+  width: 100%; height: 32px; padding: 0 10px; border-radius: 9px;
+  border: 1px solid var(--line-2); background: var(--surface); color: var(--ink);
+  font-size: var(--text-footnote); outline: 0;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.input::placeholder, .textarea::placeholder { color: var(--muted-2); }
+.input:focus, .select:focus, .textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.textarea { height: 72px; padding: 8px 10px; resize: vertical; line-height: 1.5; }
+.select-wrap { position: relative; }
+.select-wrap .ic { position: absolute; right: 9px; top: 50%; transform: translateY(-50%); color: var(--muted-2); pointer-events: none; width: 14px; height: 14px; }
+.select { appearance: none; padding-right: 30px; cursor: pointer; }
+.form-grid { display: grid; gap: 12px; }
+.form-grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.input-row { display: flex; gap: 8px; }
+.input-row .input { flex: 1; }
+
+.switch { position: relative; width: 38px; height: 22px; flex: none; padding: 0; border: 0; border-radius: 11px; background: var(--line-2); transition: background 0.2s ease; }
+.switch::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%;
+  background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.switch.on { background: var(--green); }
+.switch.on::after { transform: translateX(16px); }
+.switch-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 9px 0; }
+.switch-row .switch-main { min-width: 0; }
+.switch-row strong { display: block; font-size: var(--text-body); font-weight: 500; }
+.switch-row .hint { display: block; margin-top: 2px; }
+
+.tag {
+  display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px;
+  border-radius: var(--pill); background: var(--surface-3); color: var(--muted);
+  font-size: var(--text-caption); font-weight: 600; line-height: 1; white-space: nowrap;
+}
+.tag-blue { background: var(--accent-soft); color: var(--accent); }
+.tag-green { background: var(--green-soft); color: var(--green); }
+.tag-amber { background: var(--amber-soft); color: var(--amber); }
+.tag-red { background: var(--red-soft); color: var(--red); }
+.tag-violet { background: var(--violet-soft); color: var(--violet); }
+.tag-cyan { background: var(--cyan-soft); color: var(--cyan); }
+.tag .dot { width: 6px; height: 6px; background: currentColor; box-shadow: none; }
+
+.divider { height: 1px; margin: 14px 0; background: var(--line-soft); }
+
+/* ---------------------------------------------------------------- console */
+.console-grid {
+  display: grid; grid-template-columns: minmax(0, 1fr) 384px; gap: 14px;
+  height: var(--content-h); min-height: 620px;
+}
+.mirror-card { display: flex; flex-direction: column; overflow: hidden; }
+.mirror-head { height: 52px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 14px; border-bottom: 1px solid var(--line-soft); }
+.device-btn {
+  display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px;
+  border: 1px solid var(--line-soft); border-radius: 9px; background: var(--surface-2);
+  font-size: var(--text-footnote); font-weight: 500;
+}
+.device-btn strong { font-weight: 600; }
+.device-btn .ic { color: var(--muted-2); width: 14px; height: 14px; }
+.device-btn:hover { background: var(--surface-3); }
+.head-sep { width: 1px; height: 16px; background: var(--line); }
+.badge-live { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: var(--pill); background: var(--red-soft); color: var(--red); font-size: 10.5px; font-weight: 650; letter-spacing: 0.02em; }
+.badge-live .dot { width: 6px; height: 6px; }
+.mirror-stage {
+  position: relative; flex: 1; min-height: 0; overflow: hidden;
+  display: flex; align-items: center; justify-content: center;
+  background:
+    radial-gradient(70% 60% at 50% 42%, rgba(58, 76, 110, 0.34) 0%, rgba(10, 12, 16, 0) 70%),
+    #0a0c10;
+}
+.mirror-stage::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.045) 1px, transparent 1px);
+  background-size: 18px 18px; opacity: 0.35;
+}
+.stage-tag {
+  position: absolute; top: 12px; z-index: 3; display: inline-flex; align-items: center; gap: 6px;
+  height: 24px; padding: 0 9px; border-radius: var(--pill);
+  background: rgba(28, 28, 30, 0.72); border: 1px solid rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.78); font-size: 10.5px; font-weight: 500;
+  -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
+}
+.stage-tag.left { left: 12px; }
+.stage-tag.right { right: 12px; font-variant-numeric: tabular-nums; }
+.stage-tag .dot { width: 6px; height: 6px; }
+
+.phone {
+  position: relative; height: min(78%, 540px); width: auto; aspect-ratio: 9 / 19.2; flex: none;
+  padding: 6px; border-radius: 32px; background: #0b0b0c;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 30px 70px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  z-index: 2;
+}
+.phone::before {
+  content: ""; position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+  width: 34%; height: 18px; border-radius: 12px; background: #050505; z-index: 4;
+}
+.phone-screen {
+  position: relative; width: 100%; height: 100%; overflow: hidden; border-radius: 27px;
+  background:
+    radial-gradient(90% 50% at 18% 18%, rgba(88, 152, 255, 0.5) 0%, transparent 60%),
+    radial-gradient(80% 50% at 88% 70%, rgba(180, 102, 220, 0.42) 0%, transparent 62%),
+    linear-gradient(155deg, #182538 0%, #23203a 48%, #3a2438 100%);
+}
+.phone-status { position: relative; z-index: 3; display: flex; justify-content: space-between; align-items: center; padding: 12px 14px 0; color: rgba(255, 255, 255, 0.9); font-size: 9.5px; font-weight: 600; }
+.phone-status-icons { display: flex; align-items: center; gap: 4px; }
+.sig { display: inline-flex; align-items: flex-end; gap: 1.5px; height: 9px; }
+.sig i { width: 2px; border-radius: 1px; background: currentColor; }
+.sig i:nth-child(1) { height: 3px; }
+.sig i:nth-child(2) { height: 5px; }
+.sig i:nth-child(3) { height: 7px; }
+.sig i:nth-child(4) { height: 9px; }
+.battery { width: 16px; height: 8px; border: 1px solid rgba(255, 255, 255, 0.8); border-radius: 2.5px; position: relative; }
+.battery::before { content: ""; position: absolute; inset: 1.5px; right: 4px; border-radius: 1px; background: rgba(255, 255, 255, 0.9); }
+.phone-clock { position: relative; z-index: 3; padding: 26px 18px 0; color: #fff; text-align: center; }
+.phone-clock strong { display: block; font-size: 42px; font-weight: 300; letter-spacing: -0.03em; line-height: 1; text-shadow: 0 2px 16px rgba(0, 0, 0, 0.25); }
+.phone-clock span { display: block; margin-top: 4px; color: rgba(255, 255, 255, 0.78); font-size: 10px; font-weight: 500; }
+.phone-apps { position: absolute; z-index: 3; left: 16px; right: 16px; top: 46%; display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px 10px; }
+.app { display: block; aspect-ratio: 1; border-radius: 10px; box-shadow: 0 3px 8px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.25); }
+.app.a1 { background: linear-gradient(150deg, #4cd964, #1f9e45); }
+.app.a2 { background: linear-gradient(150deg, #5ac8fa, #156fd1); }
+.app.a3 { background: linear-gradient(150deg, #ffcc00, #f08c00); }
+.app.a4 { background: linear-gradient(150deg, #ff6b6b, #d61f3a); }
+.app.a5 { background: linear-gradient(150deg, #bf5af2, #6b2bd9); }
+.app.a6 { background: linear-gradient(150deg, #ff9f0a, #d15800); }
+.app.a7 { background: linear-gradient(150deg, #64d2ff, #0071a4); }
+.app.a8 { background: linear-gradient(150deg, #ffffff, #c9c9cf); }
+.phone-dock { position: absolute; z-index: 3; left: 16px; right: 16px; bottom: 14px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; padding: 7px; border-radius: 18px; background: rgba(255, 255, 255, 0.14); border: 1px solid rgba(255, 255, 255, 0.14); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+.phone-dock .app { border-radius: 9px; }
+.touch-ring {
+  position: absolute; z-index: 5; width: 30px; height: 30px; margin: -15px 0 0 -15px;
+  border-radius: 50%; border: 1.5px solid rgba(255, 255, 255, 0.95);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.3), 0 0 14px rgba(255, 255, 255, 0.5);
+  pointer-events: none;
+}
+.touch-ring::before { content: ""; position: absolute; inset: -10px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.55); animation: ring 1.8s ease-out infinite; }
+.touch-ring::after { content: ""; position: absolute; inset: 10px; border-radius: 50%; background: rgba(255, 255, 255, 0.9); }
+@keyframes ring { 0% { transform: scale(0.6); opacity: 0.9; } 100% { transform: scale(1.8); opacity: 0; } }
+
+.action-rail {
+  position: absolute; right: 14px; top: 50%; transform: translateY(-50%); z-index: 4;
+  width: 58px; padding: 5px; display: flex; flex-direction: column; gap: 2px;
+  border-radius: 15px; background: rgba(28, 28, 30, 0.7); border: 1px solid rgba(255, 255, 255, 0.12);
+  -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+}
+.rail-btn {
+  height: 48px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  border: 0; border-radius: 10px; background: transparent; color: rgba(255, 255, 255, 0.78);
+  font-size: 9.5px; font-weight: 500;
+  transition: background 0.15s ease, color 0.15s ease, transform 0.12s ease;
+}
+.rail-btn .ic { width: 17px; height: 17px; }
+.rail-btn:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
+.rail-btn:active { transform: scale(0.95); }
+.rail-btn.accent { color: #7cc0ff; }
+.rail-divider { height: 1px; margin: 3px 6px; background: rgba(255, 255, 255, 0.12); }
+
+.record-bar {
+  position: absolute; left: 14px; bottom: 14px; z-index: 4;
+  display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 10px;
+  border-radius: var(--pill); background: rgba(28, 28, 30, 0.72); border: 1px solid rgba(255, 255, 255, 0.12);
+  -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px);
+  color: rgba(255, 255, 255, 0.86); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+}
+.record-bar strong { font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums; }
+.bar-sep { width: 1px; height: 16px; background: rgba(255, 255, 255, 0.16); }
+.chip-toggle {
+  height: 22px; padding: 0 8px; border-radius: var(--pill); border: 1px solid rgba(255, 255, 255, 0.16);
+  background: transparent; color: rgba(255, 255, 255, 0.55); font-size: 10.5px; font-weight: 500;
+}
+.chip-toggle:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
+.chip-toggle.on { background: rgba(124, 192, 255, 0.18); border-color: rgba(124, 192, 255, 0.34); color: #9fd0ff; }
+.mirror-foot { height: 34px; flex: none; display: flex; align-items: center; gap: 7px; padding: 0 14px; border-top: 1px solid var(--line-soft); color: var(--muted); font-size: var(--text-caption); }
+
+.dock { display: flex; flex-direction: column; overflow: hidden; }
+.dock-head { padding: 8px; border-bottom: 1px solid var(--line-soft); display: flex; }
+.dock-head .seg { width: 100%; }
+.dock-head .seg-btn { flex: 1; }
+.dock-body { flex: 1; min-height: 0; overflow: auto; padding: 14px 16px 20px; }
+.dock-pane[hidden] { display: none; }
+.section + .section { margin-top: 16px; }
+.section-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.section-head h3 { font-size: var(--text-body); font-weight: 600; }
+.section-head .hint { margin-left: auto; }
+.section-head .btn { margin-left: auto; }
+.action-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.action-grid .btn { justify-content: flex-start; font-weight: 500; }
+.tool-list { display: flex; flex-direction: column; border: 1px solid var(--line-soft); border-radius: 11px; overflow: hidden; }
+.tool-row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 11px; border: 0; border-bottom: 1px solid var(--line-soft); background: transparent; text-align: left; }
+.tool-row:last-child { border-bottom: 0; }
+.tool-row:hover { background: var(--surface-2); }
+.tool-row strong { display: block; font-size: var(--text-footnote); font-weight: 500; }
+.tool-row small { display: block; color: var(--muted-2); font-size: var(--text-caption); }
+.tool-row .ic { color: var(--muted-2); }
+.tool-ico { width: 30px; height: 30px; flex: none; display: grid; place-items: center; border-radius: 8px; background: var(--surface-3); color: var(--muted); }
+
+.script-list { display: flex; flex-direction: column; gap: 2px; }
+.script-row { display: flex; align-items: center; gap: 9px; width: 100%; padding: 9px 8px; border: 0; border-radius: 10px; background: transparent; text-align: left; }
+.script-row:hover { background: var(--surface-2); }
+.script-ico { width: 30px; height: 30px; flex: none; display: grid; place-items: center; border-radius: 8px; background: var(--accent-soft); color: var(--accent); }
+.script-ico.sm { width: 28px; height: 28px; }
+.script-row strong { display: block; font-size: var(--text-footnote); font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.script-row small { display: block; color: var(--muted-2); font-size: var(--text-caption); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.link-row { display: flex; align-items: center; gap: 8px; width: 100%; padding: 9px 10px; border: 1px solid var(--line-soft); border-radius: 10px; background: var(--surface-2); color: var(--ink); font-size: var(--text-footnote); text-align: left; }
+.link-row .ic { color: var(--muted); }
+.run-mini { display: flex; align-items: center; gap: 9px; padding: 9px 2px; border-bottom: 1px solid var(--line-soft); }
+.run-mini:last-child { border-bottom: 0; }
+.run-mini strong { display: block; font-size: var(--text-footnote); font-weight: 500; }
+.run-mini small { display: block; color: var(--muted-2); font-size: var(--text-caption); }
+.monitor-card { margin-top: 14px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); }
+.monitor-head { display: flex; align-items: center; gap: 7px; margin-bottom: 9px; font-size: var(--text-footnote); }
+.monitor-head strong { font-weight: 600; }
+.monitor-head .tag { margin-left: auto; }
+.progress { height: 8px; border-radius: var(--pill); background: var(--surface-3); overflow: hidden; }
+.progress > i { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width 0.3s cubic-bezier(0.22, 1, 0.36, 1); }
+.progress.green > i { background: var(--green); }
+.progress.amber > i { background: var(--amber); }
+.progress.red > i { background: var(--red); }
+.monitor-meta { display: flex; align-items: center; gap: 6px; margin-top: 9px; color: var(--muted); font-size: var(--text-caption); }
+.monitor-meta .mini-btn { width: 26px; height: 26px; border: 1px solid var(--line-soft); border-radius: 7px; color: var(--muted); }
+.monitor-meta .mini-btn:hover { background: var(--surface); color: var(--ink); }
+
+/* ---------------------------------------------------------------- tables */
+.table-card { overflow: hidden; }
+.table-scroll { overflow-x: auto; scrollbar-width: thin; }
+.table-head, .trow { display: grid; align-items: center; gap: 12px; padding: 0 14px; }
+.table-head { height: 36px; border-bottom: 1px solid var(--line-soft); color: var(--muted-2); font-size: var(--text-caption); font-weight: 500; }
+.trow { min-height: 52px; border-bottom: 1px solid var(--line-soft); cursor: pointer; transition: background 0.14s ease; }
+.trow:last-child { border-bottom: 0; }
+.trow:hover { background: var(--surface-hover); }
+.trow.selected { background: var(--accent-soft); }
+.table--scripts .table-head, .table--scripts .trow { grid-template-columns: 30px minmax(280px, 1fr) 64px 168px 102px 76px; min-width: 760px; }
+.table--runs .table-head, .table--runs .trow { grid-template-columns: 52px minmax(220px, 1fr) 104px 78px 128px 70px; min-width: 700px; }
+.cell { min-width: 0; display: flex; align-items: center; gap: 8px; }
+.cell-main { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.cell-main strong { display: block; font-size: var(--text-body); font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cell-main small { display: block; color: var(--muted-2); font-size: var(--text-caption); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cell-tags { display: flex; gap: 4px; flex-wrap: wrap; }
+.row-actions { display: flex; justify-content: flex-end; gap: 2px; opacity: 0; transition: opacity 0.15s ease; }
+.trow:hover .row-actions, .trow:focus-within .row-actions { opacity: 1; }
+.row-actions .btn-icon { width: 28px; height: 28px; }
+.cb { appearance: none; width: 16px; height: 16px; flex: none; border: 1px solid var(--line-2); border-radius: 5px; background: var(--surface); display: inline-grid; place-items: center; cursor: pointer; }
+.cb:checked { background: var(--accent-fill); border-color: var(--accent-fill); }
+.cb:checked::after { content: ""; width: 8px; height: 4px; border-left: 2px solid #fff; border-bottom: 2px solid #fff; transform: rotate(-45deg) translateY(-1px); }
+.table-foot { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--line-soft); color: var(--muted); font-size: var(--text-caption); }
+.pager { display: inline-flex; align-items: center; gap: 3px; }
+.pager button { width: 28px; height: 28px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font-size: var(--text-caption); font-variant-numeric: tabular-nums; }
+.pager button:hover { background: var(--surface-2); color: var(--ink); }
+.pager button.active { background: var(--accent-fill); color: #fff; font-weight: 600; }
+.batch-bar { display: flex; align-items: center; gap: 8px; padding: 8px 10px; margin-bottom: 10px; border-radius: 10px; border: 1px solid transparent; background: var(--accent-soft); color: var(--accent-ink); font-size: var(--text-caption); }
+.batch-bar .ic { color: var(--accent); }
+.batch-bar strong { font-weight: 600; }
+.batch-bar .btn { background: var(--surface); }
+
+/* ---------------------------------------------------------------- editor */
+.editor-head { align-items: center; }
+.editor-grid { display: grid; grid-template-columns: 280px minmax(0, 1fr) 340px; gap: 14px; align-items: start; }
+.panel { display: flex; flex-direction: column; min-width: 0; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow-sm); overflow: hidden; }
+.panel-head { min-height: 48px; flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--line-soft); }
+.panel-head strong { font-size: var(--text-body); font-weight: 600; }
+.panel-head .tag { margin-left: 2px; }
+.panel-body { flex: 1; min-height: 0; overflow: auto; }
+.panel-foot { flex: none; display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--line-soft); }
+.editor-list, .editor-form { height: calc(var(--content-h) - 76px); min-height: 520px; max-height: 760px; }
+.editor-side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.node-list { padding: 8px; }
+.node-row { position: relative; display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 6px 8px; border: 0; border-radius: 9px; background: transparent; text-align: left; }
+.node-row:hover { background: var(--surface-2); }
+.node-row.active { background: var(--accent-soft); }
+.node-row.active::before { content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 2px; background: var(--accent); }
+.node-index { width: 18px; flex: none; text-align: right; color: var(--muted-2); font-family: var(--mono); font-size: var(--text-caption); }
+.node-row .grow { min-width: 0; }
+.node-row strong { display: block; font-size: var(--text-footnote); font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.node-row small { display: block; color: var(--muted-2); font-size: var(--text-caption); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.node-grip { color: var(--line-2); opacity: 0; }
+.node-row:hover .node-grip { opacity: 1; }
+.type-chip { display: inline-flex; align-items: center; height: 20px; flex: none; padding: 0 6px; border-radius: 6px; font-family: var(--mono); font-size: 11px; font-weight: 650; letter-spacing: 0.01em; }
+.type-click { background: var(--accent-soft); color: var(--accent); }
+.type-wait { background: var(--amber-soft); color: var(--amber); }
+.type-input { background: var(--cyan-soft); color: var(--cyan); }
+.type-assert { background: var(--green-soft); color: var(--green); }
+.type-sub { background: var(--violet-soft); color: var(--violet); }
+.type-swipe, .type-screenshot { background: var(--surface-3); color: var(--muted); }
+
+.form-section { padding: 14px 16px; border-bottom: 1px solid var(--line-soft); }
+.form-section:last-child { border-bottom: 0; }
+.form-section h3 { display: flex; align-items: center; gap: 7px; margin-bottom: 11px; font-size: 12.5px; font-weight: 600; }
+.form-section h3 .hint { margin-left: auto; }
+.switch-line { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 8px 0; }
+.switch-line .switch-text strong { display: block; font-size: var(--text-footnote); font-weight: 500; }
+.switch-line .switch-text span { display: block; margin-top: 2px; color: var(--muted-2); font-size: var(--text-caption); }
+.chip-input { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; min-height: 32px; padding: 4px 8px; border: 1px solid var(--line-2); border-radius: 9px; background: var(--surface); }
+.chip-input .tag { height: 21px; }
+.chip-input input { flex: 1; min-width: 70px; border: 0; outline: 0; background: transparent; font-size: var(--text-footnote); }
+.preview-panel .panel-body { display: flex; align-items: center; justify-content: center; padding: 18px; background: #0b0d11; }
+.preview-phone { position: relative; width: 150px; aspect-ratio: 9 / 19; border-radius: 18px; border: 1px solid rgba(255, 255, 255, 0.16); background: linear-gradient(155deg, #1d2b40, #2c2240 55%, #3d2638); box-shadow: 0 16px 34px rgba(0, 0, 0, 0.5); }
+.preview-box { position: absolute; left: 18%; top: 34%; width: 64%; height: 9%; border: 1.5px solid #7cc0ff; border-radius: 3px; background: rgba(124, 192, 255, 0.16); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35); }
+.preview-box::after { content: "登录"; position: absolute; left: -1px; top: -17px; padding: 0 4px; border-radius: 3px; background: #7cc0ff; color: #06121e; font-size: 11px; font-weight: 650; }
+.side-card { padding: 14px; }
+.side-card h3 { display: flex; align-items: center; gap: 7px; margin-bottom: 11px; font-size: var(--text-body); font-weight: 600; }
+.side-card h3 .hint { margin-left: auto; }
+.var-chips { display: flex; flex-wrap: wrap; gap: 5px; margin: 9px 0 11px; }
+.recent-list { display: flex; flex-direction: column; }
+.recent-row { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--line-soft); }
+.recent-row:last-child { border-bottom: 0; }
+.recent-row strong { display: block; font-size: var(--text-caption); font-weight: 500; }
+.recent-row small { display: block; color: var(--muted-2); font-size: var(--text-caption); }
+.autosave {
+  position: sticky; bottom: 8px; z-index: 8; display: flex; align-items: center; gap: 7px;
+  width: max-content; max-width: 100%; margin: 12px auto 0; padding: 7px 12px;
+  border-radius: var(--pill); background: var(--material-pop); border: 1px solid var(--line);
+  -webkit-backdrop-filter: var(--blur-pop); backdrop-filter: var(--blur-pop);
+  box-shadow: var(--shadow-md); color: var(--muted); font-size: var(--text-caption);
+}
+.autosave .ic { color: var(--green); }
+
+/* ---------------------------------------------------------------- run */
+.run-hero { padding: 18px 20px; }
+.run-hero-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.run-status { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: var(--pill); font-size: 12px; font-weight: 650; }
+.run-status.amber { background: var(--amber-soft); color: var(--amber); }
+.run-status.green { background: var(--green-soft); color: var(--green); }
+.run-status .dot { width: 6px; height: 6px; background: currentColor; box-shadow: none; }
+.run-hero h1 { margin-top: 10px; font-size: var(--text-title1); font-weight: 700; letter-spacing: -0.015em; line-height: 1.2; }
+.run-meta { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin-top: 5px; color: var(--muted); font-size: var(--text-footnote); }
+.run-meta .sep { width: 1px; height: 12px; background: var(--line); }
+.run-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.run-progress-wrap { margin-top: 18px; }
+.run-progress-top { display: flex; align-items: center; gap: 9px; margin-bottom: 7px; color: var(--muted); font-size: var(--text-caption); }
+.run-progress-top strong { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+.run-stats { display: flex; gap: 28px; margin-top: 14px; flex-wrap: wrap; }
+.stat strong { display: block; font-size: 18px; font-weight: 700; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+.stat span { display: block; margin-top: 1px; color: var(--muted-2); font-size: var(--text-caption); }
+.stat.green strong { color: var(--green); }
+.stat.red strong { color: var(--red); }
+.stat.amber strong { color: var(--amber); }
+.run-grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 14px; align-items: start; margin-top: 14px; }
+.run-main { min-width: 0; }
+.run-side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.run-tabs { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--line-soft); }
+.step-row { display: grid; grid-template-columns: 30px 34px 66px minmax(0, 1fr) 68px 92px; gap: 10px; align-items: center; min-height: 50px; padding: 0 16px; border-bottom: 1px solid var(--line-soft); }
+.step-row:last-child { border-bottom: 0; }
+.step-row.failed { background: var(--red-soft); }
+.step-status { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; }
+.step-status.ok { background: var(--green-soft); color: var(--green); }
+.step-status.fail { background: var(--red-soft); color: var(--red); }
+.step-status .ic { width: 14px; height: 14px; }
+.step-idx { color: var(--muted-2); font-family: var(--mono); font-size: var(--text-caption); text-align: right; }
+.step-name { min-width: 0; }
+.step-name strong { display: block; font-size: var(--text-footnote); font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.step-name small { display: block; color: var(--muted-2); font-size: var(--text-caption); font-family: var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.step-time { color: var(--muted); font-size: var(--text-caption); font-variant-numeric: tabular-nums; text-align: right; }
+.step-tag { display: flex; justify-content: flex-end; }
+.artifact-row { display: flex; align-items: center; gap: 9px; padding: 9px 0; border-bottom: 1px solid var(--line-soft); }
+.artifact-row:last-child { border-bottom: 0; }
+.artifact-row strong { display: block; font-size: var(--text-caption); font-weight: 550; }
+.artifact-row small { display: block; color: var(--muted-2); font-size: var(--text-caption); }
+.artifact-ico { width: 30px; height: 30px; flex: none; display: grid; place-items: center; border-radius: 8px; background: var(--surface-3); color: var(--muted); }
+.kv { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--line-soft); font-size: var(--text-caption); }
+.kv:last-child { border-bottom: 0; }
+.kv span { color: var(--muted); }
+.kv strong { color: var(--ink); font-weight: 500; text-align: right; }
+.log { max-height: 420px; overflow: auto; margin: 0; padding: 12px 14px; background: var(--code-bg); color: var(--code-ink); font-family: var(--mono); font-size: 11.5px; line-height: 1.6; white-space: pre-wrap; }
+.log .t { color: #8b8b93; }
+.log .ok { color: #6ecf8f; }
+.log .warn { color: #e3b341; }
+
+/* ---------------------------------------------------------------- recorder */
+.rec-grid { display: grid; grid-template-columns: minmax(0, 1fr) 440px; gap: 14px; align-items: start; }
+.event-list { max-height: 560px; overflow: auto; }
+.event-row { display: grid; grid-template-columns: 44px 58px 64px minmax(0, 1fr) 92px; gap: 8px; align-items: center; min-height: 44px; padding: 0 14px; border-bottom: 1px solid var(--line-soft); cursor: pointer; }
+.event-row:last-child { border-bottom: 0; }
+.event-row:hover { background: var(--surface-hover); }
+.event-row.active { background: var(--accent-soft); }
+.ev-seq { color: var(--muted-2); font-family: var(--mono); font-size: var(--text-caption); }
+.ev-time { color: var(--muted-2); font-family: var(--mono); font-size: var(--text-caption); font-variant-numeric: tabular-nums; }
+.ev-target { min-width: 0; font-size: var(--text-caption); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ev-coord { color: var(--muted-2); font-family: var(--mono); font-size: var(--text-caption); text-align: right; }
+.player { overflow: hidden; }
+.player-stage { position: relative; display: flex; align-items: center; justify-content: center; min-height: 420px; padding: 24px; background: radial-gradient(60% 55% at 50% 45%, rgba(70, 90, 130, 0.28), transparent 70%), #0a0c10; }
+.player-phone { position: relative; width: 190px; aspect-ratio: 9 / 19; border-radius: 24px; border: 1px solid rgba(255, 255, 255, 0.14); background: linear-gradient(155deg, #1a2a40, #2a2240 55%, #3c2638); box-shadow: 0 24px 50px rgba(0, 0, 0, 0.5); }
+.player-phone::before { content: ""; position: absolute; top: 8px; left: 50%; transform: translateX(-50%); width: 36%; height: 12px; border-radius: 8px; background: #050505; }
+.play-big { position: absolute; z-index: 6; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 52px; height: 52px; display: grid; place-items: center; border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.24); background: rgba(28, 28, 30, 0.62); color: #fff; -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4); }
+.play-big:hover { background: rgba(28, 28, 30, 0.8); }
+.player-controls { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-top: 1px solid var(--line-soft); }
+.player-controls .time { color: var(--muted); font-family: var(--mono); font-size: var(--text-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.timeline { position: relative; flex: 1; height: 4px; border-radius: var(--pill); background: var(--surface-3); }
+.timeline .played { position: absolute; left: 0; top: 0; bottom: 0; border-radius: inherit; background: var(--accent); }
+.timeline .marker { position: absolute; top: 50%; width: 2px; height: 12px; transform: translateY(-50%); border-radius: 1px; background: var(--line-2); }
+.timeline .marker.on { background: var(--accent); height: 14px; }
+.player-meta { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--line-soft); color: var(--muted); font-size: var(--text-caption); }
+.rec-mini { display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 12px; color: var(--muted); font-size: var(--text-caption); }
+.rec-mini strong { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* ---------------------------------------------------------------- settings */
+.settings-grid { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 14px; align-items: start; }
+.set-nav { padding: 6px; position: sticky; top: calc(var(--top) + 12px); }
+.set-nav-item { display: flex; align-items: center; gap: 9px; width: 100%; height: 36px; padding: 0 10px; border: 0; border-radius: 9px; background: transparent; color: var(--muted); font-size: var(--text-footnote); font-weight: 500; text-align: left; }
+.set-nav-item .ic { color: var(--muted-2); }
+.set-nav-item:hover { background: var(--surface-2); color: var(--ink); }
+.set-nav-item.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.set-nav-item.active .ic { color: var(--accent); }
+.set-nav-foot { margin-top: 8px; padding: 9px 10px; border-top: 1px solid var(--line-soft); color: var(--muted-2); font-size: var(--text-caption); line-height: 1.5; }
+.settings-main { min-width: 0; }
+.set-card + .set-card { margin-top: 14px; }
+.set-card-head { padding: 14px 16px 6px; }
+.set-card-head h3 { display: flex; align-items: center; gap: 7px; font-size: var(--text-title3); font-weight: 600; }
+.set-card-head p { margin-top: 3px; color: var(--muted-2); font-size: var(--text-caption); }
+.set-rows { padding: 0 16px 6px; }
+.set-row { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 24px; align-items: center; padding: 13px 0; border-top: 1px solid var(--line-soft); }
+.set-row:first-child { border-top: 0; }
+.set-row strong { display: block; font-size: var(--text-body); font-weight: 500; }
+.set-row .set-desc { margin-top: 2px; color: var(--muted-2); font-size: var(--text-caption); line-height: 1.5; }
+.set-control { justify-self: end; width: 100%; max-width: 280px; display: flex; align-items: center; gap: 8px; }
+.set-control .input, .set-control .select-wrap { flex: 1; }
+.theme-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; padding: 4px 16px 16px; }
+.theme-card { padding: 7px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); text-align: left; transition: border-color 0.15s ease, box-shadow 0.15s ease; }
+.theme-card:hover { border-color: var(--line-2); }
+.theme-card.active { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.theme-preview { position: relative; display: grid; grid-template-columns: 20px 1fr; height: 58px; margin-bottom: 7px; border: 1px solid var(--line-soft); border-radius: 7px; overflow: hidden; }
+.tp-rail { position: relative; background: #f6f6f8; border-right: 1px solid #e3e3e8; }
+.tp-rail::before { content: ""; position: absolute; left: 5px; top: 8px; width: 9px; height: 9px; border-radius: 3px; background: #0a6ce8; box-shadow: 0 15px 0 #d9d9df, 0 30px 0 #d9d9df; }
+.tp-body { display: grid; grid-template-rows: 1fr 1fr; gap: 4px; padding: 6px; background: #ececf1; }
+.tp-body::before, .tp-body::after {
+  content: ""; border-radius: 4px;
+  background: radial-gradient(circle at 7px 8px, #0a6ce8 0 2.5px, transparent 3px), linear-gradient(#fff, #fff);
+  box-shadow: inset 0 0 0 1px #e0e0e6;
+}
+.theme-card[data-theme-choice="dark"] .tp-rail { background: #1d1d1f; border-right-color: #333336; }
+.theme-card[data-theme-choice="dark"] .tp-rail::before { background: #4c9cff; box-shadow: 0 15px 0 #3a3a3c, 0 30px 0 #3a3a3c; }
+.theme-card[data-theme-choice="dark"] .tp-body { background: #1c1c1e; }
+.theme-card[data-theme-choice="dark"] .tp-body::before, .theme-card[data-theme-choice="dark"] .tp-body::after {
+  background: radial-gradient(circle at 7px 8px, #4c9cff 0 2.5px, transparent 3px), linear-gradient(#2c2c2e, #2c2c2e);
+  box-shadow: inset 0 0 0 1px #3a3a3c;
+}
+.theme-card[data-theme-choice="system"] .theme-preview { display: block; background: linear-gradient(90deg, #f2f2f7 0 50%, #1c1c1e 50% 100%); }
+.theme-card[data-theme-choice="system"] .tp-rail,
+.theme-card[data-theme-choice="system"] .tp-body { display: none; }
+.theme-card[data-theme-choice="system"] .theme-preview::after {
+  content: ""; position: absolute; left: 50%; top: 50%; width: 20px; height: 20px; margin: -10px 0 0 -10px;
+  border-radius: 50%; border: 1.5px solid rgba(140, 140, 150, 0.8);
+  background: linear-gradient(90deg, #fff 50%, #1c1c1e 50%);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+.theme-name { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 0 2px; font-size: var(--text-caption); font-weight: 500; }
+.theme-name .ic { color: var(--accent); width: 13px; height: 13px; opacity: 0; }
+.theme-card.active .theme-name .ic { opacity: 1; }
+.preset-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; padding: 4px 16px 16px; }
+.preset-card { padding: 11px 12px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); text-align: left; }
+.preset-card:hover { border-color: var(--line-2); }
+.preset-card.active { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.preset-card strong { display: flex; align-items: center; justify-content: space-between; font-size: var(--text-caption); font-weight: 600; }
+.preset-card strong .ic { color: var(--accent); width: 13px; height: 13px; opacity: 0; }
+.preset-card.active strong .ic { opacity: 1; }
+.preset-card span { display: block; margin-top: 4px; color: var(--muted-2); font-size: var(--text-caption); font-family: var(--mono); }
+.savebar {
+  position: sticky; bottom: 8px; z-index: 12; display: flex; align-items: center; gap: 12px;
+  width: min(560px, 100%); margin: 14px auto 0; padding: 10px 12px;
+  border-radius: 14px; border: 1px solid var(--line);
+  background: var(--material-pop); -webkit-backdrop-filter: var(--blur-pop); backdrop-filter: var(--blur-pop);
+  box-shadow: var(--shadow-md);
+}
+.savebar .savebar-title { display: flex; align-items: center; gap: 7px; font-size: var(--text-caption); font-weight: 500; }
+.savebar .savebar-title .dot { background: var(--amber); box-shadow: 0 0 0 3px var(--amber-soft); }
+.savebar .spacer { flex: 1; }
+.about-app { display: flex; align-items: center; gap: 14px; padding: 18px 16px; }
+.about-icon { width: 56px; height: 56px; border-radius: 14px; display: grid; place-items: center; background: linear-gradient(145deg, #4aa3ff, #0a6ce8 60%, #0855b8); color: #fff; font-weight: 800; font-size: 18px; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 8px 20px rgba(10, 108, 232, 0.28); }
+.about-app h3 { font-size: var(--text-title3); font-weight: 650; }
+.about-app p { color: var(--muted-2); font-size: var(--text-caption); }
+.placeholder-note { display: flex; gap: 9px; padding: 14px 16px; color: var(--muted); font-size: var(--text-footnote); }
+
+/* ---------------------------------------------------------------- gallery */
+.gallery { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
+.gallery-card .card-body { display: flex; flex-direction: column; gap: 12px; }
+.btn-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.swatches { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.swatch { border: 1px solid var(--line-soft); border-radius: 10px; overflow: hidden; background: var(--surface); }
+.swatch i { display: block; height: 44px; }
+.swatch span { display: block; padding: 6px 8px; color: var(--muted); font-size: var(--text-caption); }
+.swatch b { display: block; color: var(--ink); font-size: var(--text-caption); font-weight: 600; }
+.type-spec { display: flex; flex-direction: column; gap: 9px; }
+.type-spec .row { display: flex; align-items: baseline; gap: 12px; }
+.type-spec .row > span { width: 92px; flex: none; color: var(--muted-2); font-family: var(--mono); font-size: var(--text-caption); }
+.type-spec .t-display { font-size: var(--text-display); font-weight: 700; letter-spacing: -0.02em; line-height: 1.1; }
+.type-spec .t-title1 { font-size: var(--text-title1); font-weight: 700; letter-spacing: -0.015em; }
+.type-spec .t-title2 { font-size: var(--text-title2); font-weight: 650; letter-spacing: -0.01em; }
+.type-spec .t-title3 { font-size: var(--text-title3); font-weight: 600; }
+.type-spec .t-body { font-size: var(--text-body); }
+.type-spec .t-foot { font-size: var(--text-footnote); color: var(--muted); }
+.type-spec .t-caption { font-size: var(--text-caption); color: var(--muted-2); }
+.notice { display: flex; align-items: flex-start; gap: 9px; padding: 10px 12px; border-radius: 10px; font-size: var(--text-caption); line-height: 1.5; }
+.notice .ic { margin-top: 1px; width: 15px; height: 15px; }
+.notice b { display: block; font-size: var(--text-footnote); font-weight: 600; margin-bottom: 1px; }
+.notice-info { background: var(--accent-soft); color: var(--accent-ink); }
+.notice-info .ic { color: var(--accent); }
+.notice-success { background: var(--green-soft); color: var(--green); }
+.notice-warning { background: var(--amber-soft); color: var(--amber); }
+.notice-danger { background: var(--red-soft); color: var(--red); }
+.empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 26px 20px; text-align: center; }
+.empty-ico { width: 54px; height: 54px; border-radius: 50%; display: grid; place-items: center; background: var(--surface-3); color: var(--muted); }
+.empty strong { font-size: var(--text-title3); font-weight: 600; }
+.empty p { max-width: 280px; color: var(--muted); font-size: var(--text-caption); line-height: 1.55; }
+.list-demo { display: flex; flex-direction: column; border: 1px solid var(--line-soft); border-radius: 11px; overflow: hidden; }
+.list-demo .tool-row { background: var(--surface); }
+.list-demo .tool-row:hover { background: var(--surface-2); }
+
+/* ---------------------------------------------------------------- overlays */
+.overlay { position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center; padding: 20px; background: var(--scrim); opacity: 0; visibility: hidden; transition: opacity 0.2s ease, visibility 0.2s ease; }
+.overlay.open { opacity: 1; visibility: visible; }
+.dialog { width: min(520px, 100%); border-radius: var(--radius-xl); border: 1px solid var(--line); background: var(--material-pop); -webkit-backdrop-filter: var(--blur-pop); backdrop-filter: var(--blur-pop); box-shadow: var(--shadow-pop); overflow: hidden; transform: translateY(10px) scale(0.98); transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1); }
+.overlay.open .dialog { transform: none; }
+.dialog-head { display: flex; align-items: center; gap: 10px; padding: 16px 18px 10px; }
+.dialog-head h2 { font-size: var(--text-title2); font-weight: 650; letter-spacing: -0.01em; }
+.dialog-head .icon-btn { margin-left: auto; }
+.dialog-body { display: flex; flex-direction: column; gap: 12px; padding: 4px 18px 16px; }
+.dialog-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px 16px; border-top: 1px solid var(--line-soft); }
+.drawer-overlay { justify-content: flex-end; align-items: stretch; padding: 10px; }
+.drawer { width: min(420px, 100%); display: flex; flex-direction: column; border-radius: var(--radius-xl); border: 1px solid var(--line); background: var(--material-pop); -webkit-backdrop-filter: var(--blur-pop); backdrop-filter: var(--blur-pop); box-shadow: var(--shadow-pop); overflow: hidden; transform: translateX(24px); transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1); }
+.overlay.open .drawer { transform: none; }
+.drawer-head { display: flex; align-items: flex-start; gap: 10px; padding: 16px 18px 12px; border-bottom: 1px solid var(--line-soft); }
+.drawer-head h2 { font-size: var(--text-title2); font-weight: 650; letter-spacing: -0.01em; }
+.drawer-head p { margin-top: 2px; color: var(--muted-2); font-size: var(--text-caption); }
+.drawer-head .icon-btn { margin-left: auto; }
+.drawer-tools { display: flex; flex-direction: column; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line-soft); }
+.drawer-tools .search { width: 100%; }
+.drawer-tools .seg { width: 100%; }
+.drawer-tools .seg-btn { flex: 1; }
+.tree { flex: 1; min-height: 0; overflow: auto; padding: 8px; }
+.tree-row { display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 8px; border-radius: 7px; color: var(--muted); font-family: var(--mono); font-size: var(--text-caption); white-space: nowrap; }
+.tree-row:hover { background: var(--surface-2); }
+.tree-row.sel { background: var(--accent-soft); color: var(--accent); }
+.tree-row .tag { height: 18px; padding: 0 5px; font-size: 10.5px; }
+.drawer-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 14px; border-top: 1px solid var(--line-soft); }
+.toast { position: fixed; top: 22px; left: 50%; z-index: 120; display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--material-pop); -webkit-backdrop-filter: var(--blur-pop); backdrop-filter: var(--blur-pop); box-shadow: var(--shadow-pop); color: var(--ink); font-size: 12.5px; opacity: 0; visibility: hidden; transform: translate(-50%, -12px); transition: opacity 0.22s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.22s; }
+.toast.show { opacity: 1; visibility: visible; transform: translate(-50%, 0); }
+.toast .ic { color: var(--green); }
+
+/* ---------------------------------------------------------------- type floor */
+.nav-count, .top-pill, .badge-live, .stage-tag, .chip-toggle, .rail-btn, .seg-count,
+.type-chip, .tree-row .tag { font-size: 11px; }
+
+/* ---------------------------------------------------------------- responsive */
+@media (max-width: 1400px) {
+  .editor-grid { grid-template-columns: 250px minmax(0, 1fr); }
+  .editor-side { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .editor-list, .editor-form { height: auto; min-height: 0; max-height: 680px; }
+}
+@media (max-width: 1200px) {
+  .console-grid { grid-template-columns: minmax(0, 1fr); height: auto; min-height: 0; }
+  .mirror-stage { min-height: 500px; }
+  .run-grid, .rec-grid { grid-template-columns: minmax(0, 1fr); }
+  .settings-grid { grid-template-columns: 180px minmax(0, 1fr); }
+  .gallery { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 1000px) {
+  .editor-grid { grid-template-columns: minmax(0, 1fr); }
+  .editor-side { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .editor-list { max-height: 280px; }
+  .set-row { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .set-control { justify-self: start; }
+  .theme-cards, .preset-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 900px) {
+  :root { --inset: 0px; --sidebar: 64px; }
+  .app-window { border-radius: 0; border: 0; }
+  .brand { padding: 0; justify-content: center; }
+  .brand-text, .nav-label, .nav-item > span:not(.nav-count) { display: none; }
+  .nav { padding: 8px 6px; }
+  .nav-item { justify-content: center; padding: 0; height: 40px; }
+  .nav-count { display: none; }
+  .sidebar-foot { padding: 6px; align-items: center; }
+  .device-chip { width: 44px; height: 44px; padding: 0; justify-content: center; }
+  .device-chip div, .health { display: none; }
+  .topbar { padding: 0 12px; }
+  .content { padding: calc(var(--top) + 12px) 12px 18px; }
+  .settings-grid { grid-template-columns: minmax(0, 1fr); }
+  .set-nav { position: static; display: flex; gap: 4px; overflow-x: auto; }
+  .set-nav-item { width: auto; white-space: nowrap; }
+  .set-nav-foot { display: none; }
+  .console-grid { min-height: 0; }
+  .editor-side { grid-template-columns: minmax(0, 1fr); }
+  .savebar { width: 100%; }
+}
+@media (max-width: 640px) {
+  .top-device, .top-pill { display: none; }
+  .page-head { align-items: flex-start; }
+  .page-actions { width: 100%; }
+  .theme-cards, .preset-cards, .form-grid.two { grid-template-columns: minmax(0, 1fr); }
+  .theme-card { display: flex; align-items: center; gap: 12px; }
+  .theme-preview { width: 120px; flex: none; margin-bottom: 0; }
+  .theme-name { flex: 1; }
+  .mirror-head .meta, .head-sep { display: none; }
+  .action-rail { display: none; }
+  .record-bar { left: 8px; bottom: 8px; gap: 6px; }
+  .record-bar .chip-toggle { display: none; }
+  .phone { height: min(72%, 420px); width: auto; }
+  .gallery { grid-template-columns: minmax(0, 1fr); }
+  .set-control { max-width: none; }
+  .run-stats { gap: 18px; }
+  .run-hero-top .run-actions { width: 100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .view.active, .dot.pulse, .touch-ring::before { animation: none !important; }
+  .brand-icon, .btn, .icon-btn, .nav-item, .seg-btn, .trow, .row-actions, .switch::after,
+  .dialog, .drawer, .toast, .overlay, .progress > i { transition: none !important; }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .sidebar, .topbar, .dialog, .drawer, .toast, .autosave, .savebar,
+  .action-rail, .record-bar, .stage-tag, .phone-dock {
+    -webkit-backdrop-filter: none !important; backdrop-filter: none !important;
+  }
+  .sidebar { background: var(--surface); }
+  .topbar { background: var(--surface); }
+}
+@media (prefers-contrast: more) {
+  :root { --line: rgba(0, 0, 0, 0.32); --line-2: rgba(0, 0, 0, 0.46); --muted: #3a3a40; --muted-2: #45454b; }
+  html[data-theme="dark"] { --line: rgba(255, 255, 255, 0.34); --line-2: rgba(255, 255, 255, 0.5); --muted: #d5d5da; --muted-2: #c2c2c8; }
+  .card, .panel, .trow, .set-row { border-color: var(--line-2); }
+}
+</style>
+</head>
+<body>
+<svg class="sprite" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></symbol>
+  <symbol id="i-script" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></symbol>
+  <symbol id="i-record" viewBox="0 0 24 24"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="15" cy="7" r="2"/><circle cx="7" cy="17" r="2"/></symbol>
+  <symbol id="i-flask" viewBox="0 0 24 24"><path d="M9 3h6M10 3v6L5 19a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-10V3"/><path d="M8 15h8"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 5v14M15 5v14"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+  <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></symbol>
+  <symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11 12 4l8 7v9a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></symbol>
+  <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/></symbol>
+  <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M5 12a10 10 0 0 1 14 0M8 15a6 6 0 0 1 8 0M11 18a1 1 0 1 0 2 0"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3 2 20h20L12 3Z"/><path d="M12 9v5M12 17h.01"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5Z"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 21h16"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7 0l2-2a5 5 0 0 0-7-7l-1 1"/><path d="M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1"/></symbol>
+  <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v9"/><path d="M6.3 6.3a8 8 0 1 0 11.4 0"/></symbol>
+  <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M6 14h.01M18 14h.01M9 14h6"/></symbol>
+  <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4Z"/><path d="M17 9a4 4 0 0 1 0 6"/></symbol>
+  <symbol id="i-enter" viewBox="0 0 24 24"><path d="M20 5v6a3 3 0 0 1-3 3H5"/><path d="m9 10-4 4 4 4"/></symbol>
+  <symbol id="i-drag" viewBox="0 0 24 24"><circle cx="9" cy="6" r="1.2" fill="currentColor" stroke="none"/><circle cx="15" cy="6" r="1.2" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="9" cy="18" r="1.2" fill="currentColor" stroke="none"/><circle cx="15" cy="18" r="1.2" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.5"/><path d="m4 18 5-5 4 4 3-3 4 4"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8Z"/></symbol>
+  <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 5 6v6c0 4 3 7 7 9 4-2 7-5 7-9V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></symbol>
+</svg>
+
+<div class="app-window">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-icon">AT</div>
+      <div class="brand-text">
+        <strong>AutoTest</strong>
+        <span>v0.3.0 · Apple 设计预览</span>
+      </div>
+    </div>
+    <nav class="nav" aria-label="主导航">
+      <div class="nav-label">工作区</div>
+      <button type="button" class="nav-item active" data-view="console" aria-current="page">
+        <svg class="ic"><use href="#i-monitor"></use></svg><span>控制台</span>
+      </button>
+      <button type="button" class="nav-item" data-view="scripts">
+        <svg class="ic"><use href="#i-script"></use></svg><span>脚本</span><span class="nav-count">12</span>
+      </button>
+      <button type="button" class="nav-item" data-view="recorder">
+        <svg class="ic"><use href="#i-record"></use></svg><span>录制</span><span class="nav-count">3</span>
+      </button>
+      <button type="button" class="nav-item" data-view="settings">
+        <svg class="ic"><use href="#i-settings"></use></svg><span>设置</span>
+      </button>
+      <div class="nav-label">设计预览</div>
+      <button type="button" class="nav-item" data-view="components">
+        <svg class="ic"><use href="#i-flask"></use></svg><span>组件一览</span>
+      </button>
+    </nav>
+    <div class="sidebar-foot">
+      <div class="device-chip">
+        <span class="dot online"></span>
+        <div>
+          <strong>Pixel 8</strong>
+          <small>在线 · 已授权</small>
+        </div>
+      </div>
+      <div class="health"><span class="dot online"></span>后端正常 · 127.0.0.1:8787</div>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div class="crumb">
+        <span>AutoTest</span><span class="crumb-sep">›</span><strong id="crumb-current">控制台</strong>
+      </div>
+      <div class="top-actions">
+        <span class="top-device"><span class="dot online"></span>Pixel 8</span>
+        <span class="top-pill">原型</span>
+        <button type="button" class="icon-btn" id="themeToggle" aria-label="切换浅色/深色主题" title="切换浅色/深色主题">
+          <svg class="ic moon"><use href="#i-moon"></use></svg>
+          <svg class="ic sun"><use href="#i-sun"></use></svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="content" id="content">
+      <!-- ============================================================ 控制台 -->
+      <section class="view active" id="view-console" data-title="控制台">
+        <div class="console-grid">
+          <section class="card mirror-card">
+            <div class="mirror-head">
+              <button type="button" class="device-btn">
+                <span class="dot online"></span><strong>Pixel 8</strong><span class="muted">· 在线</span>
+                <svg class="ic"><use href="#i-chevron-down"></use></svg>
+              </button>
+              <span class="head-sep"></span>
+              <span class="meta num">0°</span>
+              <span class="badge-live"><span class="dot"></span>实时镜像</span>
+              <span class="spacer"></span>
+              <button type="button" class="btn btn-sm"><svg class="ic sm"><use href="#i-refresh"></use></svg>重连</button>
+              <button type="button" class="btn btn-sm"><svg class="ic sm"><use href="#i-stop"></use></svg>停止</button>
+            </div>
+            <div class="mirror-stage">
+              <span class="stage-tag left"><span class="dot rec pulse"></span>LIVE</span>
+              <span class="stage-tag right">1080 × 2400 · 60 fps</span>
+              <div class="phone">
+                <div class="phone-screen">
+                  <div class="phone-status">
+                    <span>20:15</span>
+                    <span class="phone-status-icons">
+                      <span class="sig"><i></i><i></i><i></i><i></i></span>
+                      <span class="battery"></span>
+                    </span>
+                  </div>
+                  <div class="phone-clock"><strong>20:15</strong><span>12月2日 星期二</span></div>
+                  <div class="phone-apps">
+                    <span class="app a1"></span><span class="app a2"></span><span class="app a3"></span><span class="app a4"></span>
+                    <span class="app a5"></span><span class="app a6"></span><span class="app a7"></span><span class="app a8"></span>
+                  </div>
+                  <div class="phone-dock">
+                    <span class="app a2"></span><span class="app a5"></span><span class="app a3"></span><span class="app a1"></span>
+                  </div>
+                  <span class="touch-ring" style="left: 63%; top: 38%"></span>
+                </div>
+              </div>
+              <aside class="action-rail" aria-label="设备系统快捷键">
+                <button type="button" class="rail-btn"><svg class="ic"><use href="#i-arrow-left"></use></svg><span>返回</span></button>
+                <button type="button" class="rail-btn"><svg class="ic"><use href="#i-home"></use></svg><span>桌面</span></button>
+                <button type="button" class="rail-btn"><svg class="ic"><use href="#i-grid"></use></svg><span>最近</span></button>
+                <button type="button" class="rail-btn accent"><svg class="ic"><use href="#i-camera"></use></svg><span>截图</span></button>
+                <div class="rail-divider"></div>
+                <button type="button" class="rail-btn"><svg class="ic"><use href="#i-more"></use></svg><span>更多</span></button>
+              </aside>
+              <div class="record-bar">
+                <span class="dot rec pulse"></span><strong>00:12</strong>
+                <span class="bar-sep"></span>
+                <button type="button" class="mini-btn" title="暂停录制"><svg class="ic sm"><use href="#i-pause"></use></svg></button>
+                <button type="button" class="mini-btn" title="停止录制"><svg class="ic sm"><use href="#i-stop"></use></svg></button>
+                <span class="bar-sep"></span>
+                <button type="button" class="chip-toggle on">点击</button>
+                <button type="button" class="chip-toggle on">滑动</button>
+                <button type="button" class="chip-toggle">波纹</button>
+              </div>
+            </div>
+            <div class="mirror-foot">
+              <span class="dot online"></span>已连接 · scrcpy 3.3.4 · 触控特效已开启
+              <span class="spacer"></span>
+              <span class="meta num">延迟 42 ms</span>
+            </div>
+          </section>
+
+          <aside class="card dock">
+            <div class="dock-head">
+              <div class="seg" data-seg-target="dock" role="tablist" aria-label="控制台功能">
+                <span class="seg-thumb" aria-hidden="true"></span>
+                <button type="button" class="seg-btn active" data-value="manual" role="tab" aria-selected="true">
+                  <svg class="ic"><use href="#i-keyboard"></use></svg>手动控制
+                </button>
+                <button type="button" class="seg-btn" data-value="auto" role="tab" aria-selected="false">
+                  <svg class="ic"><use href="#i-bolt"></use></svg>自动控制
+                </button>
+              </div>
+            </div>
+            <div class="dock-body" data-pane-root="dock">
+              <div data-pane="manual">
+                <div class="section">
+                  <div class="section-head"><h3>文本输入</h3><span class="hint">支持中文</span></div>
+                  <div class="input-row">
+                    <input class="input" placeholder="输入要发送到设备的文本" />
+                    <button type="button" class="btn btn-primary">发送</button>
+                  </div>
+                  <p class="hint" style="margin-top: 6px">聚焦后可直接用电脑键盘输入；<span class="mono">{{var}}</span> 会按运行变量替换。</p>
+                </div>
+                <div class="section">
+                  <div class="section-head"><h3>应用</h3></div>
+                  <div class="select-wrap">
+                    <select class="select">
+                      <option>com.tencent.mm · 微信</option>
+                      <option>com.taobao.taobao · 淘宝</option>
+                      <option>com.android.settings · 设置</option>
+                    </select>
+                    <svg class="ic"><use href="#i-chevron-down"></use></svg>
+                  </div>
+                  <div class="input-row" style="margin-top: 8px">
+                    <button type="button" class="btn btn-primary" style="flex: 1">启动</button>
+                    <button type="button" class="btn" style="flex: 1">停止</button>
+                  </div>
+                </div>
+                <div class="section">
+                  <div class="section-head"><h3>系统操作</h3></div>
+                  <div class="action-grid">
+                    <button type="button" class="btn btn-sm"><svg class="ic sm"><use href="#i-arrow-left"></use></svg>返回</button>
+                    <button type="button" class="btn btn-sm"><svg class="ic sm"><use href="#i-home"></use></svg>桌面</button>
+                    <button type="button" class="btn btn-sm"><svg class="ic sm"><use href="#i-power"></use></svg>电源</button>
+                    <button type="button" class="btn btn-sm"><svg class="ic sm"><use href="#i-volume"></use></svg>音量</button>
+                  </div>
+                </div>
+                <div class="section">
+                  <div class="section-head"><h3>工具</h3></div>
+                  <div class="tool-list">
+                    <button type="button" class="tool-row" data-open-drawer="hierarchy">
+                      <span class="tool-ico"><svg class="ic"><use href="#i-layers"></use></svg></span>
+                      <span class="grow"><strong>设备层级</strong><small>查看并搜索当前 UI 树</small></span>
+                      <svg class="ic sm"><use href="#i-chevron-right"></use></svg>
+                    </button>
+                    <button type="button" class="tool-row" data-open-drawer="logcat">
+                      <span class="tool-ico"><svg class="ic"><use href="#i-terminal"></use></svg></span>
+                      <span class="grow"><strong>Logcat</strong><small>实时日志与关键字过滤</small></span>
+                      <svg class="ic sm"><use href="#i-chevron-right"></use></svg>
+                    </button>
+                    <button type="button" class="tool-row" data-open-drawer="network">
+                      <span class="tool-ico"><svg class="ic"><use href="#i-wifi"></use></svg></span>
+                      <span class="grow"><strong>网络</strong><small>抓包与域名过滤</small></span>
+                      <svg class="ic sm"><use href="#i-chevron-right"></use></svg>
+                    </button>
+                  </div>
+                </div>
+                <div class="section">
+                  <div class="section-head"><h3>设备信息</h3></div>
+                  <div class="tool-list">
+                    <div class="tool-row" style="cursor: default">
+                      <span class="grow"><strong>Android 15</strong><small>SDK 35 · arm64-v8a</small></span>
+                      <span class="tag">1080×2400</span>
+                    </div>
+                    <div class="tool-row" style="cursor: default">
+                      <span class="grow"><strong>电量 78%</strong><small>温度 31.2°C · 未充电</small></span>
+                      <span class="tag tag-green">正常</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div data-pane="auto" hidden>
+                <div class="section">
+                  <div class="section-head"><h3>选择脚本</h3><span class="hint">12 个</span></div>
+                  <div class="search" style="width: 100%">
+                    <svg class="ic sm"><use href="#i-search"></use></svg>
+                    <input placeholder="搜索脚本" />
+                  </div>
+                  <div class="script-list" style="margin-top: 6px">
+                    <button type="button" class="script-row" data-open="editor">
+                      <span class="script-ico"><svg class="ic"><use href="#i-script"></use></svg></span>
+                      <span class="grow"><strong>下单主流程</strong><small>24 步 · 最近运行 部分通过</small></span>
+                      <span class="tag tag-amber">回归</span>
+                      <svg class="ic sm"><use href="#i-chevron-right"></use></svg>
+                    </button>
+                    <button type="button" class="script-row" data-open="editor">
+                      <span class="script-ico"><svg class="ic"><use href="#i-script"></use></svg></span>
+                      <span class="grow"><strong>登录冒烟</strong><small>7 步 · 3 分钟前成功</small></span>
+                      <span class="tag tag-blue">冒烟</span>
+                      <svg class="ic sm"><use href="#i-chevron-right"></use></svg>
+                    </button>
+                    <button type="button" class="script-row" data-open="editor">
+                      <span class="script-ico"><svg class="ic"><use href="#i-script"></use></svg></span>
+                      <span class="grow"><strong>搜索-筛选-详情</strong><small>13 步 · 昨天 18:42 失败</small></span>
+                      <span class="tag">搜索</span>
+                      <svg class="ic sm"><use href="#i-chevron-right"></use></svg>
+                    </button>
+                  </div>
+                </div>
+                <div class="section">
+                  <button type="button" class="link-row">
+                    <svg class="ic"><use href="#i-layers"></use></svg>根变量<span class="spacer"></span>
+                    <span class="tag">6</span><svg class="ic sm"><use href="#i-chevron-right"></use></svg>
+                  </button>
+                </div>
+                <div class="divider"></div>
+                <div class="section">
+                  <div class="section-head"><h3>最近运行</h3><button type="button" class="btn btn-sm btn-ghost">全部</button></div>
+                  <div class="run-mini">
+                    <span class="dot online"></span>
+                    <span class="grow"><strong>下单主流程</strong><small>#148 · 2 分钟前 · 2m 18s</small></span>
+                    <span class="tag tag-amber">部分通过</span>
+                  </div>
+                  <div class="run-mini">
+                    <span class="dot online"></span>
+                    <span class="grow"><strong>登录冒烟</strong><small>#147 · 3 分钟前 · 42s</small></span>
+                    <span class="tag tag-green">成功</span>
+                  </div>
+                </div>
+                <div class="monitor-card">
+                  <div class="monitor-head">
+                    <span class="dot online pulse"></span><strong>运行中 · 下单主流程</strong>
+                    <span class="tag tag-green">12 / 24</span>
+                  </div>
+                  <div class="progress green"><i style="width: 52%"></i></div>
+                  <div class="monitor-meta">
+                    <span class="num">已用时 01:42</span><span class="spacer"></span>
+                    <button type="button" class="mini-btn" title="暂停"><svg class="ic sm"><use href="#i-pause"></use></svg></button>
+                    <button type="button" class="mini-btn" title="停止"><svg class="ic sm"><use href="#i-stop"></use></svg></button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ============================================================ 脚本 -->
+      <section class="view" id="view-scripts" data-title="脚本">
+        <div class="page-head">
+          <div>
+            <div class="title-row">
+              <h1>脚本</h1>
+            </div>
+            <p class="page-sub">12 个脚本 · 48 条运行记录 · 本地 JSON，可直接进 git。</p>
+          </div>
+          <div class="page-actions">
+            <button type="button" class="btn"><svg class="ic sm"><use href="#i-download"></use></svg>导入</button>
+            <button type="button" class="btn btn-primary"><svg class="ic sm"><use href="#i-plus"></use></svg>新建脚本</button>
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <div class="seg" data-seg-target="scripts" role="tablist" aria-label="脚本视图">
+            <span class="seg-thumb" aria-hidden="true"></span>
+            <button type="button" class="seg-btn active" data-value="library" role="tab" aria-selected="true">脚本库<span class="seg-count">12</span></button>
+            <button type="button" class="seg-btn" data-value="runs" role="tab" aria-selected="false">运行记录<span class="seg-count">48</span></button>
+          </div>
+          <span class="spacer"></span>
+          <div class="search">
+            <svg class="ic sm"><use href="#i-search"></use></svg>
+            <input placeholder="搜索脚本名称或标签" />
+          </div>
+          <button type="button" class="btn btn-icon" title="刷新"><svg class="ic"><use href="#i-refresh"></use></svg></button>
+        </div>
+
+        <div data-pane-root="scripts">
+          <div data-pane="library">
+            <div class="batch-bar">
+              <svg class="ic sm"><use href="#i-check"></use></svg>
+              已选择 <strong>1</strong> 项
+              <span class="spacer"></span>
+              <button type="button" class="btn btn-sm"><svg class="ic sm"><use href="#i-copy"></use></svg>复制</button>
+              <button type="button" class="btn btn-sm btn-danger">删除</button>
+            </div>
+            <div class="card table-card">
+              <div class="table-scroll">
+                <div class="table table--scripts">
+                  <div class="table-head">
+                    <span><input type="checkbox" class="cb" checked aria-label="全选" /></span>
+                    <span>名称</span><span>步骤</span><span>标签</span><span>更新时间</span><span></span>
+                  </div>
+                  <div class="trow selected" data-open="editor" tabindex="0">
+                    <span><input type="checkbox" class="cb" checked aria-label="选择 下单主流程" /></span>
+                    <span class="cell cell-main">
+                      <span class="script-ico sm"><svg class="ic sm"><use href="#i-script"></use></svg></span>
+                      <span class="grow"><strong>下单主流程</strong><small>scripts/order-main.json · 最近运行 部分通过</small></span>
+                    </span>
+                    <span class="cell num">24</span>
+                    <span class="cell cell-tags"><span class="tag tag-blue">回归</span><span class="tag">冒烟</span></span>
+                    <span class="cell" style="color: var(--muted-2); font-size: var(--text-caption)">2 分钟前</span>
+                    <span class="cell row-actions">
+                      <button type="button" class="btn btn-icon btn-ghost" title="运行"><svg class="ic sm"><use href="#i-play"></use></svg></button>
+                      <button type="button" class="btn btn-icon btn-ghost" title="更多"><svg class="ic sm"><use href="#i-more"></use></svg></button>
+                    </span>
+                  </div>
+                  <div class="trow" data-open="editor" tabindex="0">
+                    <span><input type="checkbox" class="cb" aria-label="选择 登录冒烟" /></span>
+                    <span class="cell cell-main">
+                      <span class="script-ico sm"><svg class="ic sm"><use href="#i-script"></use></svg></span>
+                      <span class="grow"><strong>登录冒烟</strong><small>scripts/login-smoke.json · 3 分钟前成功</small></span>
+                    </span>
+                    <span class="cell num">7</span>
+                    <span class="cell cell-tags"><span class="tag tag-blue">冒烟</span></span>
+                    <span class="cell" style="color: var(--muted-2); font-size: var(--text-caption)">3 分钟前</span>
+                    <span class="cell row-actions">
+                      <button type="button" class="btn btn-icon btn-ghost" title="运行"><svg class="ic sm"><use href="#i-play"></use></svg></button>
+                      <button type="button" class="btn btn-icon btn-ghost" title="更多"><svg class="ic sm"><use href="#i-more"></use></svg></button>
+                    </span>
+                  </div>
+                  <div class="trow" data-open="editor" tabindex="0">
+                    <span><input type="checkbox" class="cb" aria-label="选择 搜索-筛选-详情" /></span>
+                    <span class="cell cell-main">
+                      <span class="script-ico sm"><svg class="ic sm"><use href="#i-script"></use></svg></span>
+                      <span class="grow"><strong>搜索-筛选-详情</strong><small>scripts/search-filter.json · 昨天 18:42 失败</small></span>
+                    </span>
+                    <span class="cell num">13</span>
+                    <span class="cell cell-tags"><span class="tag">搜索</span><span class="tag tag-violet">子脚本</span></span>
+                    <span class="cell" style="color: var(--muted-2); font-size: var(--text-caption)">昨天 18:42</span>
+                    <span class="cell row-actions">
+                      <button type="button" class="btn btn-icon btn-ghost" title="运行"><svg class="ic sm"><use href="#i-play"></use></svg></button>
+                      <button type="button" class="btn btn-icon btn-ghost" title="更多"><svg class="ic sm"><use href="#i-more"></use></svg></button>
+                    </span>
+                  </div>
+                  <div class="trow" data-open="editor" tabindex="0">
+                    <span><input type="checkbox" class="cb" aria-label="选择 子脚本：清空购物车" /></span>
+                    <span class="cell cell-main">
+                      <span class="script-ico sm" style="background: var(--violet-soft); color: var(--violet)"><svg class="ic sm"><use href="#i-layers"></use></svg></span>
+                      <span class="grow"><strong>子脚本：清空购物车</strong><small>scripts/sub-clear-cart.json · 被 3 个脚本引用</small></span>
+                    </span>
+                    <span class="cell num">5</span>
+                    <span class="cell cell-tags"><span class="tag tag-violet">子脚本</span></span>
+                    <span class="cell" style="color: var(--muted-2); font-size: var(--text-caption)">11月30日</span>
+                    <span class="cell row-actions">
+                      <button type="button" class="btn btn-icon btn-ghost" title="运行"><svg class="ic sm"><use href="#i-play"></use></svg></button>
+                      <button type="button" class="btn btn-icon btn-ghost" title="更多"><svg class="ic sm"><use href="#i-more"></use></svg></button>
+                    </span>
+                  </div>
+                  <div class="trow" data-open="editor" tabindex="0">
+                    <span><input type="checkbox" class="cb" aria-label="选择 支付回归（支付宝）" /></span>
+                    <span class="cell cell-main">
+                      <span class="script-ico sm"><svg class="ic sm"><use href="#i-script"></use></svg></span>
+                      <span class="grow"><strong>支付回归（支付宝）</strong><small>scripts/pay-alipay.json · 需要真机</small></span>
+                    </span>
+                    <span class="cell num">31</span>
+                    <span class="cell cell-tags"><span class="tag tag-blue">回归</span><span class="tag tag-amber">真机</span></span>
+                    <span class="cell" style="color: var(--muted-2); font-size: var(--text-caption)">11月29日</span>
+                    <span class="cell row-actions">
+                      <button type="button" class="btn btn-icon btn-ghost" title="运行"><svg class="ic sm"><use href="#i-play"></use></svg></button>
+                      <button type="button" class="btn btn-icon btn-ghost" title="更多"><svg class="ic sm"><use href="#i-more"></use></svg></button>
+                    </span>
+                  </div>
+                  <div class="trow" data-open="editor" tabindex="0">
+                    <span><input type="checkbox" class="cb" aria-label="选择 设置页切换语言" /></span>
+                    <span class="cell cell-main">
+                      <span class="script-ico sm"><svg class="ic sm"><use href="#i-script"></use></svg></span>
+                      <span class="grow"><strong>设置页切换语言</strong><small>scripts/settings-lang.json · 含断言截图</small></span>
+                    </span>
+                    <span class="cell num">9</span>
+                    <span class="cell cell-tags"><span class="tag">设置</span></span>
+                    <span class="cell" style="color: var(--muted-2); font-size: var(--text-caption)">11月27日</span>
+                    <span class="cell row-actions">
+                      <button type="button" class="btn btn-icon btn-ghost" title="运行"><svg class="ic sm"><use href="#i-play"></use></svg></button>
+                      <button type="button" class="btn btn-icon btn-ghost" title="更多"><svg class="ic sm"><use href="#i-more"></use></svg></button>
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <div class="table-foot">
+                <span>共 12 条</span>
+                <span class="spacer"></span>
+                <div class="pager">
+                  <button type="button" title="上一页"><svg class="ic sm"><use href="#i-chevron-left"></use></svg></button>
+                  <button type="button" class="active">1</button>
+                  <button type="button">2</button>
+                  <button type="button">3</button>
+                  <button type="button" title="下一页"><svg class="ic sm"><use href="#i-chevron-right"></use></svg></button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div data-pane="runs" hidden>
+            <div class="card table-card">
+              <div class="table-scroll">
+                <div class="table table--runs">
+                  <div class="table-head"><span>#</span><span>脚本</span><span>状态</span><span>耗时</span><span>开始时间</span><span></span></div>
+                  <div class="trow" data-open="run" tabindex="0">
+                    <span class="cell mono" style="color: var(--muted-2); font-size: var(--text-caption)">#148</span>
+                    <span class="cell cell-main"><span class="grow"><strong>下单主流程</strong><small>Pixel 8 · 18 / 18 步</small></span></span>
+                    <span class="cell"><span class="tag tag-amber"><span class="dot"></span>部分通过</span></span>
+                    <span class="cell mono" style="font-size: var(--text-caption)">2m 18s</span>
+                    <span class="cell" style="color: var(--muted-2); font-size: var(--text-caption)">今天 20:15</span>
+                    <span class="cell row-actions"><button type="button" class="btn btn-icon btn-ghost"><svg class="ic sm"><use href="#i-chevron-right"></use></svg></button></span>
+                  </div>
+                  <div class="trow" data-open="run" tabindex="0">
+                    <span class="cell mono" style="color: var(--muted-2); font-size: var(--text-caption)">#147</span>
+                    <span class="cell cell-main"><span class="grow"><strong>登录冒烟</strong><small>Pixel 8 · 7 / 7 步</small></span></span>
+                    <span class="cell"><span class="tag tag-green"><span class="dot"></span>成功</span></span>
+                    <span class="cell mono" style="font-size: var(--text-caption)">42s</span>
+                    <span class="cell" style="color: var(--muted-2); font-size: var(--text-caption)">今天 20:13</span>
+                    <span class="cell row-actions"><button type="button" class="btn btn-icon btn-ghost"><svg class="ic sm"><use href="#i-chevron-right"></use></svg></button></span>
+                  </div>
+                  <div class="trow" data-open="run" tabindex="0">
+                    <span class="cell mono" style="color: var(--muted-2); font-size: var(--text-caption)">#146</span>
+                    <span class="cell cell-main"><span class="grow"><strong>搜索-筛选-详情</strong><small>Pixel 8 · 9 / 13 步</small></span></span>
+                    <span class="cell"><span class="tag tag-red"><span class="dot"></span>失败</span></span>
+                    <span class="cell mono" style="font-size: var(--text-caption)">1m 06s</span>
+                    <span class="cell" style="color: var(--muted-2); font-size: var(--text-caption)">昨天 18:42</span>
+                    <span class="cell row-actions"><button type="button" class="btn btn-icon btn-ghost"><svg class="ic sm"><use href="#i-chevron-right"></use></svg></button></span>
+                  </div>
+                </div>
+              </div>
+              <div class="table-foot">
+                <span>共 48 条</span><span class="spacer"></span>
+                <div class="pager"><button type="button" class="active">1</button><button type="button">2</button><button type="button">3</button></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================================================ 编辑器 -->
+      <section class="view" id="view-editor" data-title="脚本编辑器">
+        <div class="page-head editor-head">
+          <div class="title-row" style="align-items: flex-start">
+            <button type="button" class="btn btn-icon btn-ghost" data-open="scripts" title="返回脚本库"><svg class="ic"><use href="#i-arrow-left"></use></svg></button>
+            <div>
+              <div class="title-row">
+                <h1>下单主流程</h1>
+                <span class="tag tag-green"><span class="dot"></span>已保存</span>
+              </div>
+              <p class="page-sub">24 个节点 · 3 个变量 · 最后编辑 14:32</p>
+            </div>
+          </div>
+          <div class="page-actions">
+            <button type="button" class="btn"><svg class="ic sm"><use href="#i-terminal"></use></svg>JSON</button>
+            <button type="button" class="btn">单步</button>
+            <button type="button" class="btn btn-primary" data-open-dialog="run"><svg class="ic sm"><use href="#i-play"></use></svg>运行</button>
+            <button type="button" class="btn btn-icon" title="更多"><svg class="ic"><use href="#i-more"></use></svg></button>
+          </div>
+        </div>
+
+        <div class="editor-grid">
+          <aside class="panel editor-list">
+            <div class="panel-head">
+              <strong>步骤</strong><span class="count-pill">24</span>
+              <span class="spacer"></span>
+              <button type="button" class="btn btn-icon btn-ghost" title="搜索节点"><svg class="ic sm"><use href="#i-search"></use></svg></button>
+            </div>
+            <div class="panel-body node-list" id="nodeList">
+              <button type="button" class="node-row" data-node-name="打开 App" data-node-type="click" data-type-class="type-click">
+                <span class="node-index">1</span><span class="type-chip type-click">click</span>
+                <span class="grow"><strong>打开 App</strong><small>com.tencent.mm</small></span>
+                <svg class="ic sm node-grip"><use href="#i-drag"></use></svg>
+              </button>
+              <button type="button" class="node-row active" data-node-name="等待首页加载" data-node-type="wait" data-type-class="type-wait">
+                <span class="node-index">2</span><span class="type-chip type-wait">wait</span>
+                <span class="grow"><strong>等待首页加载</strong><small>直到元素出现 · 8s</small></span>
+                <svg class="ic sm node-grip"><use href="#i-drag"></use></svg>
+              </button>
+              <button type="button" class="node-row" data-node-name="输入账号" data-node-type="input" data-type-class="type-input">
+                <span class="node-index">3</span><span class="type-chip type-input">input</span>
+                <span class="grow"><strong>输入账号</strong><small>{{account}}</small></span>
+                <svg class="ic sm node-grip"><use href="#i-drag"></use></svg>
+              </button>
+              <button type="button" class="node-row" data-node-name="输入密码" data-node-type="input" data-type-class="type-input">
+                <span class="node-index">4</span><span class="type-chip type-input">input</span>
+                <span class="grow"><strong>输入密码</strong><small>••••••••</small></span>
+                <svg class="ic sm node-grip"><use href="#i-drag"></use></svg>
+              </button>
+              <button type="button" class="node-row" data-node-name="点击登录" data-node-type="click" data-type-class="type-click">
+                <span class="node-index">5</span><span class="type-chip type-click">click</span>
+                <span class="grow"><strong>点击登录</strong><small>text=登录</small></span>
+                <svg class="ic sm node-grip"><use href="#i-drag"></use></svg>
+              </button>
+              <button type="button" class="node-row" data-node-name="断言首页可见" data-node-type="assert" data-type-class="type-assert">
+                <span class="node-index">6</span><span class="type-chip type-assert">assert</span>
+                <span class="grow"><strong>断言首页可见</strong><small>首页 tab 可见</small></span>
+                <svg class="ic sm node-grip"><use href="#i-drag"></use></svg>
+              </button>
+              <button type="button" class="node-row" data-node-name="清空购物车（子脚本）" data-node-type="sub" data-type-class="type-sub">
+                <span class="node-index">7</span><span class="type-chip type-sub">sub</span>
+                <span class="grow"><strong>清空购物车</strong><small>子脚本 · 5 步</small></span>
+                <svg class="ic sm node-grip"><use href="#i-drag"></use></svg>
+              </button>
+              <button type="button" class="node-row" data-node-name="滑动到商品列表" data-node-type="swipe" data-type-class="type-swipe">
+                <span class="node-index">8</span><span class="type-chip type-swipe">swipe</span>
+                <span class="grow"><strong>滑动到商品列表</strong><small>上滑 300px</small></span>
+                <svg class="ic sm node-grip"><use href="#i-drag"></use></svg>
+              </button>
+              <button type="button" class="node-row" data-node-name="等待加载完成" data-node-type="wait" data-type-class="type-wait">
+                <span class="node-index">9</span><span class="type-chip type-wait">wait</span>
+                <span class="grow"><strong>等待加载完成</strong><small>2s</small></span>
+                <svg class="ic sm node-grip"><use href="#i-drag"></use></svg>
+              </button>
+              <button type="button" class="node-row" data-node-name="截图留档" data-node-type="shot" data-type-class="type-swipe">
+                <span class="node-index">10</span><span class="type-chip type-swipe">shot</span>
+                <span class="grow"><strong>截图留档</strong><small>首页.png</small></span>
+                <svg class="ic sm node-grip"><use href="#i-drag"></use></svg>
+              </button>
+            </div>
+            <div class="panel-foot">
+              <button type="button" class="btn btn-sm btn-ghost"><svg class="ic sm"><use href="#i-plus"></use></svg>添加节点</button>
+            </div>
+          </aside>
+
+          <section class="panel editor-form">
+            <div class="panel-head">
+              <div class="title-row">
+                <strong id="editor-node-title">2 · 等待首页加载</strong>
+                <span class="tag tag-amber" id="editor-node-type">wait</span>
+              </div>
+              <span class="spacer"></span>
+              <button type="button" class="btn btn-icon btn-ghost" title="复制节点"><svg class="ic sm"><use href="#i-copy"></use></svg></button>
+              <button type="button" class="btn btn-icon btn-ghost" title="更多"><svg class="ic sm"><use href="#i-more"></use></svg></button>
+            </div>
+            <div class="panel-body">
+              <div class="form-section">
+                <h3><svg class="ic sm"><use href="#i-info"></use></svg>基本信息</h3>
+                <div class="form-grid two">
+                  <div class="field">
+                    <label class="label">节点名称</label>
+                    <input class="input" value="等待首页加载" />
+                  </div>
+                  <div class="field">
+                    <label class="label">节点类型</label>
+                    <div class="select-wrap">
+                      <select class="select"><option>wait · 等待元素</option><option>click · 点击</option><option>assert · 断言</option></select>
+                      <svg class="ic"><use href="#i-chevron-down"></use></svg>
+                    </div>
+                  </div>
+                </div>
+                <div class="switch-line">
+                  <span class="switch-text"><strong>启用节点</strong><span>关闭后跳过此节点，不计入失败。</span></span>
+                  <button type="button" class="switch on" role="switch" aria-checked="true" data-switch aria-label="启用节点"></button>
+                </div>
+              </div>
+
+              <div class="form-section">
+                <h3><svg class="ic sm"><use href="#i-bolt"></use></svg>执行条件<span class="hint">满足条件才执行</span></h3>
+                <div class="seg" role="tablist" aria-label="执行条件">
+                  <span class="seg-thumb" aria-hidden="true"></span>
+                  <button type="button" class="seg-btn active" role="tab" aria-selected="true">始终执行</button>
+                  <button type="button" class="seg-btn" role="tab" aria-selected="false">页面匹配</button>
+                  <button type="button" class="seg-btn" role="tab" aria-selected="false">变量判断</button>
+                  <button type="button" class="seg-btn" role="tab" aria-selected="false">上次结果</button>
+                </div>
+                <p class="hint" style="margin-top: 7px">默认始终执行；选择页面匹配时可填写 package 与 activity。</p>
+              </div>
+
+              <div class="form-section">
+                <h3><svg class="ic sm"><use href="#i-layers"></use></svg>执行目标</h3>
+                <div class="seg" style="margin-bottom: 10px" role="tablist" aria-label="定位方式">
+                  <span class="seg-thumb" aria-hidden="true"></span>
+                  <button type="button" class="seg-btn active" role="tab" aria-selected="true">元素定位</button>
+                  <button type="button" class="seg-btn" role="tab" aria-selected="false">坐标定位</button>
+                </div>
+                <div class="form-grid two">
+                  <div class="field">
+                    <label class="label">text</label>
+                    <input class="input" value="首页" />
+                  </div>
+                  <div class="field">
+                    <label class="label">resource-id</label>
+                    <input class="input" value="com.tencent.mm:id/home_tab" />
+                  </div>
+                </div>
+                <div class="field" style="margin-top: 10px">
+                  <label class="label">等待状态</label>
+                  <div class="select-wrap">
+                    <select class="select"><option>visible · 可见</option><option>exists · 存在</option><option>clickable · 可点击</option></select>
+                    <svg class="ic"><use href="#i-chevron-down"></use></svg>
+                  </div>
+                </div>
+                <button type="button" class="btn btn-sm" style="margin-top: 10px"><svg class="ic sm"><use href="#i-camera"></use></svg>从截图选择</button>
+              </div>
+
+              <div class="form-section">
+                <h3><svg class="ic sm"><use href="#i-clock"></use></svg>超时与重试</h3>
+                <div class="form-grid two">
+                  <div class="field"><label class="label">超时（ms）</label><input class="input num" value="8000" /></div>
+                  <div class="field"><label class="label">额外重试次数</label><input class="input num" value="1" /></div>
+                  <div class="field"><label class="label">执行前停顿（ms）</label><input class="input num" value="0" /></div>
+                  <div class="field"><label class="label">执行后停顿（ms）</label><input class="input num" value="300" /></div>
+                </div>
+              </div>
+
+              <div class="form-section">
+                <h3><svg class="ic sm"><use href="#i-shield"></use></svg>失败处理</h3>
+                <div class="form-grid two">
+                  <div class="field">
+                    <label class="label">重试用尽后</label>
+                    <div class="select-wrap">
+                      <select class="select"><option>continue · 继续执行</option><option>abort · 中止运行</option><option>goto · 跳转节点</option></select>
+                      <svg class="ic"><use href="#i-chevron-down"></use></svg>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <label class="label">重跑安全性</label>
+                    <div class="select-wrap">
+                      <select class="select"><option>safe · 可安全重跑</option><option>unsafe · 不可重跑</option></select>
+                      <svg class="ic"><use href="#i-chevron-down"></use></svg>
+                    </div>
+                  </div>
+                </div>
+                <div class="switch-line">
+                  <span class="switch-text"><strong>失败时截图</strong><span>与脚本级开关同时开启才保存。</span></span>
+                  <button type="button" class="switch on" role="switch" aria-checked="true" data-switch aria-label="失败时截图"></button>
+                </div>
+              </div>
+            </div>
+            <div class="panel-foot">
+              <button type="button" class="btn btn-danger btn-sm">删除节点</button>
+              <span class="spacer"></span>
+              <button type="button" class="btn btn-sm">复制</button>
+              <button type="button" class="btn btn-primary btn-sm" id="saveNode">保存节点</button>
+            </div>
+          </section>
+
+          <aside class="editor-side">
+            <section class="panel preview-panel">
+              <div class="panel-head"><strong>设备预览</strong><span class="tag tag-green">已连接</span></div>
+              <div class="panel-body">
+                <div class="preview-phone"><span class="preview-box"></span></div>
+              </div>
+            </section>
+            <section class="panel side-card">
+              <h3><svg class="ic sm"><use href="#i-play"></use></svg>运行</h3>
+              <div class="select-wrap">
+                <select class="select"><option>Pixel 8 · 在线</option><option>HUAWEI ETC · 离线</option></select>
+                <svg class="ic"><use href="#i-chevron-down"></use></svg>
+              </div>
+              <div class="var-chips">
+                <span class="tag tag-blue">account</span>
+                <span class="tag tag-blue">password</span>
+                <span class="tag tag-blue">env=staging</span>
+              </div>
+              <button type="button" class="btn btn-primary" style="width: 100%" data-open-dialog="run"><svg class="ic sm"><use href="#i-play"></use></svg>运行脚本</button>
+              <p class="hint" style="margin-top: 7px">运行前只弹一次参数确认；必填项为空会拦截。</p>
+            </section>
+            <section class="panel side-card">
+              <h3><svg class="ic sm"><use href="#i-clock"></use></svg>最近运行<span class="hint">3 条</span></h3>
+              <div class="recent-list">
+                <div class="recent-row"><span class="grow"><strong>#148 · 2 分钟前</strong><small>2m 18s · 17 / 18 成功</small></span><span class="tag tag-amber">部分通过</span></div>
+                <div class="recent-row"><span class="grow"><strong>#140 · 昨天 18:42</strong><small>1m 06s · 失败在步骤 9</small></span><span class="tag tag-red">失败</span></div>
+                <div class="recent-row"><span class="grow"><strong>#136 · 11月30日</strong><small>2m 02s · 18 / 18</small></span><span class="tag tag-green">成功</span></div>
+              </div>
+            </section>
+          </aside>
+        </div>
+        <div class="autosave"><svg class="ic sm"><use href="#i-check"></use></svg>已自动保存 · 14:32 · 节点 2</div>
+      </section>
+
+      <!-- ============================================================ 运行详情 -->
+      <section class="view" id="view-run" data-title="运行详情">
+        <div class="page-head">
+          <div class="title-row" style="align-items: flex-start">
+            <button type="button" class="btn btn-icon btn-ghost" data-open="scripts" title="返回运行记录"><svg class="ic"><use href="#i-arrow-left"></use></svg></button>
+            <div>
+              <div class="title-row"><h1>运行详情</h1><span class="tag">#148</span></div>
+              <p class="page-sub">脚本「下单主流程」· Pixel 8 · 2026-12-02 20:15</p>
+            </div>
+          </div>
+          <div class="page-actions">
+            <button type="button" class="btn"><svg class="ic sm"><use href="#i-download"></use></svg>下载报告</button>
+            <button type="button" class="btn btn-primary"><svg class="ic sm"><use href="#i-refresh"></use></svg>重跑</button>
+            <button type="button" class="btn btn-icon" title="更多"><svg class="ic"><use href="#i-more"></use></svg></button>
+          </div>
+        </div>
+
+        <section class="card run-hero">
+          <div class="run-hero-top">
+            <div>
+              <span class="run-status amber"><span class="dot"></span>部分通过</span>
+              <h1>下单主流程</h1>
+              <div class="run-meta">
+                <span>#148</span><span class="sep"></span><span>Pixel 8</span><span class="sep"></span>
+                <span class="num">2m 18s</span><span class="sep"></span><span>今天 20:15</span>
+              </div>
+            </div>
+            <div class="run-actions">
+              <button type="button" class="btn btn-sm"><svg class="ic sm"><use href="#i-script"></use></svg>在编辑器中打开</button>
+              <button type="button" class="btn btn-sm"><svg class="ic sm"><use href="#i-image"></use></svg>失败截图</button>
+            </div>
+          </div>
+          <div class="run-progress-wrap">
+            <div class="run-progress-top"><strong>18 / 18</strong><span>步骤</span><span class="spacer"></span><span class="num">100%</span></div>
+            <div class="progress green"><i style="width: 100%"></i></div>
+          </div>
+          <div class="run-stats">
+            <div class="stat green"><strong>15</strong><span>成功</span></div>
+            <div class="stat red"><strong>2</strong><span>失败 · 已忽略</span></div>
+            <div class="stat amber"><strong>1</strong><span>跳过</span></div>
+            <div class="stat"><strong>2m 18s</strong><span>总耗时</span></div>
+          </div>
+        </section>
+
+        <div class="run-grid">
+          <section class="card run-main">
+            <div class="run-tabs">
+              <div class="seg" data-seg-target="run" role="tablist" aria-label="运行详情视图">
+                <span class="seg-thumb" aria-hidden="true"></span>
+                <button type="button" class="seg-btn active" data-value="steps" role="tab" aria-selected="true">步骤<span class="seg-count">18</span></button>
+                <button type="button" class="seg-btn" data-value="events" role="tab" aria-selected="false">事件<span class="seg-count">64</span></button>
+              </div>
+              <span class="spacer"></span>
+              <span class="hint">失败节点已按 continue 处理</span>
+            </div>
+            <div data-pane-root="run">
+              <div data-pane="steps">
+                <div class="step-row">
+                  <span class="step-status ok"><svg class="ic"><use href="#i-check"></use></svg></span>
+                  <span class="step-idx">1</span><span class="type-chip type-click">click</span>
+                  <span class="step-name"><strong>打开 App</strong><small>1 · com.tencent.mm</small></span>
+                  <span class="step-time">1.2s</span><span class="step-tag"><span class="tag tag-green">成功</span></span>
+                </div>
+                <div class="step-row">
+                  <span class="step-status ok"><svg class="ic"><use href="#i-check"></use></svg></span>
+                  <span class="step-idx">2</span><span class="type-chip type-input">input</span>
+                  <span class="step-name"><strong>输入账号</strong><small>2 · {{account}}</small></span>
+                  <span class="step-time">0.8s</span><span class="step-tag"><span class="tag tag-green">成功</span></span>
+                </div>
+                <div class="step-row failed">
+                  <span class="step-status fail"><svg class="ic"><use href="#i-x"></use></svg></span>
+                  <span class="step-idx">3</span><span class="type-chip type-wait">wait</span>
+                  <span class="step-name"><strong>等待登录结果</strong><small>2-3-1 · 元素未出现，重试 1 次</small></span>
+                  <span class="step-time">8.4s</span><span class="step-tag"><span class="tag tag-red">失败 · 已忽略</span></span>
+                </div>
+                <div class="step-row">
+                  <span class="step-status ok"><svg class="ic"><use href="#i-check"></use></svg></span>
+                  <span class="step-idx">4</span><span class="type-chip type-click">click</span>
+                  <span class="step-name"><strong>点击首页 tab</strong><small>2-3-1-1 · text=首页</small></span>
+                  <span class="step-time">1.1s</span><span class="step-tag"><span class="tag tag-green">成功</span></span>
+                </div>
+                <div class="step-row">
+                  <span class="step-status ok"><svg class="ic"><use href="#i-check"></use></svg></span>
+                  <span class="step-idx">5</span><span class="type-chip type-assert">assert</span>
+                  <span class="step-name"><strong>断言购物车可见</strong><small>2-4 · visible</small></span>
+                  <span class="step-time">0.4s</span><span class="step-tag"><span class="tag tag-green">成功</span></span>
+                </div>
+                <div class="step-row">
+                  <span class="step-status ok"><svg class="ic"><use href="#i-check"></use></svg></span>
+                  <span class="step-idx">6</span><span class="type-chip type-sub">sub</span>
+                  <span class="step-name"><strong>清空购物车（子脚本）</strong><small>5 步 · 全部成功</small></span>
+                  <span class="step-time">4.6s</span><span class="step-tag"><span class="tag tag-green">成功</span></span>
+                </div>
+                <div class="step-row">
+                  <span class="step-status ok"><svg class="ic"><use href="#i-check"></use></svg></span>
+                  <span class="step-idx">7</span><span class="type-chip type-swipe">swipe</span>
+                  <span class="step-name"><strong>滑动到商品列表</strong><small>2-5 · 上滑 300px</small></span>
+                  <span class="step-time">1.3s</span><span class="step-tag"><span class="tag tag-green">成功</span></span>
+                </div>
+                <div class="step-row failed">
+                  <span class="step-status fail"><svg class="ic"><use href="#i-x"></use></svg></span>
+                  <span class="step-idx">8</span><span class="type-chip type-screenshot">shot</span>
+                  <span class="step-name"><strong>失败截图</strong><small>2-5-1 · 产物 order-fail.png</small></span>
+                  <span class="step-time">0.9s</span><span class="step-tag"><span class="tag tag-red">失败 · 已忽略</span></span>
+                </div>
+                <div class="step-row">
+                  <span class="step-status ok"><svg class="ic"><use href="#i-check"></use></svg></span>
+                  <span class="step-idx">9</span><span class="type-chip type-wait">wait</span>
+                  <span class="step-name"><strong>等待加载完成</strong><small>2-5-1-1 · 2s</small></span>
+                  <span class="step-time">2.0s</span><span class="step-tag"><span class="tag tag-green">成功</span></span>
+                </div>
+              </div>
+              <div data-pane="events" hidden>
+                <pre class="log"><span class="t">20:15:02.118</span>  run.start        <span class="ok">#148 下单主流程</span>
+<span class="t">20:15:03.402</span>  step.succeeded   1 click 打开 App (1.2s)
+<span class="t">20:15:04.210</span>  step.succeeded   2 input 输入账号 (0.8s)
+<span class="t">20:15:12.630</span>  step.retrying    3 wait 等待登录结果 第 2 次
+<span class="t">20:15:20.944</span>  <span class="warn">step.failed      3 wait 等待登录结果 · timeout 8000ms</span>
+<span class="t">20:15:21.010</span>  policy           continue（重试用尽后继续）
+<span class="t">20:15:22.115</span>  step.succeeded   4 click 点击首页 tab (1.1s)
+<span class="t">20:15:22.520</span>  assert           visible 购物车 → true
+<span class="t">20:15:27.180</span>  substep          子脚本 清空购物车 · 5/5 成功
+<span class="t">20:15:28.502</span>  screenshot       order-fail.png 已保存
+<span class="t">20:15:30.522</span>  step.succeeded   9 wait 等待加载完成 (2.0s)
+<span class="t">20:15:33.840</span>  <span class="ok">run.partial      #148 部分通过 · 15 成功 / 2 失败已忽略 / 1 跳过</span></pre>
+              </div>
+            </div>
+          </section>
+
+          <aside class="run-side">
+            <section class="card side-card">
+              <h3><svg class="ic sm"><use href="#i-folder"></use></svg>产物<span class="hint">4 个</span></h3>
+              <div class="artifact-row">
+                <span class="artifact-ico"><svg class="ic sm"><use href="#i-image"></use></svg></span>
+                <span class="grow"><strong>order-fail.png</strong><small>失败截图 · 1.8 MB</small></span>
+                <button type="button" class="btn btn-icon btn-ghost" title="下载"><svg class="ic sm"><use href="#i-download"></use></svg></button>
+              </div>
+              <div class="artifact-row">
+                <span class="artifact-ico"><svg class="ic sm"><use href="#i-terminal"></use></svg></span>
+                <span class="grow"><strong>logcat-148.txt</strong><small>运行日志 · 2.4 MB</small></span>
+                <button type="button" class="btn btn-icon btn-ghost" title="下载"><svg class="ic sm"><use href="#i-download"></use></svg></button>
+              </div>
+              <div class="artifact-row">
+                <span class="artifact-ico"><svg class="ic sm"><use href="#i-layers"></use></svg></span>
+                <span class="grow"><strong>hierarchy-3.xml</strong><small>失败时层级 · 312 KB</small></span>
+                <button type="button" class="btn btn-icon btn-ghost" title="下载"><svg class="ic sm"><use href="#i-download"></use></svg></button>
+              </div>
+              <div class="artifact-row">
+                <span class="artifact-ico"><svg class="ic sm"><use href="#i-script"></use></svg></span>
+                <span class="grow"><strong>run-148-report.zip</strong><small>HTML + JUnit XML · 3.1 MB</small></span>
+                <button type="button" class="btn btn-icon btn-ghost" title="下载"><svg class="ic sm"><use href="#i-download"></use></svg></button>
+              </div>
+            </section>
+            <section class="card side-card">
+              <h3><svg class="ic sm"><use href="#i-chart"></use></svg>报告</h3>
+              <button type="button" class="btn" style="width: 100%"><svg class="ic sm"><use href="#i-download"></use></svg>生成并下载报告</button>
+              <p class="hint" style="margin-top: 7px">报告包含 HTML 汇总、JUnit XML 与失败截图。</p>
+            </section>
+            <section class="card side-card">
+              <h3><svg class="ic sm"><use href="#i-info"></use></svg>运行信息</h3>
+              <div class="kv"><span>运行 ID</span><strong>#148</strong></div>
+              <div class="kv"><span>设备</span><strong>Pixel 8 · 1080×2400</strong></div>
+              <div class="kv"><span>脚本版本</span><strong class="mono">order-main.json</strong></div>
+              <div class="kv"><span>失败策略</span><strong>continue（已忽略）</strong></div>
+              <div class="kv"><span>开始 / 结束</span><strong class="num">20:15:02 / 20:17:20</strong></div>
+            </section>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ============================================================ 录制 -->
+      <section class="view" id="view-recorder" data-title="录制">
+        <div class="page-head">
+          <div>
+            <div class="title-row">
+              <h1>订单流程 · 12月2日</h1>
+              <span class="tag"><span class="dot"></span>已停止</span>
+            </div>
+            <p class="page-sub">42 个事件 · 12m 34s · 有视频 · Pixel 8</p>
+          </div>
+          <div class="page-actions">
+            <button type="button" class="btn"><svg class="ic sm"><use href="#i-download"></use></svg>下载视频</button>
+            <button type="button" class="btn btn-primary"><svg class="ic sm"><use href="#i-script"></use></svg>生成脚本</button>
+            <button type="button" class="btn btn-icon" title="更多"><svg class="ic"><use href="#i-more"></use></svg></button>
+          </div>
+        </div>
+
+        <div class="rec-mini">
+          <span><strong>42</strong> 事件</span><span><strong>8</strong> 点击</span>
+          <span><strong>5</strong> 输入</span><span><strong>3</strong> 滑动</span><span><strong>2</strong> 截图</span>
+        </div>
+
+        <div class="rec-grid">
+          <section class="card">
+            <div class="card-head">
+              <div class="card-title"><svg class="ic sm"><use href="#i-layers"></use></svg>事件</div>
+              <span class="spacer"></span>
+              <div class="search" style="width: 190px">
+                <svg class="ic sm"><use href="#i-search"></use></svg><input placeholder="搜索目标" />
+              </div>
+            </div>
+            <div class="event-list">
+              <div class="event-row active">
+                <span class="ev-seq">#12</span><span class="ev-time">00:04.2</span><span class="type-chip type-click">click</span>
+                <span class="ev-target">登录按钮 · text=登录</span><span class="ev-coord">(540, 1180)</span>
+              </div>
+              <div class="event-row">
+                <span class="ev-seq">#13</span><span class="ev-time">00:05.8</span><span class="type-chip type-input">input</span>
+                <span class="ev-target">账号输入框 · {{account}}</span><span class="ev-coord">(420, 860)</span>
+              </div>
+              <div class="event-row">
+                <span class="ev-seq">#14</span><span class="ev-time">00:07.1</span><span class="type-chip type-swipe">swipe</span>
+                <span class="ev-target">商品列表 · 上滑 320px</span><span class="ev-coord">(540, 1600)</span>
+              </div>
+              <div class="event-row">
+                <span class="ev-seq">#15</span><span class="ev-time">00:09.4</span><span class="type-chip type-click">click</span>
+                <span class="ev-target">第一个商品卡片</span><span class="ev-coord">(300, 980)</span>
+              </div>
+              <div class="event-row">
+                <span class="ev-seq">#16</span><span class="ev-time">00:11.0</span><span class="type-chip type-assert">assert</span>
+                <span class="ev-target">详情页标题可见</span><span class="ev-coord">—</span>
+              </div>
+              <div class="event-row">
+                <span class="ev-seq">#17</span><span class="ev-time">00:12.3</span><span class="type-chip type-click">click</span>
+                <span class="ev-target">加入购物车</span><span class="ev-coord">(880, 2180)</span>
+              </div>
+              <div class="event-row">
+                <span class="ev-seq">#18</span><span class="ev-time">00:14.6</span><span class="type-chip type-wait">wait</span>
+                <span class="ev-target">等待 toast 消失 · 1.5s</span><span class="ev-coord">—</span>
+              </div>
+              <div class="event-row">
+                <span class="ev-seq">#19</span><span class="ev-time">00:16.2</span><span class="type-chip type-click">click</span>
+                <span class="ev-target">购物车 tab</span><span class="ev-coord">(830, 2260)</span>
+              </div>
+            </div>
+          </section>
+
+          <aside class="run-side">
+            <section class="card player">
+              <div class="player-stage">
+                <div class="player-phone">
+                  <div class="phone-status">
+                    <span>19:58</span>
+                    <span class="phone-status-icons"><span class="sig"><i></i><i></i><i></i><i></i></span><span class="battery"></span></span>
+                  </div>
+                  <div class="phone-clock" style="padding: 14px 12px 0"><strong style="font-size: 28px">19:58</strong><span>录制回放</span></div>
+                  <div class="phone-apps" style="left: 12px; right: 12px; top: 48%; gap: 7px 6px">
+                    <span class="app a1"></span><span class="app a2"></span><span class="app a3"></span><span class="app a4"></span>
+                    <span class="app a5"></span><span class="app a6"></span><span class="app a7"></span><span class="app a8"></span>
+                  </div>
+                  <div class="phone-dock" style="left: 12px; right: 12px; bottom: 10px; gap: 6px">
+                    <span class="app a2"></span><span class="app a5"></span><span class="app a3"></span><span class="app a1"></span>
+                  </div>
+                  <button type="button" class="play-big" title="播放"><svg class="ic lg"><use href="#i-play"></use></svg></button>
+                </div>
+              </div>
+              <div class="player-controls">
+                <button type="button" class="btn btn-icon btn-ghost" title="播放"><svg class="ic sm"><use href="#i-play"></use></svg></button>
+                <span class="time num">00:04 / 12:34</span>
+                <div class="timeline">
+                  <i class="played" style="width: 34%"></i>
+                  <span class="marker" style="left: 12%"></span>
+                  <span class="marker on" style="left: 34%"></span>
+                  <span class="marker" style="left: 52%"></span>
+                  <span class="marker" style="left: 71%"></span>
+                  <span class="marker" style="left: 88%"></span>
+                </div>
+                <button type="button" class="btn btn-icon btn-ghost" title="音量"><svg class="ic sm"><use href="#i-volume"></use></svg></button>
+              </div>
+              <div class="player-meta">
+                <span class="dot online"></span>1080×2400 · 24fps · 8.4 MB
+                <span class="spacer"></span><span>事件行可定位视频</span>
+              </div>
+            </section>
+            <section class="card side-card">
+              <h3><svg class="ic sm"><use href="#i-info"></use></svg>录制信息</h3>
+              <div class="kv"><span>设备</span><strong>Pixel 8</strong></div>
+              <div class="kv"><span>开始</span><strong class="num">今天 19:58</strong></div>
+              <div class="kv"><span>时长</span><strong class="num">12m 34s</strong></div>
+              <div class="kv"><span>视频</span><strong>2 段 · 已合并时间轴</strong></div>
+              <div class="kv"><span>脚本</span><strong>已生成 2 份</strong></div>
+            </section>
+            <section class="card side-card">
+              <h3><svg class="ic sm"><use href="#i-script"></use></svg>已生成脚本</h3>
+              <div class="btn-row">
+                <button type="button" class="btn btn-sm"><svg class="ic sm"><use href="#i-script"></use></svg>1–10 登录</button>
+                <button type="button" class="btn btn-sm"><svg class="ic sm"><use href="#i-script"></use></svg>11–20 商品</button>
+              </div>
+              <p class="hint" style="margin-top: 8px">同一录制可多次生成；旧脚本不会被覆盖。</p>
+            </section>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ============================================================ 设置 -->
+      <section class="view" id="view-settings" data-title="设置">
+        <div class="page-head">
+          <div>
+            <div class="title-row"><h1>设置</h1><span class="tag tag-blue">2 项未保存</span></div>
+            <p class="page-sub">配置优先级：默认 &lt; 配置文件 &lt; 环境变量；外观仅本机。</p>
+          </div>
+          <div class="page-actions">
+            <span class="hint" style="margin-right: 4px">⌘S 保存</span>
+            <button type="button" class="btn"><svg class="ic sm"><use href="#i-refresh"></use></svg>重新载入</button>
+            <button type="button" class="btn btn-icon" title="更多"><svg class="ic"><use href="#i-more"></use></svg></button>
+          </div>
+        </div>
+
+        <div class="settings-grid">
+          <aside class="card set-nav">
+            <button type="button" class="set-nav-item active" data-set-tab="general"><svg class="ic"><use href="#i-settings"></use></svg>通用</button>
+            <button type="button" class="set-nav-item" data-set-tab="toolchain"><svg class="ic"><use href="#i-terminal"></use></svg>工具链</button>
+            <button type="button" class="set-nav-item" data-set-tab="execution"><svg class="ic"><use href="#i-play"></use></svg>执行</button>
+            <button type="button" class="set-nav-item" data-set-tab="storage"><svg class="ic"><use href="#i-folder"></use></svg>存储</button>
+            <button type="button" class="set-nav-item" data-set-tab="about"><svg class="ic"><use href="#i-info"></use></svg>关于</button>
+            <div class="set-nav-foot">外观仅本机 · 其余保存后生效</div>
+          </aside>
+
+          <div class="settings-main">
+            <div data-set-pane="general">
+              <section class="card set-card">
+                <div class="set-card-head">
+                  <h3><svg class="ic sm"><use href="#i-sun"></use></svg>外观</h3>
+                  <p>跟随系统时会随 macOS 浅色/深色自动切换。</p>
+                </div>
+                <div class="theme-cards">
+                  <button type="button" class="theme-card active" data-theme-choice="light">
+                    <span class="theme-preview"><span class="tp-rail"></span><span class="tp-body"></span></span>
+                    <span class="theme-name">浅色<svg class="ic"><use href="#i-check"></use></svg></span>
+                  </button>
+                  <button type="button" class="theme-card" data-theme-choice="dark">
+                    <span class="theme-preview"><span class="tp-rail"></span><span class="tp-body"></span></span>
+                    <span class="theme-name">深色<svg class="ic"><use href="#i-check"></use></svg></span>
+                  </button>
+                  <button type="button" class="theme-card" data-theme-choice="system">
+                    <span class="theme-preview"><span class="tp-rail"></span><span class="tp-body"></span></span>
+                    <span class="theme-name">跟随系统<svg class="ic"><use href="#i-check"></use></svg></span>
+                  </button>
+                </div>
+              </section>
+
+              <section class="card set-card">
+                <div class="set-card-head">
+                  <h3><svg class="ic sm"><use href="#i-monitor"></use></svg>镜像画质</h3>
+                  <p>保存后停止并重启镜像生效；帧率是独立项。</p>
+                </div>
+                <div class="preset-cards">
+                  <button type="button" class="preset-card">
+                    <strong>轻量<svg class="ic"><use href="#i-check"></use></svg></strong>
+                    <span>70% · 6 Mbps</span>
+                  </button>
+                  <button type="button" class="preset-card active">
+                    <strong>标准<svg class="ic"><use href="#i-check"></use></svg></strong>
+                    <span>85% · 10 Mbps</span>
+                  </button>
+                  <button type="button" class="preset-card">
+                    <strong>高清<svg class="ic"><use href="#i-check"></use></svg></strong>
+                    <span>100% · 16 Mbps</span>
+                  </button>
+                </div>
+                <div class="set-rows">
+                  <div class="set-row">
+                    <div><strong>帧率上限</strong><div class="set-desc">不限时沿用 scrcpy 默认；限帧可降低发热。</div></div>
+                    <div class="set-control">
+                      <div class="select-wrap"><select class="select"><option>不限（0）</option><option>30</option><option>60</option></select><svg class="ic"><use href="#i-chevron-down"></use></svg></div>
+                    </div>
+                  </div>
+                  <div class="set-row">
+                    <div><strong>自定义参数</strong><div class="set-desc">展开缩放、长边上限、码率与裁剪。</div></div>
+                    <div class="set-control" style="justify-content: flex-end"><button type="button" class="switch" role="switch" aria-checked="false" data-switch aria-label="自定义参数"></button></div>
+                  </div>
+                </div>
+              </section>
+
+              <section class="card set-card">
+                <div class="set-card-head"><h3><svg class="ic sm"><use href="#i-clock"></use></svg>语言与区域</h3></div>
+                <div class="set-rows">
+                  <div class="set-row">
+                    <div><strong>界面语言</strong><div class="set-desc">当前版本仅提供简体中文。</div></div>
+                    <div class="set-control" style="justify-content: flex-end"><span class="tag">简体中文</span></div>
+                  </div>
+                  <div class="set-row">
+                    <div><strong>时区</strong><div class="set-desc">运行记录与报告使用该时区。</div></div>
+                    <div class="set-control" style="justify-content: flex-end"><span class="tag mono">Asia/Shanghai</span></div>
+                  </div>
+                </div>
+              </section>
+            </div>
+
+            <div data-set-pane="execution" hidden>
+              <section class="card set-card">
+                <div class="set-card-head">
+                  <h3><svg class="ic sm"><use href="#i-play"></use></svg>运行节奏</h3>
+                  <p>只作为新建脚本的初值，不修改已有脚本。</p>
+                </div>
+                <div class="set-rows">
+                  <div class="set-row">
+                    <div><strong>默认执行前停顿</strong><div class="set-desc">新节点默认值，单位 ms。</div></div>
+                    <div class="set-control"><input class="input num" value="0" /></div>
+                  </div>
+                  <div class="set-row">
+                    <div><strong>默认执行后停顿</strong><div class="set-desc">适合等待动画结束。</div></div>
+                    <div class="set-control"><input class="input num" value="300" /></div>
+                  </div>
+                  <div class="set-row">
+                    <div><strong>默认失败策略</strong><div class="set-desc">重试用尽后的行为。</div></div>
+                    <div class="set-control"><div class="select-wrap"><select class="select"><option>continue · 继续</option><option>abort · 中止</option></select><svg class="ic"><use href="#i-chevron-down"></use></svg></div></div>
+                  </div>
+                </div>
+              </section>
+              <section class="card set-card">
+                <div class="set-card-head"><h3><svg class="ic sm"><use href="#i-shield"></use></svg>失败处理</h3></div>
+                <div class="set-rows">
+                  <div class="set-row">
+                    <div><strong>失败时自动截图</strong><div class="set-desc">节点开关与脚本开关同时开启才保存。</div></div>
+                    <div class="set-control" style="justify-content: flex-end"><button type="button" class="switch on" role="switch" aria-checked="true" data-switch aria-label="失败时自动截图"></button></div>
+                  </div>
+                  <div class="set-row">
+                    <div><strong>截图超时</strong><div class="set-desc">超时后丢弃迟到的截图，避免失败后补图。</div></div>
+                    <div class="set-control"><input class="input num" value="60000" /></div>
+                  </div>
+                </div>
+              </section>
+            </div>
+
+            <div data-set-pane="toolchain" hidden>
+              <section class="card set-card">
+                <div class="set-card-head"><h3><svg class="ic sm"><use href="#i-terminal"></use></svg>工具链</h3><p>adb / scrcpy / uiautomator2 路径与版本。</p></div>
+                <div class="set-rows">
+                  <div class="set-row"><div><strong>adb 路径</strong><div class="set-desc">当前使用平台默认路径。</div></div><div class="set-control"><input class="input mono" value="/usr/local/bin/adb" /></div></div>
+                  <div class="set-row"><div><strong>scrcpy 版本</strong><div class="set-desc">随应用锁定，不需要单独安装。</div></div><div class="set-control" style="justify-content: flex-end"><span class="tag tag-green">3.3.4 · 已锁定</span></div></div>
+                </div>
+              </section>
+            </div>
+
+            <div data-set-pane="storage" hidden>
+              <section class="card set-card">
+                <div class="set-card-head"><h3><svg class="ic sm"><use href="#i-folder"></use></svg>存储</h3><p>运行记录、产物与保留策略。</p></div>
+                <div class="set-rows">
+                  <div class="set-row"><div><strong>数据目录</strong><div class="set-desc">启动项，修改后需要重启。</div></div><div class="set-control"><input class="input mono" value="~/.autotest/data" disabled /></div></div>
+                  <div class="set-row"><div><strong>保留天数</strong><div class="set-desc">超过天数的运行记录会被清理。</div></div><div class="set-control"><input class="input num" value="30" /></div></div>
+                </div>
+              </section>
+            </div>
+
+            <div data-set-pane="about" hidden>
+              <section class="card set-card">
+                <div class="about-app">
+                  <div class="about-icon">AT</div>
+                  <div>
+                    <h3>AutoTest</h3>
+                    <p>Android 自动化测试工具 · v0.3.0</p>
+                  </div>
+                </div>
+                <div class="set-rows">
+                  <div class="set-row"><div><strong>前端版本</strong><div class="set-desc">页面构建版本。</div></div><div class="set-control" style="justify-content: flex-end"><span class="tag mono">0.3.0</span></div></div>
+                  <div class="set-row"><div><strong>后端版本</strong><div class="set-desc">127.0.0.1:8787 · 与前端同源。</div></div><div class="set-control" style="justify-content: flex-end"><span class="tag mono">0.3.0</span></div></div>
+                  <div class="set-row"><div><strong>后端状态</strong><div class="set-desc">adb 可用，数据目录可写。</div></div><div class="set-control" style="justify-content: flex-end"><span class="tag tag-green"><span class="dot"></span>正常</span></div></div>
+                </div>
+              </section>
+            </div>
+
+            <div class="savebar">
+              <span class="savebar-title"><span class="dot"></span>未保存 2 项</span>
+              <span class="spacer"></span>
+              <button type="button" class="btn btn-sm">放弃更改</button>
+              <button type="button" class="btn btn-sm btn-primary" id="saveSettings">保存更改</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================================================ 组件 -->
+      <section class="view" id="view-components" data-title="组件一览">
+        <div class="page-head">
+          <div>
+            <div class="title-row"><h1>组件一览</h1><span class="tag tag-blue">设计系统</span></div>
+            <p class="page-sub">同一套 token 下的按钮、输入、分段、标签、提示与浮层；浅色/深色都可切换。</p>
+          </div>
+          <div class="page-actions">
+            <button type="button" class="btn" data-open-dialog="run"><svg class="ic sm"><use href="#i-monitor"></use></svg>打开对话框</button>
+            <button type="button" class="btn" data-open-drawer="hierarchy"><svg class="ic sm"><use href="#i-layers"></use></svg>打开抽屉</button>
+          </div>
+        </div>
+
+        <div class="gallery">
+          <section class="card gallery-card">
+            <div class="card-head"><div class="card-title"><svg class="ic sm"><use href="#i-script"></use></svg>排版</div></div>
+            <div class="card-body">
+              <div class="type-spec">
+                <div class="row"><span>display 28</span><span class="t-display">自动化测试</span></div>
+                <div class="row"><span>title1 20</span><span class="t-title1">运行详情</span></div>
+                <div class="row"><span>title2 17</span><span class="t-title2">脚本编辑器</span></div>
+                <div class="row"><span>title3 15</span><span class="t-title3">最近运行</span></div>
+                <div class="row"><span>body 13</span><span class="t-body">连接手机后即可开始镜像与录制。</span></div>
+                <div class="row"><span>footnote 12</span><span class="t-foot">本地 JSON 脚本，可直接进 git。</span></div>
+                <div class="row"><span>caption 11</span><span class="t-caption">最小字号 11px · 表头与元信息</span></div>
+              </div>
+            </div>
+          </section>
+
+          <section class="card gallery-card">
+            <div class="card-head"><div class="card-title"><svg class="ic sm"><use href="#i-image"></use></svg>颜色</div><span class="hint">语义 token</span></div>
+            <div class="card-body">
+              <div class="swatches">
+                <div class="swatch"><i style="background: var(--accent)"></i><span><b>accent</b>系统蓝</span></div>
+                <div class="swatch"><i style="background: var(--green)"></i><span><b>green</b>成功/在线</span></div>
+                <div class="swatch"><i style="background: var(--amber)"></i><span><b>amber</b>注意/暂停</span></div>
+                <div class="swatch"><i style="background: var(--red)"></i><span><b>red</b>失败/危险</span></div>
+                <div class="swatch"><i style="background: var(--violet)"></i><span><b>violet</b>子脚本</span></div>
+                <div class="swatch"><i style="background: var(--cyan)"></i><span><b>cyan</b>输入/网络</span></div>
+              </div>
+              <p class="hint">颜色必须配合图标或文案；不只靠颜色区分状态。</p>
+            </div>
+          </section>
+
+          <section class="card gallery-card">
+            <div class="card-head"><div class="card-title"><svg class="ic sm"><use href="#i-play"></use></svg>按钮</div></div>
+            <div class="card-body">
+              <div class="btn-row">
+                <button type="button" class="btn btn-primary">开始运行</button>
+                <button type="button" class="btn">次要操作</button>
+                <button type="button" class="btn btn-ghost">文字按钮</button>
+                <button type="button" class="btn btn-danger">删除</button>
+                <button type="button" class="btn btn-icon" title="刷新"><svg class="ic"><use href="#i-refresh"></use></svg></button>
+                <button type="button" class="btn" disabled>禁用</button>
+              </div>
+              <div class="btn-row">
+                <button type="button" class="btn btn-sm">小号按钮</button>
+                <button type="button" class="btn btn-sm btn-primary">小号主按钮</button>
+                <button type="button" class="btn btn-sm btn-ghost"><svg class="ic sm"><use href="#i-plus"></use></svg>添加</button>
+              </div>
+              <p class="hint">按下时 scale(.97)，松开回弹；hover 只改变底色和描边。</p>
+            </div>
+          </section>
+
+          <section class="card gallery-card">
+            <div class="card-head"><div class="card-title"><svg class="ic sm"><use href="#i-keyboard"></use></svg>输入与开关</div></div>
+            <div class="card-body">
+              <div class="form-grid two">
+                <div class="field"><label class="label">脚本名称</label><input class="input" value="下单主流程" /></div>
+                <div class="field"><label class="label">失败策略</label><div class="select-wrap"><select class="select"><option>continue · 继续</option><option>abort · 中止</option></select><svg class="ic"><use href="#i-chevron-down"></use></svg></div></div>
+              </div>
+              <div class="search" style="width: 100%"><svg class="ic sm"><use href="#i-search"></use></svg><input placeholder="搜索设备或脚本" /></div>
+              <div class="switch-row">
+                <div class="switch-main"><strong>失败时截图</strong><span class="hint">与脚本级开关同时开启才保存。</span></div>
+                <button type="button" class="switch on" role="switch" aria-checked="true" data-switch aria-label="失败时截图"></button>
+              </div>
+              <div class="btn-row">
+                <label class="hint" style="display: inline-flex; align-items: center; gap: 6px"><input type="checkbox" class="cb" checked />记住选择</label>
+                <label class="hint" style="display: inline-flex; align-items: center; gap: 6px"><input type="radio" checked />仅本次</label>
+              </div>
+            </div>
+          </section>
+
+          <section class="card gallery-card">
+            <div class="card-head"><div class="card-title"><svg class="ic sm"><use href="#i-layers"></use></svg>分段控件</div></div>
+            <div class="card-body">
+              <div class="seg" role="tablist" aria-label="时间范围">
+                <span class="seg-thumb" aria-hidden="true"></span>
+                <button type="button" class="seg-btn active" role="tab" aria-selected="true">今天</button>
+                <button type="button" class="seg-btn" role="tab" aria-selected="false">近 7 天</button>
+                <button type="button" class="seg-btn" role="tab" aria-selected="false">全部</button>
+              </div>
+              <div class="seg" role="tablist" aria-label="视图">
+                <span class="seg-thumb" aria-hidden="true"></span>
+                <button type="button" class="seg-btn active" role="tab" aria-selected="true">脚本库<span class="seg-count">12</span></button>
+                <button type="button" class="seg-btn" role="tab" aria-selected="false">运行记录<span class="seg-count">48</span></button>
+              </div>
+              <p class="hint">滑块用双弹簧（x / width），快速连点会从当前位置重新指向。</p>
+            </div>
+          </section>
+
+          <section class="card gallery-card">
+            <div class="card-head"><div class="card-title"><svg class="ic sm"><use href="#i-info"></use></svg>标签与状态</div></div>
+            <div class="card-body">
+              <div class="btn-row">
+                <span class="tag">默认</span><span class="tag tag-blue">回归</span><span class="tag tag-green"><span class="dot"></span>成功</span>
+                <span class="tag tag-amber"><span class="dot"></span>部分通过</span><span class="tag tag-red"><span class="dot"></span>失败</span>
+                <span class="tag tag-violet">子脚本</span><span class="tag tag-cyan">输入</span>
+              </div>
+              <div class="btn-row">
+                <span class="type-chip type-click">click</span><span class="type-chip type-input">input</span>
+                <span class="type-chip type-wait">wait</span><span class="type-chip type-assert">assert</span>
+                <span class="type-chip type-sub">sub</span><span class="type-chip type-swipe">swipe</span>
+              </div>
+            </div>
+          </section>
+
+          <section class="card gallery-card">
+            <div class="card-head"><div class="card-title"><svg class="ic sm"><use href="#i-alert"></use></svg>提示</div></div>
+            <div class="card-body">
+              <div class="notice notice-info"><svg class="ic"><use href="#i-info"></use></svg><div><b>信息</b>镜像中可直接操作设备；运行中手动注入会被禁用。</div></div>
+              <div class="notice notice-success"><svg class="ic"><use href="#i-check"></use></svg><div><b>成功</b>设置已保存，下次运行生效。</div></div>
+              <div class="notice notice-warning"><svg class="ic"><use href="#i-alert"></use></svg><div><b>注意</b>当前设备不支持 screenrecord，视频会降级为坐标示意图。</div></div>
+              <div class="notice notice-danger"><svg class="ic"><use href="#i-x"></use></svg><div><b>失败</b>脚本文件丢失，可从运行快照恢复。</div></div>
+            </div>
+          </section>
+
+          <section class="card gallery-card">
+            <div class="card-head"><div class="card-title"><svg class="ic sm"><use href="#i-monitor"></use></svg>空态</div></div>
+            <div class="card-body" style="padding: 0">
+              <div class="empty">
+                <span class="empty-ico"><svg class="ic lg"><use href="#i-phone"></use></svg></span>
+                <strong>还没有可用的设备</strong>
+                <p>用 USB 连接并授权调试，或连接一台网络设备后开始镜像与手动控制。</p>
+                <button type="button" class="btn btn-primary"><svg class="ic sm"><use href="#i-link"></use></svg>连接设备</button>
+              </div>
+            </div>
+          </section>
+
+          <section class="card gallery-card">
+            <div class="card-head"><div class="card-title"><svg class="ic sm"><use href="#i-layers"></use></svg>列表</div></div>
+            <div class="card-body">
+              <div class="list-demo">
+                <button type="button" class="tool-row"><span class="tool-ico"><svg class="ic"><use href="#i-layers"></use></svg></span><span class="grow"><strong>设备层级</strong><small>查看并搜索当前 UI 树</small></span><svg class="ic sm"><use href="#i-chevron-right"></use></svg></button>
+                <button type="button" class="tool-row"><span class="tool-ico"><svg class="ic"><use href="#i-terminal"></use></svg></span><span class="grow"><strong>Logcat</strong><small>实时日志与关键字过滤</small></span><svg class="ic sm"><use href="#i-chevron-right"></use></svg></button>
+                <button type="button" class="tool-row"><span class="tool-ico"><svg class="ic"><use href="#i-wifi"></use></svg></span><span class="grow"><strong>网络</strong><small>抓包与域名过滤</small></span><svg class="ic sm"><use href="#i-chevron-right"></use></svg></button>
+              </div>
+            </div>
+          </section>
+
+          <section class="card gallery-card">
+            <div class="card-head"><div class="card-title"><svg class="ic sm"><use href="#i-copy"></use></svg>浮层与反馈</div></div>
+            <div class="card-body">
+              <div class="btn-row">
+                <button type="button" class="btn" data-open-dialog="run">对话框</button>
+                <button type="button" class="btn" data-open-drawer="hierarchy">右侧抽屉</button>
+                <button type="button" class="btn" id="toastDemo">消息提示</button>
+              </div>
+              <p class="hint">对话框 20px 圆角 + 玻璃；抽屉左侧 20px 圆角；遮罩只压暗、不加背景模糊。</p>
+            </div>
+          </section>
+        </div>
+      </section>
+
+    </main>
+  </div>
+</div>
+
+<!-- ============================================================ 对话框 -->
+<div class="overlay" id="dialogOverlay" aria-hidden="true">
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialogTitle">
+    <div class="dialog-head">
+      <h2 id="dialogTitle">运行参数</h2>
+      <button type="button" class="icon-btn" data-close-dialog aria-label="关闭"><svg class="ic"><use href="#i-x"></use></svg></button>
+    </div>
+    <div class="dialog-body">
+      <p class="hint">开始运行前确认设备与变量；留空的必填项会被拦截。</p>
+      <div class="field">
+        <label class="label">设备</label>
+        <div class="select-wrap">
+          <select class="select"><option>Pixel 8 · 在线 · 已授权</option><option>HUAWEI ETC · 离线</option></select>
+          <svg class="ic"><use href="#i-chevron-down"></use></svg>
+        </div>
+      </div>
+      <div class="field">
+        <label class="label">账号</label>
+        <input class="input" value="demo@autotest.dev" />
+        <span class="hint">运行时只覆盖本次，不写回脚本。</span>
+      </div>
+      <div class="form-grid two">
+        <div class="field"><label class="label">超时（ms）</label><input class="input num" value="8000" /></div>
+        <div class="field">
+          <label class="label">失败策略</label>
+          <div class="select-wrap"><select class="select"><option>continue · 继续</option><option>abort · 中止</option></select><svg class="ic"><use href="#i-chevron-down"></use></svg></div>
+        </div>
+      </div>
+      <div class="notice notice-info"><svg class="ic"><use href="#i-info"></use></svg><div><b>运行中会锁定手动控制</b>暂停后可继续手动操作，并记录干预。</div></div>
+    </div>
+    <div class="dialog-foot">
+      <button type="button" class="btn" data-close-dialog>取消</button>
+      <button type="button" class="btn btn-primary" id="dialogRun"><svg class="ic sm"><use href="#i-play"></use></svg>开始运行</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============================================================ 右侧抽屉 -->
+<div class="overlay drawer-overlay" id="drawerOverlay" aria-hidden="true">
+  <div class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle">
+    <div class="drawer-head">
+      <div>
+        <h2 id="drawerTitle">设备层级</h2>
+        <p id="drawerSubtitle">Pixel 8 · 1080×2400 · 312 个节点</p>
+      </div>
+      <button type="button" class="icon-btn" data-close-drawer aria-label="关闭"><svg class="ic"><use href="#i-x"></use></svg></button>
+    </div>
+    <div class="drawer-tools" id="drawerTools">
+      <div class="search"><svg class="ic sm"><use href="#i-search"></use></svg><input placeholder="搜索 text / resource-id / class" /></div>
+      <div class="seg" role="tablist" aria-label="层级过滤">
+        <span class="seg-thumb" aria-hidden="true"></span>
+        <button type="button" class="seg-btn active" role="tab" aria-selected="true">全部</button>
+        <button type="button" class="seg-btn" role="tab" aria-selected="false">可点击</button>
+        <button type="button" class="seg-btn" role="tab" aria-selected="false">可输入</button>
+      </div>
+    </div>
+    <div class="tree" id="drawerTree">
+      <div class="tree-row" style="padding-left: 8px"><svg class="ic sm"><use href="#i-chevron-down"></use></svg>FrameLayout <span class="tag">root</span></div>
+      <div class="tree-row" style="padding-left: 26px"><svg class="ic sm"><use href="#i-chevron-down"></use></svg>LinearLayout</div>
+      <div class="tree-row sel" style="padding-left: 44px"><svg class="ic sm"><use href="#i-chevron-right"></use></svg>TextView <span class="tag tag-blue">登录</span></div>
+      <div class="tree-row" style="padding-left: 44px"><svg class="ic sm"><use href="#i-chevron-right"></use></svg>EditText <span class="tag">账号</span></div>
+      <div class="tree-row" style="padding-left: 44px"><svg class="ic sm"><use href="#i-chevron-right"></use></svg>EditText <span class="tag">密码</span></div>
+      <div class="tree-row" style="padding-left: 26px"><svg class="ic sm"><use href="#i-chevron-right"></use></svg>LinearLayout</div>
+      <div class="tree-row" style="padding-left: 44px"><svg class="ic sm"><use href="#i-chevron-right"></use></svg>ImageView <span class="tag">logo</span></div>
+      <div class="tree-row" style="padding-left: 8px"><svg class="ic sm"><use href="#i-chevron-right"></use></svg>FrameLayout</div>
+    </div>
+    <pre class="log" id="drawerLog" hidden>20:15:02.118  I/ActivityTaskManager  Displayed com.tencent.mm/.ui.LauncherUI
+20:15:02.402  D/OpenGLRenderer      Initialized EGL, version 1.4
+20:15:03.210  W/InputMethod         showSoftInput from pid 1842
+20:15:03.802  I/ViewRootImpl        ViewRoot's Touch Event : ACTION_DOWN
+20:15:04.118  D/Scrcpy               frame decoded #184 · 1080×2400
+20:15:04.630  E/WindowManager       android.view.WindowLeaked: LoginActivity
+20:15:05.010  I/Choreographer       Skipped 32 frames! The application may be doing too much work</pre>
+    <div class="tree" id="drawerNetwork" hidden>
+      <div class="tree-row" style="padding-left: 8px"><span class="tag tag-green">GET</span> api.example.com /v1/login <span class="spacer"></span><span class="meta">200 · 142ms</span></div>
+      <div class="tree-row" style="padding-left: 8px"><span class="tag tag-blue">POST</span> api.example.com /v1/order <span class="spacer"></span><span class="meta">201 · 318ms</span></div>
+      <div class="tree-row" style="padding-left: 8px"><span class="tag tag-amber">GET</span> cdn.example.com /img/cover.png <span class="spacer"></span><span class="meta">304 · 24ms</span></div>
+      <div class="tree-row" style="padding-left: 8px"><span class="tag tag-red">POST</span> pay.example.com /v1/pay <span class="spacer"></span><span class="meta">失败 · 超时</span></div>
+    </div>
+    <div class="drawer-foot">
+      <button type="button" class="btn btn-sm" id="drawerCopy">复制选择器</button>
+      <button type="button" class="btn btn-sm btn-primary" id="drawerLocate">在镜像中查看</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite">
+  <svg class="ic"><use href="#i-check"></use></svg><span id="toastText">设置已保存</span>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  const $ = (selector, root = document) => root.querySelector(selector);
+  const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+  const root = document.documentElement;
+  const crumb = $('#crumb-current');
+  const content = $('#content');
+
+  /* ------------------------------------------------------------ 视图切换 */
+  const VIEW_TITLES = {
+    console: '控制台',
+    scripts: '脚本',
+    editor: '脚本编辑器',
+    run: '运行详情',
+    recorder: '录制',
+    settings: '设置',
+    components: '组件一览',
+  };
+  const NAV_FOR = { editor: 'scripts', run: 'scripts' };
+
+  function showView(name) {
+    $$('.view').forEach((view) => view.classList.toggle('active', view.id === `view-${name}`));
+    const navKey = NAV_FOR[name] || name;
+    $$('.nav-item').forEach((item) => {
+      const active = item.dataset.view === navKey;
+      item.classList.toggle('active', active);
+      if (active) item.setAttribute('aria-current', 'page');
+      else item.removeAttribute('aria-current');
+    });
+    if (crumb) crumb.textContent = VIEW_TITLES[name] || '控制台';
+    if (content) content.scrollTop = 0;
+    requestAnimationFrame(() => refreshSegments(true));
+    setTimeout(() => refreshSegments(true), 90);
+  }
+
+  $$('.nav-item').forEach((item) => {
+    item.addEventListener('click', () => showView(item.dataset.view));
+  });
+
+  document.addEventListener('click', (event) => {
+    const opener = event.target.closest('[data-open]');
+    if (!opener) return;
+    const interactive = event.target.closest('button, input, a');
+    if (interactive && interactive !== opener && !interactive.hasAttribute('data-open')) return;
+    event.preventDefault();
+    showView(opener.dataset.open);
+  });
+
+  $$('[data-open]').forEach((el) => {
+    if (el.tagName === 'BUTTON') return;
+    el.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        el.click();
+      }
+    });
+  });
+
+  /* ------------------------------------------------------------ 分段控件 */
+  const RESPONSE = 0.3;
+
+  function setThumb(seg, x, w) {
+    const thumb = seg.querySelector('.seg-thumb');
+    if (!thumb) return;
+    thumb.style.transform = `translateX(${x}px)`;
+    thumb.style.width = `${w}px`;
+    seg._x = x;
+    seg._w = w;
+  }
+
+  function moveThumb(seg, immediate = false) {
+    const active = seg.querySelector('.seg-btn.active');
+    const thumb = seg.querySelector('.seg-thumb');
+    if (!active || !thumb) return;
+    if (seg.offsetWidth === 0) return;
+
+    const segRect = seg.getBoundingClientRect();
+    const btnRect = active.getBoundingClientRect();
+    const toX = btnRect.left - segRect.left;
+    const toW = btnRect.width;
+
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (immediate || !seg._ready || reduced) {
+      if (seg._raf) cancelAnimationFrame(seg._raf);
+      seg._raf = null;
+      setThumb(seg, toX, toW);
+      seg._vx = 0;
+      seg._vw = 0;
+      seg._ready = true;
+      seg.classList.add('ready');
+      return;
+    }
+
+    if (seg._raf) cancelAnimationFrame(seg._raf);
+    let x = typeof seg._x === 'number' ? seg._x : toX;
+    let w = typeof seg._w === 'number' ? seg._w : toW;
+    let vx = typeof seg._vx === 'number' ? seg._vx : 0;
+    let vw = typeof seg._vw === 'number' ? seg._vw : 0;
+
+    const k = Math.pow((2 * Math.PI) / RESPONSE, 2);
+    const c = 2 * Math.sqrt(k);
+    let last = performance.now();
+
+    const step = (now) => {
+      const dt = Math.min((now - last) / 1000, 0.032);
+      last = now;
+      vx += (-k * (x - toX) - c * vx) * dt;
+      x += vx * dt;
+      vw += (-k * (w - toW) - c * vw) * dt;
+      w += vw * dt;
+      setThumb(seg, x, w);
+      seg._vx = vx;
+      seg._vw = vw;
+      const done =
+        Math.abs(x - toX) < 0.3 && Math.abs(vx) < 3 && Math.abs(w - toW) < 0.3 && Math.abs(vw) < 3;
+      if (done) {
+        setThumb(seg, toX, toW);
+        seg._vx = 0;
+        seg._vw = 0;
+        seg._raf = null;
+        return;
+      }
+      seg._raf = requestAnimationFrame(step);
+    };
+    seg._raf = requestAnimationFrame(step);
+  }
+
+  function refreshSegments(immediate = false) {
+    $$('.seg').forEach((seg) => moveThumb(seg, immediate));
+  }
+
+  function switchPane(target, value) {
+    const paneRoot = document.querySelector(`[data-pane-root="${target}"]`);
+    if (!paneRoot) return;
+    Array.from(paneRoot.children).forEach((pane) => {
+      if (pane.hasAttribute('data-pane')) pane.hidden = pane.dataset.pane !== value;
+    });
+    requestAnimationFrame(() => refreshSegments(true));
+  }
+
+  $$('.seg').forEach((seg) => {
+    seg.addEventListener('click', (event) => {
+      const btn = event.target.closest('.seg-btn');
+      if (!btn) return;
+      $$('.seg-btn', seg).forEach((item) => {
+        const active = item === btn;
+        item.classList.toggle('active', active);
+        item.setAttribute('aria-selected', String(active));
+      });
+      moveThumb(seg);
+      if (seg.dataset.segTarget) switchPane(seg.dataset.segTarget, btn.dataset.value);
+    });
+    if (typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(() => moveThumb(seg, true)).observe(seg);
+    }
+  });
+
+  window.addEventListener('resize', () => refreshSegments(true));
+
+  /* ------------------------------------------------------------ 主题 */
+  const THEME_KEY = 'autotest.theme.preview';
+  let themeChoice = 'light';
+  try {
+    const stored = localStorage.getItem(THEME_KEY);
+    if (stored === 'light' || stored === 'dark' || stored === 'system') themeChoice = stored;
+  } catch (error) {
+    /* ignore */
+  }
+
+  function resolveTheme(choice) {
+    if (choice === 'system') {
+      return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    }
+    return choice;
+  }
+
+  function applyTheme(choice, persist = true) {
+    themeChoice = choice;
+    root.dataset.theme = resolveTheme(choice);
+    if (persist) {
+      try {
+        localStorage.setItem(THEME_KEY, choice);
+      } catch (error) {
+        /* ignore */
+      }
+    }
+    $$('[data-theme-choice]').forEach((card) => {
+      card.classList.toggle('active', card.dataset.themeChoice === choice);
+    });
+  }
+
+  applyTheme(themeChoice, false);
+
+  $('#themeToggle').addEventListener('click', () => {
+    applyTheme(root.dataset.theme === 'dark' ? 'light' : 'dark');
+  });
+
+  $$('[data-theme-choice]').forEach((card) => {
+    card.addEventListener('click', () => applyTheme(card.dataset.themeChoice));
+  });
+
+  const systemQuery = window.matchMedia('(prefers-color-scheme: dark)');
+  systemQuery.addEventListener('change', () => {
+    if (themeChoice === 'system') applyTheme('system', false);
+  });
+
+  /* ------------------------------------------------------------ 开关 */
+  document.addEventListener('click', (event) => {
+    const sw = event.target.closest('[data-switch]');
+    if (!sw) return;
+    sw.classList.toggle('on');
+    sw.setAttribute('aria-checked', String(sw.classList.contains('on')));
+  });
+
+  /* ------------------------------------------------------------ 批量条 */
+  const batchBar = $('.batch-bar');
+  $$('.table--scripts .cb').forEach((cb) => {
+    cb.addEventListener('change', () => {
+      const any = $$('.table--scripts .trow .cb').some((item) => item.checked);
+      if (batchBar) batchBar.hidden = !any;
+    });
+  });
+
+  /* ------------------------------------------------------------ 节点选择 */
+  const TAG_BY_TYPE = {
+    click: 'tag-blue',
+    wait: 'tag-amber',
+    input: 'tag-cyan',
+    assert: 'tag-green',
+    sub: 'tag-violet',
+    swipe: '',
+    shot: '',
+  };
+
+  $$('#nodeList .node-row').forEach((row) => {
+    row.addEventListener('click', () => {
+      $$('#nodeList .node-row').forEach((item) => item.classList.remove('active'));
+      row.classList.add('active');
+      const index = row.querySelector('.node-index')?.textContent || '';
+      const title = $('#editor-node-title');
+      const type = $('#editor-node-type');
+      if (title) title.textContent = `${index} · ${row.dataset.nodeName}`;
+      if (type) {
+        const tagClass = TAG_BY_TYPE[row.dataset.nodeType] || '';
+        type.className = ['tag', tagClass].filter(Boolean).join(' ');
+        type.textContent = row.dataset.nodeType;
+      }
+    });
+  });
+
+  /* ------------------------------------------------------------ 录制事件 */
+  $$('.event-row').forEach((row) => {
+    row.addEventListener('click', () => {
+      $$('.event-row').forEach((item) => item.classList.remove('active'));
+      row.classList.add('active');
+    });
+  });
+
+  /* ------------------------------------------------------------ 设置导航 */
+  $$('[data-set-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      $$('[data-set-tab]').forEach((item) => item.classList.toggle('active', item === btn));
+      $$('[data-set-pane]').forEach((pane) => {
+        pane.hidden = pane.dataset.setPane !== btn.dataset.setTab;
+      });
+      requestAnimationFrame(() => refreshSegments(true));
+    });
+  });
+
+  $$('.preset-card').forEach((card) => {
+    card.addEventListener('click', () => {
+      $$('.preset-card').forEach((item) => item.classList.toggle('active', item === card));
+    });
+  });
+
+  /* ------------------------------------------------------------ 提示 */
+  let toastTimer = 0;
+  function toast(text) {
+    const el = $('#toast');
+    const label = $('#toastText');
+    if (!el || !label) return;
+    label.textContent = text;
+    el.classList.add('show');
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => el.classList.remove('show'), 2200);
+  }
+
+  const saveSettings = $('#saveSettings');
+  if (saveSettings) {
+    saveSettings.addEventListener('click', () => {
+      toast('设置已保存');
+      const title = $('.savebar-title');
+      if (title) title.innerHTML = '<span class="dot online"></span>已保存 · 刚刚';
+    });
+  }
+
+  const saveNode = $('#saveNode');
+  if (saveNode) saveNode.addEventListener('click', () => toast('节点已保存'));
+
+  document.addEventListener('click', (event) => {
+    const action = event.target.closest('.row-actions button');
+    if (!action) return;
+    event.stopPropagation();
+    if (action.title === '运行') openDialog();
+    else toast('更多操作（设计原型）');
+  });
+
+  const toastDemo = $('#toastDemo');
+  if (toastDemo) toastDemo.addEventListener('click', () => toast('这是一条消息提示'));
+
+  /* ------------------------------------------------------------ 对话框 */
+  const dialogOverlay = $('#dialogOverlay');
+
+  function openDialog() {
+    if (!dialogOverlay) return;
+    dialogOverlay.classList.add('open');
+    dialogOverlay.setAttribute('aria-hidden', 'false');
+    window.setTimeout(() => $('#dialogRun')?.focus(), 60);
+  }
+
+  function closeDialog() {
+    if (!dialogOverlay) return;
+    dialogOverlay.classList.remove('open');
+    dialogOverlay.setAttribute('aria-hidden', 'true');
+  }
+
+  $$('[data-open-dialog]').forEach((btn) => btn.addEventListener('click', openDialog));
+  $$('[data-close-dialog]').forEach((btn) => btn.addEventListener('click', closeDialog));
+  if (dialogOverlay) {
+    dialogOverlay.addEventListener('click', (event) => {
+      if (event.target === dialogOverlay) closeDialog();
+    });
+  }
+  const dialogRun = $('#dialogRun');
+  if (dialogRun) {
+    dialogRun.addEventListener('click', () => {
+      closeDialog();
+      toast('运行已开始 · 第 1 / 24 步');
+    });
+  }
+
+  /* ------------------------------------------------------------ 抽屉 */
+  const drawerOverlay = $('#drawerOverlay');
+  const DRAWER_META = {
+    hierarchy: {
+      title: '设备层级',
+      subtitle: 'Pixel 8 · 1080×2400 · 312 个节点',
+      copy: '复制选择器',
+      locate: '在镜像中查看',
+    },
+    logcat: {
+      title: 'Logcat',
+      subtitle: 'Pixel 8 · 实时日志 · 关键字过滤',
+      copy: '清空日志',
+      locate: '导出日志',
+    },
+    network: {
+      title: '网络',
+      subtitle: 'Pixel 8 · 抓包 · 域名过滤',
+      copy: '导出抓包',
+      locate: '只看失败请求',
+    },
+  };
+
+  function openDrawer(kind = 'hierarchy') {
+    if (!drawerOverlay) return;
+    const meta = DRAWER_META[kind] || DRAWER_META.hierarchy;
+    $('#drawerTitle').textContent = meta.title;
+    $('#drawerSubtitle').textContent = meta.subtitle;
+    $('#drawerCopy').textContent = meta.copy;
+    $('#drawerLocate').textContent = meta.locate;
+    $('#drawerTools').hidden = kind !== 'hierarchy';
+    $('#drawerTree').hidden = kind !== 'hierarchy';
+    $('#drawerLog').hidden = kind !== 'logcat';
+    $('#drawerNetwork').hidden = kind !== 'network';
+    drawerOverlay.classList.add('open');
+    drawerOverlay.setAttribute('aria-hidden', 'false');
+    window.setTimeout(() => $('#drawerLocate')?.focus(), 60);
+  }
+
+  function closeDrawer() {
+    if (!drawerOverlay) return;
+    drawerOverlay.classList.remove('open');
+    drawerOverlay.setAttribute('aria-hidden', 'true');
+  }
+
+  $$('[data-open-drawer]').forEach((btn) => {
+    btn.addEventListener('click', () => openDrawer(btn.dataset.openDrawer));
+  });
+  $$('[data-close-drawer]').forEach((btn) => btn.addEventListener('click', closeDrawer));
+  if (drawerOverlay) {
+    drawerOverlay.addEventListener('click', (event) => {
+      if (event.target === drawerOverlay) closeDrawer();
+    });
+  }
+
+  $$('#drawerTree .tree-row').forEach((row) => {
+    row.addEventListener('click', () => {
+      $$('#drawerTree .tree-row').forEach((item) => item.classList.remove('sel'));
+      row.classList.add('sel');
+    });
+  });
+
+  const drawerCopy = $('#drawerCopy');
+  if (drawerCopy) drawerCopy.addEventListener('click', () => toast('选择器已复制'));
+  const drawerLocate = $('#drawerLocate');
+  if (drawerLocate) {
+    drawerLocate.addEventListener('click', () => {
+      closeDrawer();
+      toast('已在镜像中定位');
+    });
+  }
+
+  window.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    closeDialog();
+    closeDrawer();
+  });
+
+  /* ------------------------------------------------------------ 初始化 */
+  const params = new URLSearchParams(window.location.search);
+  const queryTheme = params.get('theme');
+  if (queryTheme === 'light' || queryTheme === 'dark' || queryTheme === 'system') {
+    applyTheme(queryTheme, false);
+  } else {
+    applyTheme(themeChoice, false);
+  }
+  const queryView = params.get('view');
+  if (queryView && document.getElementById(`view-${queryView}`)) showView(queryView);
+  if (params.get('dialog') === '1') window.setTimeout(openDialog, 120);
+  const queryDrawer = params.get('drawer');
+  if (queryDrawer) {
+    window.setTimeout(() => openDrawer(queryDrawer === '1' ? 'hierarchy' : queryDrawer), 120);
+  }
+  requestAnimationFrame(() => requestAnimationFrame(() => refreshSegments(true)));
+  window.addEventListener('load', () => refreshSegments(true));
+})();
+</script>
+</body>
+</html>
