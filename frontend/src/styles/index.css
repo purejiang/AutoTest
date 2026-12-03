@@ -179,6 +179,49 @@ pre,
 }
 
 /* ---------------------------------------------------------------- common */
+.eyebrow {
+  color: var(--muted-2);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.pagehead {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.pagehead-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.pagehead h1 {
+  margin: 0;
+  color: var(--ink);
+  font-size: 21px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+}
+
+.pagehead-meta {
+  margin: 4px 0 0;
+  color: var(--muted-2);
+  font-size: 11.5px;
+}
+
+.pagehead-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
 .page {
   display: flex;
   flex-direction: column;
@@ -594,33 +637,47 @@ pre,
 }
 
 .el-dialog {
+  border: 1px solid var(--line);
   border-radius: var(--r-lg);
 }
 
 .el-dialog__header {
-  padding: 14px 18px 8px;
+  margin-right: 0;
+  padding: 16px 20px 12px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.el-dialog__headerbtn {
+  top: 14px;
+  right: 14px;
 }
 
 .el-dialog__title {
-  font-size: 14px;
-  font-weight: 650;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .el-dialog__body {
-  padding: 8px 18px 12px;
+  padding: 16px 20px;
 }
 
 .el-dialog__footer {
-  padding: 8px 18px 14px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--line-soft);
 }
 
 .el-drawer__header {
-  margin-bottom: 12px;
-  padding: 14px 16px 0;
+  margin-bottom: 0;
+  padding: 16px 20px 12px;
+  border-bottom: 1px solid var(--line-soft);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .el-drawer__body {
-  padding: 12px 16px;
+  padding: 16px 20px;
 }
 
 .el-table {
@@ -634,19 +691,60 @@ pre,
 }
 
 .el-table th.el-table__cell {
-  padding: 7px 0;
-  font-size: 10.5px;
-  font-weight: 500;
-  letter-spacing: 0.15px;
+  height: 34px;
+  padding: 0;
+  color: var(--muted-2);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
 }
 
 .el-table td.el-table__cell {
-  padding: 7px 0;
+  height: 48px;
+  padding: 0;
 }
 
 .el-table .cell {
-  padding: 0 9px;
-  line-height: 1.4;
+  padding: 0 14px;
+  line-height: 1.45;
+}
+
+/* 表格行：hover / 选中态（对齐 Signal 表格） */
+.el-table__body tr.el-table__row:hover > td.el-table__cell {
+  background: var(--panel-2);
+}
+
+.el-table__body tr.is-selected > td.el-table__cell,
+.el-table__body tr.current-row > td.el-table__cell {
+  background: var(--accent-soft);
+}
+
+.el-table__body tr.is-selected:hover > td.el-table__cell {
+  background: var(--accent-soft);
+}
+
+/* 紧凑表格：设置 → 通用 → 紧凑表格（html.compact-table） */
+html.compact-table .el-table th.el-table__cell {
+  height: 32px;
+}
+
+html.compact-table .el-table td.el-table__cell {
+  height: 40px;
+}
+
+/* 勾选框：方形 5px 圆角 + 强调色 */
+.el-checkbox {
+  --el-checkbox-checked-bg-color: var(--accent-fill);
+  --el-checkbox-checked-input-border-color: var(--accent-fill);
+  --el-checkbox-checked-icon-color: #fff;
+  --el-checkbox-bg-color: transparent;
+  --el-checkbox-input-border-color-hover: var(--accent);
+}
+
+.el-checkbox__inner {
+  border-radius: 5px;
 }
 
 .el-table__inner-wrapper::before {
@@ -1057,7 +1155,24 @@ html.dark .el-tabs__item.is-active {
   color: var(--accent);
 }
 
-html.dark .el-pagination {
+html.dark 
+.el-pagination {
+  gap: 4px;
+  font-size: 11px;
+}
+
+.el-pagination button,
+.el-pagination .el-pager li {
+  min-width: 26px;
+  height: 26px;
+  border-radius: 6px;
+}
+
+.el-pagination .el-pager li.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.el-pagination {
   --el-pagination-bg-color: var(--surface-2);
   --el-pagination-text-color: var(--muted);
   --el-pagination-button-disabled-bg-color: var(--surface-3);

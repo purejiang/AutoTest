@@ -1,5 +1,7 @@
 // 录制列表/摘要的纯展示逻辑：行状态（录制中 / 草稿 / 已生成脚本）、时长文案、
-// 事件类型计数、录屏不可用时的降级说明。
+// 事件类型计数、录屏不可用时的降级说明、master-detail 摘要行。
+import dayjs from 'dayjs'
+
 import type { Recording, RecordingEvent } from '@/types/api'
 
 import { parseRecordingVideoMeta, recordingDurationMs } from './recordingVideo'
@@ -137,4 +139,143 @@ export function videoFallbackNotice(recording: Recording | null | undefined): Vi
     default:
       return null
   }
+}
+// ---------------------------------------------------------------- master-detail / mockup 摘要
+
+function formatSpan(ms: number): string {
+  const total = Math.max(0, Math.round(ms))
+  const minutes = Math.floor(total / 60_000)
+  const seconds = Math.floor((total % 60_000) / 1000)
+  return `${minutes}m ${String(seconds).padStart(2, '0')}s`
+}
+
+/** 草稿卡片的短时长：`1m 04s` / 进行中 / 已暂停。 */
+export function recordingDurationShort(recording: Recording): string {
+  if (recording.status === 'recording') return '进行中'
+  if (recording.status === 'paused') return '已暂停'
+  const ms = recordingDurationMs(recording)
+  return ms === null ? '—' : formatSpan(ms)
+}
+
+/** 草稿卡片的日期：今天 / 昨天 / MM-DD，后接 HH:mm。 */
+export function recordingDateLabel(value: string | null | undefined, now: number = Date.now()): string {
+  if (!value) return '—'
+  const date = dayjs(value)
+  if (!date.isValid()) return String(value)
+  const today = dayjs(now).startOf('day')
+  const day = date.startOf('day')
+  const diff = day.diff(today, 'day')
+  const clock = date.format('HH:mm')
+  if (diff === 0) return `今天 ${clock}`
+  if (diff === -1) return `昨天 ${clock}`
+  return `${date.format('MM-DD')} ${clock}`
+}
+
+export interface RecordingStat {
+  key: 'click' | 'input' | 'swipe' | 'wait' | string
+  label: string
+  count: number
+}
+
+const CLICK_KINDS = new Set(['tap', 'click', 'long_press', 'long_click'])
+const INPUT_KINDS = new Set(['input', 'key'])
+const SWIPE_KINDS = new Set(['swipe', 'drag'])
+const WAIT_KINDS = new Set(['wait'])
+
+/**
+ * 事件摘要四统计块：点击 / 输入 / 滑动 / 等待（固定顺序、固定四项）。
+ * 其它类型（app/shell/assert…）追加在四项之后，避免信息丢失。
+ */
+export function recordingStatBuckets(
+  events: ReadonlyArray<Pick<RecordingEvent, 'kind'>>,
+): RecordingStat[] {
+  let click = 0
+  let input = 0
+  let swipe = 0
+  let wait = 0
+  const extras = new Map<string, number>()
+  for (const event of events) {
+    const kind = String(event.kind ?? '').trim().toLowerCase()
+    if (CLICK_KINDS.has(kind)) click += 1
+    else if (INPUT_KINDS.has(kind)) input += 1
+    else if (SWIPE_KINDS.has(kind)) swipe += 1
+    else if (WAIT_KINDS.has(kind)) wait += 1
+    else if (kind) extras.set(kind, (extras.get(kind) ?? 0) + 1)
+  }
+  const result: RecordingStat[] = [
+    { key: 'click', label: '点击', count: click },
+    { key: 'input', label: '输入', count: input },
+    { key: 'swipe', label: '滑动', count: swipe },
+    { key: 'wait', label: '等待', count: wait },
+  ]
+  for (const [kind, count] of extras) result.push({ key: kind, label: KIND_LABEL[kind] ?? kind, count })
+  return result
+}
+
+function isInputKind(kind: unknown): boolean {
+  return String(kind ?? '').trim().toLowerCase() === 'input'
+}
+
+/** 连续输入的事件条数（用于摘要里的「触控合并」行）。 */
+export function recordingInputCount(events: ReadonlyArray<Pick<RecordingEvent, 'kind'>>): number {
+  return events.filter((event) => isInputKind(event.kind)).length
+}
+
+/** 连续输入段数（相邻 input 事件算同一条）。 */
+export function recordingInputRuns(events: ReadonlyArray<Pick<RecordingEvent, 'kind'>>): number {
+  let runs = 0
+  let previousWasInput = false
+  for (const event of events) {
+    const input = isInputKind(event.kind)
+    if (input && !previousWasInput) runs += 1
+    previousWasInput = input
+  }
+  return runs
+}
+
+/** 摘要「触控合并」行文案；没有输入事件时显示 —。 */
+export function recordingTouchMergeText(
+  events: ReadonlyArray<Pick<RecordingEvent, 'kind'>>,
+): string {
+  const count = recordingInputCount(events)
+  if (count === 0) return '—'
+  const runs = recordingInputRuns(events)
+  return runs < count ? `连续输入 ${count} 条 · 合并为 ${runs} 段` : `连续输入 ${count} 条`
+}
+
+/** 设备显示分辨率：meta.screen / 视频分段尺寸，取第一个有效值。 */
+export function recordingResolution(recording: Recording | null | undefined): string {
+  const meta = (recording?.meta ?? {}) as Record<string, unknown>
+  const direct = Array.isArray(meta.screen) ? meta.screen : []
+  if (direct.length >= 2 && Number(direct[0]) > 0 && Number(direct[1]) > 0) {
+    return `${Number(direct[0])} × ${Number(direct[1])}`
+  }
+  const video = parseRecordingVideoMeta(recording)
+  for (const segment of video?.segments ?? []) {
+    for (const size of [segment.video_screen, segment.screen]) {
+      if (Array.isArray(size) && size.length >= 2 && Number(size[0]) > 0 && Number(size[1]) > 0) {
+        return `${Number(size[0])} × ${Number(size[1])}`
+      }
+    }
+  }
+  return '—'
+}
+
+/** 页面副标题：`3 段草稿 · 最近 7 天录制 26 分钟 · 已转换 8 段`。 */
+export function recordingPageMeta(
+  items: ReadonlyArray<Recording>,
+  now: number = Date.now(),
+): string {
+  const drafts = items.filter((item) => !item.script_id).length
+  const converted = items.filter((item) => Boolean(item.script_id)).length
+  const weekAgo = now - 7 * 24 * 60 * 60 * 1000
+  let minutes = 0
+  for (const item of items) {
+    const created = Date.parse(item.created_at ?? item.started_at ?? '')
+    if (!Number.isFinite(created) || created < weekAgo) continue
+    const duration = recordingDurationMs(item)
+    if (duration !== null) minutes += duration
+  }
+  const rounded = Math.round(minutes / 60_000)
+  return `${drafts} 段草稿 · 最近 7 天录制 ${rounded} 分钟 · 已转换 ${converted} 段`
 }

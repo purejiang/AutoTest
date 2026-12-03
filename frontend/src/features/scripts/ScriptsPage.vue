@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 脚本列表（v0.3 工具栏式）：切换在左 / 搜索在右 / 来源 chips 在切换下方。
+// 脚本列表（v0.3 工具栏式）：页头 title+meta / 切换在左 / 搜索在右 / 运行结果 chips 在下方。
 // 列表能力（搜索、分页、新建、导入、导出、复制、删除、来源录制）全部保留；
 // 运行入口统一走控制台队列（RunQueue.add → /console）。
 import { useDebounceFn } from '@vueuse/core'
@@ -31,9 +31,17 @@ import CreateRecordingDialog from '@/features/recorder/CreateRecordingDialog.vue
 import { scriptStepCount } from './nodeDefaults'
 import {
   averageDurationsByScript,
+  averageStepCount,
+  countRunsToday,
+  filterScriptsByRunResult,
   filterScriptsBySource,
+  findSubScriptReferenceHint,
+  runPassRate,
+  runResultCounts,
+  SCRIPT_RUN_RESULT_FILTERS,
   SCRIPT_SOURCE_FILTERS,
   type RunDurationSample,
+  type ScriptRunResultFilter,
   type ScriptSourceFilter,
 } from './lib/scriptList'
 import { toggleAllSelection, toggleSelection } from './lib/selection'
@@ -82,7 +90,7 @@ const scriptsQuery = useScripts(
   computed(() => ({ query: search.value, limit: PAGE_SIZE, offset: (page.value - 1) * PAGE_SIZE })),
 )
 const runsCountQuery = useRuns(computed(() => ({ limit: 1 })), { refetchInterval: false })
-// 平均耗时的数据源：最近 200 条运行（后端没有统计接口）；只用于列表展示，失败不影响列表。
+// 页头「今日运行 / 通过率」与平均耗时的数据源：最近 200 条运行（后端没有统计接口）。
 const recentRunsQuery = useRuns(computed(() => ({ limit: 200 })), { refetchInterval: false })
 
 const createMutation = useCreateScript()
@@ -93,6 +101,7 @@ const bulkDeleteMutation = useBulkDeleteScripts()
 
 const scriptTotal = computed(() => scriptsCountQuery.data.value?.total ?? 0)
 const runTotal = computed(() => runsCountQuery.data.value?.total ?? 0)
+const recentRuns = computed(() => recentRunsQuery.data.value?.items ?? [])
 
 const scriptTabs = computed<AppTabItem[]>(() => [
   { key: 'library', label: '脚本', count: scriptTotal.value },
@@ -112,22 +121,50 @@ watch(activeTab, (tab) => {
 const scripts = computed(() => scriptsQuery.data.value?.items ?? [])
 const filteredTotal = computed(() => scriptsQuery.data.value?.total ?? 0)
 
-// ---------------------------------------------------------------- 来源筛选（仅当前页）
-const sourceFilter = ref<ScriptSourceFilter>('all')
-
-const sourceCounts = computed<Record<string, number>>(() => {
-  const counts: Record<string, number> = { all: scripts.value.length }
-  for (const script of scripts.value) {
-    counts[script.source] = (counts[script.source] ?? 0) + 1
+// ---------------------------------------------------------------- 页头 meta
+const todayRunCount = computed(() => countRunsToday(recentRuns.value))
+const pageAverageSteps = computed(() => averageStepCount(scripts.value))
+const passRate = computed(() => runPassRate(recentRuns.value))
+const headerMeta = computed(() => {
+  if (activeTab.value === 'runs') {
+    const rate = passRate.value === null ? '—' : `${passRate.value}%`
+    return `${runTotal.value} 条运行记录 · 今日 ${todayRunCount.value} 次 · 通过率 ${rate}`
   }
-  return counts
+  return `${scriptTotal.value} 个脚本 · 今日运行 ${todayRunCount.value} 次 · 平均 ${pageAverageSteps.value} 步/次`
 })
 
-const visibleScripts = computed(() => filterScriptsBySource(scripts.value, sourceFilter.value))
+// ---------------------------------------------------------------- 筛选（均仅当前页）
+const resultFilter = ref<ScriptRunResultFilter>('all')
+const sourceFilter = ref<ScriptSourceFilter>('all')
+
+const resultCounts = computed(() => runResultCounts(scripts.value))
+const pageScripts = computed(() => filterScriptsBySource(scripts.value, sourceFilter.value))
+const visibleScripts = computed(() =>
+  filterScriptsByRunResult(pageScripts.value, resultFilter.value),
+)
+
+function setResultFilter(value: ScriptRunResultFilter): void {
+  if (resultFilter.value === value) return
+  resultFilter.value = value
+  clearSelection()
+}
 
 function setSourceFilter(value: ScriptSourceFilter): void {
   if (sourceFilter.value === value) return
   sourceFilter.value = value
+  clearSelection()
+}
+
+const hasActiveFilter = computed(
+  () => resultFilter.value !== 'all' || sourceFilter.value !== 'all',
+)
+
+function clearFilters(): void {
+  searchInput.value = ''
+  search.value = ''
+  page.value = 1
+  resultFilter.value = 'all'
+  sourceFilter.value = 'all'
   clearSelection()
 }
 
@@ -138,15 +175,6 @@ const visibleIds = computed(() => visibleScripts.value.map((script) => script.id
 const selectedScripts = computed(() =>
   visibleScripts.value.filter((script) => selectedSet.value.has(script.id)),
 )
-/** 当前页原始行数（来源筛选前），表格底部展示「本页显示 X / Y」。 */
-const pageRows = computed(() => scripts.value.length)
-
-function clearFilters(): void {
-  searchInput.value = ''
-  search.value = ''
-  page.value = 1
-  setSourceFilter('all')
-}
 
 function clearSelection(): void {
   selectedIds.value = []
@@ -167,18 +195,16 @@ function onSearchInput(value: string): void {
 
 watch([page, search], () => clearSelection())
 
-// ---------------------------------------------------------------- 平均耗时
+// ---------------------------------------------------------------- 平均耗时 / 子脚本提示
 const lastRunSamples = computed<RunDurationSample[]>(() =>
   scripts.value.flatMap((script) =>
     script.last_run ? [{ ...script.last_run, script_id: script.id }] : [],
   ),
 )
 const averageDurations = computed<Record<string, number>>(() =>
-  averageDurationsByScript([
-    ...(recentRunsQuery.data.value?.items ?? []),
-    ...lastRunSamples.value,
-  ]),
+  averageDurationsByScript([...recentRuns.value, ...lastRunSamples.value]),
 )
+const subScriptHint = computed(() => findSubScriptReferenceHint(scripts.value))
 
 // ---------------------------------------------------------------- 运行（统一走控制台队列）
 function enqueueForRun(list: Script[]): number {
@@ -457,7 +483,27 @@ async function handleImportFile(event: Event): Promise<void> {
 
 <template>
   <div class="page scripts-page">
-    <h1 class="visually-hidden">脚本</h1>
+    <header class="pagehead">
+      <div class="pagehead-main">
+        <div class="eyebrow">{{ activeTab === 'library' ? 'Scripts' : 'Runs' }}</div>
+        <h1>{{ activeTab === 'library' ? '脚本' : '运行记录' }}</h1>
+        <p class="pagehead-meta">{{ headerMeta }}</p>
+      </div>
+      <div v-if="activeTab === 'library'" class="pagehead-actions">
+        <el-button @click="triggerImport">
+          <span class="btn-with-icon"><SignalIcon name="download" :size="14" />导入</span>
+        </el-button>
+        <el-dropdown split-button type="primary" trigger="click" @click="openManual" @command="handleCreateCommand">
+          <span class="btn-with-icon"><SignalIcon name="plus" :size="14" />新建脚本</span>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="mirror">从镜像录制</el-dropdown-item>
+              <el-dropdown-item command="physical">从真机录制</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
+      </div>
+    </header>
 
     <div class="scripts-toolbar">
       <AppTabs
@@ -473,27 +519,16 @@ async function handleImportFile(event: Event): Promise<void> {
         <div class="scripts-search">
           <el-input
             v-model="searchInput"
-            placeholder="搜索脚本"
+            placeholder="搜索脚本名称 / 备注"
             clearable
             @update:model-value="onSearchInput"
           >
             <template #prefix><SignalIcon name="search" :size="13" /></template>
           </el-input>
         </div>
-        <span class="scripts-toolbar-sep" aria-hidden="true" />
-        <el-tooltip content="导入 JSON" placement="bottom">
-          <button
-            class="icon-btn"
-            type="button"
-            aria-label="导入 JSON"
-            @click="triggerImport"
-          >
-            <SignalIcon name="download" :size="15" />
-          </button>
-        </el-tooltip>
         <el-tooltip content="刷新脚本列表" placement="bottom">
           <button
-            class="icon-btn"
+            class="icon-btn bordered"
             :class="{ 'is-spinning': scriptsQuery.isFetching.value }"
             type="button"
             aria-label="刷新脚本列表"
@@ -502,21 +537,6 @@ async function handleImportFile(event: Event): Promise<void> {
             <SignalIcon name="refresh" :size="15" />
           </button>
         </el-tooltip>
-        <el-dropdown
-          split-button
-          type="primary"
-          trigger="click"
-          @click="openManual"
-          @command="handleCreateCommand"
-        >
-          <span class="btn-with-icon"><SignalIcon name="plus" :size="14" />新建脚本</span>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item command="mirror">从镜像录制</el-dropdown-item>
-              <el-dropdown-item command="physical">从真机录制</el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
       </template>
 
       <template v-else>
@@ -531,7 +551,12 @@ async function handleImportFile(event: Event): Promise<void> {
           </el-input>
         </div>
         <el-tooltip content="刷新运行记录" placement="bottom">
-          <button class="icon-btn" type="button" aria-label="刷新运行记录" @click="refreshRuns">
+          <button
+            class="icon-btn bordered"
+            type="button"
+            aria-label="刷新运行记录"
+            @click="refreshRuns"
+          >
             <SignalIcon name="refresh" :size="15" />
           </button>
         </el-tooltip>
@@ -548,21 +573,46 @@ async function handleImportFile(event: Event): Promise<void> {
 
     <template v-if="activeTab === 'library'">
       <div class="scripts-filters">
-        <div class="filter-chips" role="group" aria-label="按来源筛选">
+        <div class="filter-chips" role="group" aria-label="按运行结果筛选">
           <button
-            v-for="option in SCRIPT_SOURCE_FILTERS"
+            v-for="option in SCRIPT_RUN_RESULT_FILTERS"
             :key="option.value"
             type="button"
-            :class="['filter-chip', { active: sourceFilter === option.value }]"
-            :aria-pressed="sourceFilter === option.value"
-            @click="setSourceFilter(option.value)"
+            :class="['filter-chip', { active: resultFilter === option.value }]"
+            :aria-pressed="resultFilter === option.value"
+            @click="setResultFilter(option.value)"
           >
             {{ option.label }}
-            <span class="filter-chip-count">{{ sourceCounts[option.value] ?? 0 }}</span>
+            <span class="filter-chip-count">{{ resultCounts[option.value] }}</span>
           </button>
         </div>
+        <span class="hint chip-scope-hint">结果筛选仅作用于当前页</span>
         <span class="spacer" />
-        <span class="hint filter-page-hint">来源筛选仅作用于当前页（{{ scripts.length }} 条）</span>
+        <el-popover placement="bottom-end" :width="200" trigger="click">
+          <template #reference>
+            <button
+              class="icon-btn bordered"
+              :class="{ on: sourceFilter !== 'all' }"
+              type="button"
+              title="筛选来源（仅当前页）"
+              aria-label="筛选来源"
+            >
+              <SignalIcon name="filter" :size="15" />
+            </button>
+          </template>
+          <div class="filter-popover">
+            <div class="filter-popover-title">来源（仅当前页）</div>
+            <button
+              v-for="option in SCRIPT_SOURCE_FILTERS"
+              :key="option.value"
+              type="button"
+              :class="['filter-option', { active: sourceFilter === option.value }]"
+              @click="setSourceFilter(option.value)"
+            >
+              {{ option.label }}
+            </button>
+          </div>
+        </el-popover>
       </div>
 
       <Notice v-if="scriptsQuery.isError.value" severity="danger" title="脚本列表加载失败">
@@ -578,11 +628,10 @@ async function handleImportFile(event: Event): Promise<void> {
         :selected-ids="selectedIds"
         :average-durations="averageDurations"
         :total="filteredTotal"
-        :page-rows="pageRows"
         :page="page"
         :page-size="PAGE_SIZE"
         :search-active="Boolean(search)"
-        :filter-active="sourceFilter !== 'all'"
+        :filter-active="hasActiveFilter"
         :batch-busy="batchBusy"
         :delete-pending="bulkDeleteMutation.isPending.value"
         @toggle-row="toggleRow"
@@ -602,6 +651,11 @@ async function handleImportFile(event: Event): Promise<void> {
         @import="triggerImport"
         @clear-filters="clearFilters"
       />
+
+      <div v-if="subScriptHint" class="sub-script-hint">
+        <SignalIcon name="alert" :size="13" />
+        <span>{{ subScriptHint }}</span>
+      </div>
     </template>
 
     <RunHistoryPanel v-else ref="runHistoryRef" :search="runsSearch" />
@@ -639,6 +693,27 @@ async function handleImportFile(event: Event): Promise<void> {
 </template>
 
 <style scoped>
+.pagehead {
+  margin-bottom: 0;
+}
+
+/* mockup：eyebrow 保留在 DOM 里但视觉隐藏，标题与 meta 同一行。 */
+.pagehead .eyebrow {
+  display: none;
+}
+
+.pagehead-main {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pagehead-meta {
+  margin: 0;
+  font-size: 11.5px;
+}
+
 .scripts-toolbar {
   display: flex;
   align-items: center;
@@ -647,19 +722,17 @@ async function handleImportFile(event: Event): Promise<void> {
 }
 
 .scripts-search {
-  width: min(240px, 40vw);
-}
-
-.scripts-toolbar-sep {
-  width: 1px;
-  height: 18px;
-  background: var(--line);
+  width: min(250px, 42vw);
 }
 
 .btn-with-icon {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+}
+
+.icon-btn.bordered {
+  border-color: var(--line);
 }
 
 .icon-btn.is-spinning .signal-ic {
@@ -671,13 +744,13 @@ async function handleImportFile(event: Event): Promise<void> {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  min-height: 24px;
+  min-height: 26px;
 }
 
 .filter-chips {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   flex-wrap: wrap;
 }
 
@@ -685,43 +758,95 @@ async function handleImportFile(event: Event): Promise<void> {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 24px;
-  padding: 0 9px;
-  border: 1px solid var(--line);
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid transparent;
   border-radius: 999px;
   background: transparent;
   color: var(--muted);
   font-family: inherit;
-  font-size: 11px;
+  font-size: 11.5px;
   cursor: pointer;
 }
 
 .filter-chip:hover {
-  color: var(--ink);
-  background: var(--surface-2);
+  color: var(--ink-2);
+  background: var(--panel-2);
 }
 
 .filter-chip.active {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-  color: var(--accent-ink);
-  font-weight: 600;
+  border-color: var(--line);
+  background: var(--panel-3);
+  color: var(--ink);
 }
 
 .filter-chip-count {
   color: var(--muted-2);
   font-family: var(--mono);
-  font-size: 9.5px;
+  font-size: 10px;
 }
 
-.filter-chip.active .filter-chip-count {
-  color: var(--accent-ink-soft);
-}
-
-.filter-page-hint {
+.chip-scope-hint {
+  margin-left: 6px;
   white-space: nowrap;
 }
 
+.filter-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
 
+.filter-popover-title {
+  margin-bottom: 4px;
+  color: var(--muted-2);
+  font-size: 10.5px;
+  font-weight: 600;
+}
 
+.filter-option {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.filter-option:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.filter-option.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.sub-script-hint {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-top: 2px;
+  color: var(--muted-2);
+  font-size: 11px;
+}
+
+.sub-script-hint .signal-ic {
+  flex: none;
+  color: var(--amber);
+}
+
+@media (max-width: 1180px) {
+  .chip-scope-hint {
+    display: none;
+  }
+}
 </style>

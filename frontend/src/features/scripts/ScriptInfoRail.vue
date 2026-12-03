@@ -10,7 +10,7 @@ import type { Script, ScriptData } from '@/types/api'
 import SignalIcon from '@/components/SignalIcon.vue'
 import StatusTag from '@/components/StatusTag.vue'
 
-import { scriptMetaCounts } from './lib/scriptList'
+import { formatRunTimestamp, scriptMetaCounts } from './lib/scriptList'
 
 const props = defineProps<{
   script: Script
@@ -21,6 +21,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'open-settings': []
+  'open-runs': []
   'open-run': [runId: number]
   'open-origin': [recordingId: string]
 }>()
@@ -61,14 +62,8 @@ async function copyScriptId(): Promise<void> {
     <section class="rail-card">
       <div class="rail-card-head">
         <h3><SignalIcon name="script" :size="12" />脚本信息</h3>
-        <button
-          class="icon-btn rail-head-btn"
-          type="button"
-          title="脚本设置"
-          aria-label="打开脚本设置"
-          @click="emit('open-settings')"
-        >
-          <SignalIcon name="settings" :size="14" />
+        <button class="rail-head-action" type="button" @click="emit('open-settings')">
+          <SignalIcon name="settings" :size="12" />设置
         </button>
       </div>
       <dl class="rail-kv">
@@ -132,7 +127,8 @@ async function copyScriptId(): Promise<void> {
     <section class="rail-card">
       <div class="rail-card-head">
         <h3><SignalIcon name="clock" :size="12" />最近运行</h3>
-        <span v-if="recentRuns.length > 0" class="tag gray">{{ recentRuns.length }}</span>
+        <span class="tag mono rail-count">{{ recentRuns.length }} 条</span>
+        <button class="rail-head-action" type="button" @click="emit('open-runs')">全部</button>
       </div>
       <div v-if="recentRunsQuery.isLoading.value" class="hint rail-empty">加载中…</div>
       <div v-else-if="recentRunsQuery.isError.value" class="hint rail-empty">运行记录加载失败</div>
@@ -143,7 +139,7 @@ async function copyScriptId(): Promise<void> {
         <li v-for="run in recentRuns" :key="run.id">
           <button type="button" class="rail-run" :title="`查看运行 #${run.id}`" @click="emit('open-run', run.id)">
             <span class="rail-mono rail-run-id">#{{ run.id }}</span>
-            <span class="rail-run-time">{{ formatRelative(run.started_at ?? run.created_at) }}</span>
+            <span class="rail-run-time num">{{ formatRunTimestamp(run.started_at ?? run.created_at) }}</span>
             <StatusTag :tone="runStatusMeta(run.status).tone">
               {{ runStatusMeta(run.status).label }}
             </StatusTag>
@@ -154,8 +150,9 @@ async function copyScriptId(): Promise<void> {
 
     <section class="rail-card">
       <div class="rail-card-head">
-        <h3><SignalIcon name="layers" :size="12" />变量 <span class="tag gray">{{ variableKeys.length }}</span></h3>
-        <button type="button" class="rail-link" @click="emit('open-settings')">管理</button>
+        <h3><SignalIcon name="layers" :size="12" />变量</h3>
+        <span class="tag mono rail-count">{{ variableKeys.length }}</span>
+        <button class="rail-head-action" type="button" @click="emit('open-settings')">管理</button>
       </div>
       <div v-if="variableKeys.length === 0" class="hint rail-empty">
         暂无脚本变量；在「脚本设置」中声明。
@@ -190,34 +187,54 @@ async function copyScriptId(): Promise<void> {
   flex: none;
   overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface);
+  border-radius: 10px;
+  background: var(--panel-2);
 }
 
 .rail-card-head {
   display: flex;
   align-items: center;
   gap: 6px;
-  min-height: 32px;
-  padding: 4px 8px;
+  height: 34px;
+  padding: 0 11px;
   border-bottom: 1px solid var(--line-soft);
-  background: var(--surface-alt);
 }
 
 .rail-card-head h3 {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   margin: 0;
-  color: var(--ink);
+  color: var(--ink-2);
   font-size: 11.5px;
-  font-weight: 650;
+  font-weight: 600;
 }
 
-.rail-head-btn {
-  width: 22px;
-  height: 22px;
+.rail-count {
+  height: 17px;
+  padding: 0 5px;
+  font-size: 9.5px;
+}
+
+.rail-head-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   margin-left: auto;
+  height: 22px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.rail-head-action:hover {
+  background: var(--surface-2);
+  color: var(--ink);
 }
 
 .rail-kv {
@@ -230,17 +247,18 @@ async function copyScriptId(): Promise<void> {
 
 .rail-kv > div {
   display: flex;
-  align-items: baseline;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
+  min-height: 26px;
   min-width: 0;
-  font-size: 11px;
+  font-size: 11.5px;
 }
 
 .rail-kv dt {
   flex: none;
-  width: 56px;
-  color: var(--muted-2);
-  font-size: 10.5px;
+  color: var(--muted);
+  font-size: 11.5px;
 }
 
 .rail-kv dd {
@@ -251,6 +269,11 @@ async function copyScriptId(): Promise<void> {
   text-align: right;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.rail-kv .rail-mono {
+  color: var(--ink-2);
+  font-size: 10px;
 }
 
 .rail-ellipsis {
@@ -332,7 +355,8 @@ async function copyScriptId(): Promise<void> {
   min-width: 0;
   overflow: hidden;
   color: var(--muted-2);
-  font-size: 10.5px;
+  font-family: var(--mono);
+  font-size: 9.5px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }

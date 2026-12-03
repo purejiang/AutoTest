@@ -1,15 +1,17 @@
 <script setup lang="ts">
-// 转脚本弹窗：范围（全部 / 勾选 / 区间）+ 自定义节点 + 生成后打开编辑器。
-// 自定义节点不进入 to_script 请求：生成脚本后由页面把节点追加到 ScriptData 并用 PUT 写回。
+// 转脚本弹窗（对齐 dialog-convert）：转换范围 + 脚本名称 + 目标定位方式 +
+// 生成节点预览（事件只读 / 自定义节点可编辑）+ 生成后打开编辑器。
+// 自定义节点不进入 to_script 请求：生成脚本后由页面对 ScriptData 追加节点再 PUT 写回。
 import { computed, ref, watch } from 'vue'
 
 import type { ConvertRecordingPayload } from '@/api/recordings'
 import type { RecordingEvent } from '@/types/api'
 import Notice from '@/components/Notice.vue'
+import SignalIcon from '@/components/SignalIcon.vue'
 import StatusTag from '@/components/StatusTag.vue'
 
 import CustomNodesEditor from './CustomNodesEditor.vue'
-import { recordingKindMeta } from './lib/eventDisplay'
+import { buildRecordingEventRows } from './lib/eventDisplay'
 import { validateCustomNodes, type CustomNodeDraft } from './lib/customNodes'
 import {
   defaultRange,
@@ -74,6 +76,7 @@ const targetMode = ref<'point' | 'element'>('point')
 const name = ref('')
 const nameEdited = ref(false)
 const openEditor = ref(true)
+const editorRef = ref<{ add: () => void } | null>(null)
 
 const scope = computed<ConvertScope>(() => ({
   kind: scopeKind.value,
@@ -92,6 +95,8 @@ const truncated = computed(() => props.events.length < props.eventCount)
 const maxSeq = computed(() => Math.max(1, defaultRange(props.events).to))
 const customErrors = computed(() => validateCustomNodes(props.customNodes))
 const customValid = computed(() => customErrors.value.length === 0)
+const customCount = computed(() => props.customNodes.length)
+const nodeTotal = computed(() => count.value + customCount.value)
 
 /** 预览按当前范围过滤；区间/勾选只覆盖已加载节点（与 payload 规则一致）。 */
 const previewEvents = computed(() => {
@@ -100,14 +105,11 @@ const previewEvents = computed(() => {
     const selected = new Set(props.selectedEvents.map((event) => event.seq))
     return props.events.filter((event) => selected.has(event.seq))
   }
-  return props.events.filter(
-    (event) => event.seq >= seqFrom.value && event.seq <= seqTo.value,
-  )
+  return props.events.filter((event) => event.seq >= seqFrom.value && event.seq <= seqTo.value)
 })
-const previewVisible = computed(() => previewEvents.value.slice(0, 6))
-const previewRest = computed(() => Math.max(0, previewEvents.value.length - previewVisible.value.length))
-const customCount = computed(() => props.customNodes.length)
-const nodeTotal = computed(() => count.value + customCount.value)
+const previewRows = computed(() => buildRecordingEventRows(previewEvents.value, null))
+const previewVisible = computed(() => previewRows.value.slice(0, 20))
+const previewRest = computed(() => Math.max(0, previewRows.value.length - previewVisible.value.length))
 
 function applyDefaultName(): void {
   name.value = defaultScriptName(props.recordingName, scope.value, count.value)
@@ -163,39 +165,25 @@ function submit(): void {
   )
 }
 
-function eventTitle(event: RecordingEvent): string {
-  const payload = (event.payload ?? {}) as RecordingEvent['payload']
-  const text = typeof payload.text === 'string' ? payload.text : ''
-  if (payload.from || payload.to) {
-    const from = payload.from as { x?: number; y?: number } | null
-    const to = payload.to as { x?: number; y?: number } | null
-    return `${from?.x ?? '?'},${from?.y ?? '?'} → ${to?.x ?? '?'},${to?.y ?? '?'}`
-  }
-  if (text) return `输入「${text}」`
-  const target = payload.node
-  if (target) {
-    if (target.by === 'point') return `坐标 (${target.x ?? '?'}, ${target.y ?? '?'})`
-    return `${target.by} = ${target.value ?? ''}`
-  }
-  if (payload.x !== undefined || payload.y !== undefined) return `${payload.x ?? '?'}, ${payload.y ?? '?'}`
-  return event.kind
+function addCustomNode(): void {
+  editorRef.value?.add()
 }
 </script>
 
 <template>
   <el-dialog
     :model-value="open"
-    :title="hasExistingScript ? '再生成一个脚本' : '转脚本'"
+    :title="hasExistingScript ? '再生成一个脚本' : '转为脚本'"
     width="600px"
     append-to-body
     @update:model-value="emit('update:open', $event)"
   >
-    <el-form label-position="top" size="small" @submit.prevent="submit">
-      <div class="convert-sub">
-        {{ eventCount }} 个事件<template v-if="customCount > 0"> + {{ customCount }} 个自定义节点</template>，
-        将转换为 {{ nodeTotal }} 个步骤。
-      </div>
+    <div class="conv-sub">
+      {{ eventCount }} 个事件<template v-if="customCount > 0"> + {{ customCount }} 个自定义节点</template>，
+      将转换为 {{ nodeTotal }} 个步骤。
+    </div>
 
+    <el-form label-position="top" size="small" @submit.prevent="submit">
       <el-form-item label="脚本名称">
         <el-input
           v-model="name"
@@ -205,27 +193,26 @@ function eventTitle(event: RecordingEvent): string {
         />
       </el-form-item>
 
-      <el-form-item label="包含节点">
+      <el-form-item label="转换范围">
         <el-radio-group v-model="scopeKind">
           <el-radio-button value="all">全部（{{ eventCount }}）</el-radio-button>
           <el-radio-button value="selected" :disabled="selectedEvents.length === 0">
-            选中（{{ selectedEvents.length }}）
+            勾选（{{ selectedEvents.length }}）
           </el-radio-button>
           <el-radio-button value="range" :disabled="events.length === 0">区间</el-radio-button>
         </el-radio-group>
 
-        <div v-if="scopeKind === 'range'" class="convert-range">
+        <div v-if="scopeKind === 'range'" class="conv-range">
           <span>从 seq</span>
           <el-input-number v-model="seqFrom" :min="1" :max="maxSeq" size="small" controls-position="right" />
           <span>到</span>
           <el-input-number v-model="seqTo" :min="1" :max="maxSeq" size="small" controls-position="right" />
         </div>
-
         <div v-if="scopeKind === 'selected' && selectedEvents.length === 0" class="hint">
           先在事件列表勾选要生成脚本的节点。
         </div>
         <div v-else class="hint">{{ summary }}</div>
-        <div v-if="scopeKind === 'range' && seqFrom > seqTo" class="convert-error">
+        <div v-if="scopeKind === 'range' && seqFrom > seqTo" class="conv-error">
           起始 seq 不能大于结束 seq。
         </div>
         <div v-if="truncated" class="hint">
@@ -233,53 +220,56 @@ function eventTitle(event: RecordingEvent): string {
         </div>
       </el-form-item>
 
-      <el-form-item label="点击定位方式">
+      <div class="conv-switch">
+        <label class="conv-switch-label">
+          <strong>生成后立即打开编辑器</strong>
+          <span>便于先调整定位再运行；关闭后留在本页，可在「关联脚本」打开。</span>
+        </label>
+        <el-switch v-model="openEditor" />
+      </div>
+
+      <div class="conv-nodes-head">
+        <span class="conv-nodes-title">生成节点 <b>{{ nodeTotal }}</b> 个</span>
+        <span class="spacer" />
+        <el-button size="small" text @click="addCustomNode">
+          <SignalIcon name="plus" :size="12" />
+          自定义节点
+        </el-button>
+      </div>
+
+      <div class="conv-nodes">
+        <div v-for="row in previewVisible" :key="`e${row.seq}`" class="conv-node">
+          <StatusTag :tone="row.kindTone">{{ row.kindTag }}</StatusTag>
+          <span class="cn-name" :title="row.description">{{ row.description }}</span>
+          <span class="cn-target mono" :title="row.meta">{{ row.meta }}</span>
+          <span />
+        </div>
+        <div v-if="previewRest > 0" class="conv-more hint">还有 {{ previewRest }} 个事件节点未展开。</div>
+        <div v-if="previewRows.length === 0" class="conv-more hint">当前范围没有可转换的事件节点。</div>
+
+        <CustomNodesEditor
+          ref="editorRef"
+          :model-value="customNodes"
+          :events="events"
+          @update:model-value="updateCustomNodes"
+        />
+      </div>
+      <div v-if="!customValid" class="conv-error" role="alert">{{ customErrors[0]?.message }}</div>
+      <div class="hint conv-tip">
+        录制的节点只读；自定义节点可编辑类型、名称、目标，生成时一并写入脚本。
+        同一录制可多次生成，每次新建脚本，旧脚本保留在「关联脚本」中。
+      </div>
+
+      <el-form-item label="点击定位方式" class="conv-target-mode">
         <el-radio-group v-model="targetMode">
           <el-radio-button value="point">绝对坐标（推荐）</el-radio-button>
           <el-radio-button value="element">元素定位</el-radio-button>
         </el-radio-group>
-        <div class="hint" style="margin-top: 4px">
-          坐标：只记绝对像素点，游戏/自绘界面等无障碍树不可靠时最稳；元素：优先用文本/资源 id 定位。
-        </div>
-      </el-form-item>
-
-      <div class="convert-preview">
-        <div class="convert-preview-head">
-          <strong>生成节点预览</strong>
-          <span class="hint">{{ nodeTotal }} 个</span>
-        </div>
-        <div v-if="previewVisible.length > 0" class="convert-preview-list">
-          <div v-for="event in previewVisible" :key="event.seq" class="convert-preview-row">
-            <span class="preview-seq">#{{ event.seq }}</span>
-            <StatusTag :tone="recordingKindMeta(event.kind || '').tone">
-              {{ recordingKindMeta(event.kind || '').label.split(' ')[0] }}
-            </StatusTag>
-            <span class="preview-title" :title="eventTitle(event)">{{ eventTitle(event) }}</span>
-          </div>
-          <div v-if="previewRest > 0" class="hint">还有 {{ previewRest }} 个节点未展开。</div>
-        </div>
-        <div v-else class="hint">当前范围没有可转换的节点。</div>
-      </div>
-
-      <CustomNodesEditor
-        :model-value="customNodes"
-        :events="events"
-        @update:model-value="updateCustomNodes"
-      />
-      <div v-if="!customValid" class="convert-error" role="alert">
-        {{ customErrors[0]?.message }}
-      </div>
-
-      <el-form-item label="生成后立即打开编辑器">
-        <el-switch v-model="openEditor" />
-        <div class="hint">便于先调整定位再运行；关闭后留在本页，可在「关联脚本」里打开。</div>
+        <div class="hint conv-tip">坐标最稳；元素定位优先用文本/资源 id，找不到时回退坐标。</div>
       </el-form-item>
 
       <Notice v-if="error" severity="danger" title="自定义节点写入失败">
-        {{ error }}（脚本已生成；可关闭弹窗到脚本库继续编辑，或重试。）
-      </Notice>
-      <Notice severity="info" title="同一录制可多次生成">
-        每次生成都会新建脚本；本录制「最新脚本」指向最近一次生成，旧脚本保留在脚本库和本页「已生成脚本」中。
+        {{ error }}（脚本已生成；可重试写入，或关闭后到脚本库继续编辑。）
       </Notice>
     </el-form>
 
@@ -291,21 +281,22 @@ function eventTitle(event: RecordingEvent): string {
         :loading="pending"
         @click="submit"
       >
-        {{ retryMode ? '重试写入节点' : hasExistingScript ? '再生成' : '生成脚本' }}
+        <SignalIcon v-if="!retryMode" name="script" :size="12" />
+        {{ retryMode ? '重试写入节点' : hasExistingScript ? '再生成脚本' : '转换' }}
       </el-button>
     </template>
   </el-dialog>
 </template>
 
 <style scoped>
-.convert-sub {
-  margin-bottom: 4px;
+.conv-sub {
+  margin: -2px 0 12px;
   color: var(--muted);
   font-size: 11.5px;
   line-height: 1.5;
 }
 
-.convert-range {
+.conv-range {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -314,73 +305,117 @@ function eventTitle(event: RecordingEvent): string {
   font-size: 11px;
 }
 
-.convert-range .el-input-number {
+.conv-range .el-input-number {
   width: 96px;
 }
 
-.convert-error {
-  margin-top: 3px;
+.conv-error {
+  margin-top: 4px;
   color: var(--fail);
   font-size: 10.5px;
 }
 
-.convert-preview {
+.conv-switch {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin: 2px 0 10px;
+  align-items: center;
+  gap: 12px;
+  margin: 2px 0 12px;
 }
 
-.convert-preview-head {
+.conv-switch-label {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.conv-switch-label strong {
+  color: var(--ink-2);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.conv-switch-label span {
+  color: var(--muted-2);
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.conv-nodes-head {
   display: flex;
   align-items: center;
   gap: 6px;
-}
-
-.convert-preview-head strong {
-  color: var(--ink);
-  font-size: 11.5px;
-  font-weight: 600;
-}
-
-.convert-preview-list {
-  display: flex;
-  flex-direction: column;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  overflow: hidden;
-}
-
-.convert-preview-row {
-  display: grid;
-  grid-template-columns: 34px 64px minmax(0, 1fr);
-  align-items: center;
-  gap: 7px;
-  padding: 4px 7px;
+  padding-bottom: 5px;
   border-bottom: 1px solid var(--line-soft);
-  background: var(--panel-2);
 }
 
-.convert-preview-row:last-child {
-  border-bottom: 0;
+.conv-nodes-title {
+  color: var(--muted);
+  font-size: 11px;
 }
 
-.preview-seq {
-  color: var(--muted-2);
-  font-family: var(--mono);
-  font-size: 10px;
-}
-
-.preview-title {
-  min-width: 0;
-  overflow: hidden;
+.conv-nodes-title b {
   color: var(--ink);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.conv-nodes-head .spacer {
+  flex: 1;
+}
+
+.conv-nodes-head :deep(.signal-ic) {
+  margin-right: 3px;
+  vertical-align: -2px;
+}
+
+.conv-nodes {
+  max-height: 260px;
+  overflow: auto;
+  margin-bottom: 6px;
+}
+
+.conv-node {
+  display: grid;
+  grid-template-columns: 58px minmax(0, 1fr) 150px 18px;
+  gap: 8px;
+  align-items: center;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.conv-node :deep(.tag) {
+  justify-self: start;
+}
+
+.cn-name {
+  overflow: hidden;
+  color: var(--ink-2);
   font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.convert-preview-list .hint {
-  padding: 4px 7px;
+.cn-target {
+  overflow: hidden;
+  color: var(--muted-2);
+  font-size: 9.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.conv-more {
+  padding: 5px 0;
+  color: var(--muted-2);
+  font-size: 10px;
+}
+
+.conv-tip {
+  margin-top: 4px;
+}
+
+.conv-target-mode {
+  margin-top: 10px;
 }
 </style>

@@ -1,10 +1,10 @@
 <script setup lang="ts">
-// 设置页容器：五分组 tab 与 URL 同步、草稿状态（provide 给各 tab）、页头操作、
-// 未保存操作条、快捷键 / 离开确认。各 tab 的界面在 ./tabs/ 下，共用 ./settings.css。
+// 设置页容器：五分组 tab 与 URL 同步、草稿状态（provide 给各 tab）、页头、未保存操作条、
+// 快捷键 / 离开确认。各 tab 的界面在 ./tabs/ 下，共用 ./settings.css。
 // 分组：通用 / 镜像与性能 / 工具链 / 数据与危险区 / 关于；旧 ?tab= key 自动映射。
 import { Check, MoreFilled, Refresh, RefreshLeft } from '@element-plus/icons-vue'
 import { ElMessageBox } from 'element-plus'
-import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
+import { computed, defineComponent, h, onBeforeUnmount, onMounted, watch, type Component } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 
 import { describeApiError } from '@/api/client'
@@ -12,6 +12,7 @@ import { useSettings } from '@/api/settings'
 import AppTabs from '@/components/AppTabs.vue'
 import SignalIcon from '@/components/SignalIcon.vue'
 import StatusTag from '@/components/StatusTag.vue'
+import type { SignalIconName } from '@/components/icons'
 
 import AboutTab from './tabs/AboutTab.vue'
 import DataTab from './tabs/DataTab.vue'
@@ -22,7 +23,24 @@ import { canonicalTabOf, resolveSettingsTab, SETTINGS_TABS, type SettingsTab } f
 import { provideSettingsDraft, useSettingsDraft } from './useSettingsDraft'
 import './settings.css'
 
-const TABS = SETTINGS_TABS
+// AppTabs 的 sidebar 项支持 icon 组件；用包装组件把 SignalIcon 的 name 固定下来，
+// 这样图标统一走 @/components/SignalIcon.vue（不混用 Element Plus 图标）。
+const TAB_ICON_NAMES: Record<SettingsTab, SignalIconName> = {
+  general: 'grid',
+  mirror: 'phone',
+  tools: 'cpu',
+  data: 'alert',
+  about: 'user',
+}
+
+function tabIcon(name: SignalIconName): Component {
+  return defineComponent({
+    name: `SettingsTabIcon-${name}`,
+    setup: () => () => h(SignalIcon, { name, size: 13 }),
+  })
+}
+
+const TABS = SETTINGS_TABS.map((tab) => ({ ...tab, icon: tabIcon(TAB_ICON_NAMES[tab.key]) }))
 
 const route = useRoute()
 const router = useRouter()
@@ -34,14 +52,12 @@ provideSettingsDraft(draft)
 const {
   changedKeys,
   showSavebar,
-  showSavedTag,
   hasOverrides,
   overrideCount,
   overrideTooltip,
   saveSettings,
   discardChanges,
   resetSettings,
-  reloadSettings,
   onMoreCommand,
   savePending,
   resetPending,
@@ -114,41 +130,42 @@ onBeforeRouteLeave(async () => {
 
 <template>
   <div class="page">
-    <h1 class="visually-hidden">设置</h1>
-    <div class="settings-actions">
-      <span class="settings-subtitle">仅保存在本机 · 修改后即时生效（镜像与后端部分项需重启）</span>
+    <header class="settings-head">
+      <h1>设置</h1>
+      <p class="settings-head-desc">仅保存在本机 · 修改后即时生效（部分项需重启镜像）</p>
       <span class="spacer" />
-      <StatusTag v-if="showSavedTag" tone="green" dot>已保存</StatusTag>
-      <el-tooltip
-        v-if="hasOverrides"
-        :content="overrideTooltip"
-        placement="bottom-end"
-        popper-class="settings-override-tooltip"
-      >
-        <StatusTag tone="blue">{{ overrideCount }} 项使用覆盖值</StatusTag>
-      </el-tooltip>
-      <el-button size="small" :loading="resetPending" @click="resetSettings">
-        <SignalIcon name="refresh" :size="12" />
-        恢复默认
-      </el-button>
-      <el-dropdown trigger="click" placement="bottom-end" @command="onMoreCommand">
-        <el-button
-          size="small"
-          class="page-more"
-          :icon="MoreFilled"
-          title="更多设置操作"
-          aria-label="更多设置操作"
-        />
-        <template #dropdown>
-          <el-dropdown-menu>
-            <el-dropdown-item command="reset" :icon="RefreshLeft" :disabled="resetPending">
-              恢复默认
-            </el-dropdown-item>
-            <el-dropdown-item command="reload" :icon="Refresh">重新载入配置文件</el-dropdown-item>
-          </el-dropdown-menu>
-        </template>
-      </el-dropdown>
-    </div>
+      <div class="settings-head-actions">
+        <el-tooltip
+          v-if="hasOverrides"
+          :content="overrideTooltip"
+          placement="bottom-end"
+          popper-class="settings-override-tooltip"
+        >
+          <StatusTag tone="blue">{{ overrideCount }} 项覆盖值</StatusTag>
+        </el-tooltip>
+        <el-button text class="settings-reset" :loading="resetPending" @click="resetSettings">
+          <SignalIcon name="refresh" :size="13" />
+          恢复默认
+        </el-button>
+        <el-dropdown trigger="click" placement="bottom-end" @command="onMoreCommand">
+          <el-button
+            size="small"
+            class="page-more"
+            :icon="MoreFilled"
+            title="更多设置操作"
+            aria-label="更多设置操作"
+          />
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="reset" :icon="RefreshLeft" :disabled="resetPending">
+                恢复默认
+              </el-dropdown-item>
+              <el-dropdown-item command="reload" :icon="Refresh">重新载入配置文件</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
+      </div>
+    </header>
 
     <div v-if="settingsQuery.isLoading.value" class="card">
       <div class="card-body"><el-skeleton :rows="8" animated /></div>
@@ -165,7 +182,8 @@ onBeforeRouteLeave(async () => {
     </el-result>
 
     <div v-else class="settings-layout">
-      <aside class="card settings-nav">
+      <aside class="settings-nav">
+        <div class="settings-nav-title">分组</div>
         <AppTabs
           :model-value="activeTab"
           :items="TABS"
@@ -173,9 +191,6 @@ onBeforeRouteLeave(async () => {
           aria-label="设置分组"
           @update:model-value="onTabChange"
         />
-        <div class="settings-note" title="配置优先级：默认 &lt; 配置文件 &lt; 环境变量">
-          默认 &lt; 配置文件 &lt; 环境变量
-        </div>
       </aside>
 
       <div class="settings-main" :class="{ 'has-unsaved': showSavebar }">
@@ -236,175 +251,10 @@ onBeforeRouteLeave(async () => {
 </template>
 
 <style scoped>
-/* 页头常驻的「更多」入口：无未保存改动时也能恢复默认 / 重新加载。 */
+/* 页头「更多」入口：无未保存改动时也能恢复默认 / 重新加载。 */
 .page-more {
   width: 26px;
   padding: 0;
   margin-left: 2px;
-}
-
-.settings-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  min-height: 30px;
-}
-
-.settings-actions .spacer {
-  flex: 1;
-}
-
-.settings-actions .el-button > span {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.settings-subtitle {
-  color: var(--muted-2);
-  font-size: 11px;
-  line-height: 1.4;
-}
-
-.settings-layout {
-  display: grid;
-  grid-template-columns: 184px minmax(0, 1fr);
-  gap: 16px;
-  align-items: start;
-}
-
-.settings-nav {
-  position: sticky;
-  top: calc(var(--top) + 16px);
-  padding: 6px;
-}
-
-.settings-note {
-  margin-top: 8px;
-  padding: 8px 9px;
-  border-top: 1px solid var(--line-soft);
-  color: var(--muted-2);
-  font-size: 10.5px;
-  line-height: 1.5;
-}
-
-.settings-main {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  min-width: 0;
-  /* 两列表单行（标签左 / 控件右）需要可读宽度：过宽会让标签和控件隔太远。 */
-  max-width: 840px;
-}
-
-.settings-main.has-unsaved {
-  min-height: calc(100vh - var(--top) - 84px);
-}
-
-/* 给 sticky 操作条预留滚动余量，滚到末尾时最后一张卡片/alert 不会被盖住。 */
-.settings-main.has-unsaved :deep(.settings-pane) {
-  padding-bottom: 96px;
-}
-
-/* ---- 未保存操作条 */
-.savebar {
-  position: sticky;
-  /* 固定状态栏高 26px，操作条要停在它上面 */
-  bottom: calc(12px + var(--status));
-  z-index: 10;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin-top: auto;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface);
-  box-shadow: var(--shadow-md);
-}
-
-.savebar-summary {
-  min-width: 0;
-}
-
-.savebar-title {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--amber);
-  font-size: 12px;
-  font-weight: 650;
-  line-height: 1.3;
-}
-
-.savebar-dot {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--amber);
-  box-shadow: 0 0 0 3px var(--amber-soft);
-}
-
-.savebar-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin-left: auto;
-}
-
-.savebar-actions :deep(.el-button) {
-  height: 28px;
-  padding: 0 11px;
-  margin-left: 0;
-  font-size: 11.5px;
-}
-
-.savebar-actions :deep(.savebar-more) {
-  width: 28px;
-  padding: 0;
-}
-
-@media (max-width: 900px) {
-  .settings-layout {
-    grid-template-columns: 1fr;
-  }
-
-  .settings-main {
-    max-width: none;
-  }
-
-  .settings-nav {
-    position: static;
-    display: flex;
-    gap: 3px;
-    overflow-x: auto;
-    padding: 5px;
-  }
-
-  .settings-note {
-    display: none;
-  }
-}
-
-@media (max-width: 640px) {
-  .settings-subtitle {
-    display: none;
-  }
-
-  /* 窄屏操作条可能折成两行，多留一些滚动余量。 */
-  .settings-main.has-unsaved :deep(.settings-pane) {
-    padding-bottom: 128px;
-  }
-
-  .savebar {
-    gap: 8px;
-    padding: 10px;
-  }
 }
 </style>

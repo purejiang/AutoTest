@@ -1,55 +1,41 @@
 <script setup lang="ts">
-// 事件流（详情页右栏 / 会话页右栏共用）：按时间排序、当前事件高亮、点击定位、
-// 坐标系与归因信息；勾选用于批量生成脚本 / 删除。
+// 事件列表（mockup `.rec-steps`）：时间 / 类型 tag / 描述 / 目标，当前行高亮、点击跳转播放位置。
+// 多选模式（selectable）用于勾选事件拆分生成脚本 / 批量删除；默认不显示复选框。
 import { computed, nextTick, ref, watch } from 'vue'
 
 import type { RecordingEvent } from '@/types/api'
-import { confidenceMeta, formatTime } from '@/lib/format'
 import StatusTag from '@/components/StatusTag.vue'
 
-import {
-  eventCoordText,
-  eventDurationText,
-  eventLocationText,
-  eventScreenshotError,
-  eventScreenshotUrl,
-  eventTargetText,
-  recordingKindMeta,
-} from './lib/eventDisplay'
-import { eventOffsetMs, formatOffsetClock } from './lib/timelineLink'
+import { buildRecordingEventRows } from './lib/eventDisplay'
 
 const props = withDefaults(
   defineProps<{
     events: RecordingEvent[]
-    eventCount: number
-    selectedSeq?: number | null
-    /** 播放头经过的最新事件（播放时高亮"当前事件"）。 */
-    activeSeq?: number | null
+    eventCount?: number
+    /** 高亮行（播放中跟随播放头；暂停/未播放时为用户选中事件）。 */
+    currentSeq?: number | null
     selectedSeqs?: number[]
-    /** 录制开始时间：有值时列表显示相对偏移（00:01.2）。 */
     startedAt?: string | null
-    /** 是否显示勾选（批量生成/删除）；会话事件流不需要。 */
+    /** 多选模式：显示复选框与批量操作条。 */
     selectable?: boolean
   }>(),
-  { selectedSeq: null, activeSeq: null, selectedSeqs: () => [], startedAt: null, selectable: true },
+  { eventCount: 0, currentSeq: null, selectedSeqs: () => [], startedAt: null, selectable: false },
 )
 
 const emit = defineEmits<{
-  'update:selectedSeqs': [value: number[]]
   select: [seq: number]
+  'update:selectedSeqs': [value: number[]]
   generate: []
   'delete-selected': []
 }>()
 
 const scrollRef = ref<HTMLElement | null>(null)
+const rows = computed(() => buildRecordingEventRows(props.events, props.startedAt))
 const selectedSet = computed(() => new Set(props.selectedSeqs))
 const allSelected = computed(
   () => props.events.length > 0 && props.events.every((event) => selectedSet.value.has(event.seq)),
 )
 const someSelected = computed(() => props.selectedSeqs.length > 0 && !allSelected.value)
-const selectedEvent = computed(
-  () => props.events.find((event) => event.seq === props.selectedSeq) ?? null,
-)
 
 function toggleSelect(seq: number, checked: boolean | string | number): void {
   const next = new Set(props.selectedSeqs)
@@ -76,16 +62,8 @@ function onRowKey(event: KeyboardEvent, seq: number): void {
   }
 }
 
-function eventTimeText(event: RecordingEvent): string {
-  if (props.startedAt) {
-    const offset = eventOffsetMs(event.created_at, props.startedAt)
-    if (offset !== null) return formatOffsetClock(offset)
-  }
-  return formatTime(event.created_at)
-}
-
 watch(
-  () => props.selectedSeq,
+  () => props.currentSeq,
   async (seq) => {
     if (seq === null || seq === undefined) return
     await nextTick()
@@ -93,319 +71,198 @@ watch(
     if (!container) return
     const row = container.querySelector<HTMLElement>(`[data-seq="${seq}"]`)
     if (!row) return
-    // 只滚列表自身：scrollIntoView 会把整页一起滚到事件区。
     const containerRect = container.getBoundingClientRect()
     const rowRect = row.getBoundingClientRect()
-    if (rowRect.top < containerRect.top) {
-      container.scrollTop -= containerRect.top - rowRect.top
-    } else if (rowRect.bottom > containerRect.bottom) {
-      container.scrollTop += rowRect.bottom - containerRect.bottom
-    }
+    if (rowRect.top < containerRect.top) container.scrollTop -= containerRect.top - rowRect.top
+    else if (rowRect.bottom > containerRect.bottom) container.scrollTop += rowRect.bottom - containerRect.bottom
   },
 )
+
+defineExpose({ scrollToCurrent: () => scrollRef.value?.scrollTo({ top: 0 }) })
 </script>
 
 <template>
-  <section class="recording-steps card">
-    <div class="card-head">
-      <h2>
-        事件流
-        <span class="tag blue">{{ eventCount }}</span>
-      </h2>
-      <span v-if="selectable && selectedSeqs.length > 0" class="hint">已选 {{ selectedSeqs.length }}</span>
-      <span v-else-if="events.length < eventCount" class="hint">
-        已加载 {{ events.length }} / {{ eventCount }}
-      </span>
-      <span class="spacer" />
-      <template v-if="selectable">
-        <el-button v-if="selectedSeqs.length > 0" size="small" type="primary" plain @click="emit('generate')">
-          生成脚本
-        </el-button>
-        <el-button
-          v-if="selectedSeqs.length > 0"
-          size="small"
-          type="danger"
-          plain
-          @click="emit('delete-selected')"
-        >
-          删除选中
-        </el-button>
-        <el-button v-if="selectedSeqs.length > 0" size="small" text @click="clearSelection">清空</el-button>
-      </template>
-    </div>
-
-    <div v-if="selectable" class="steps-toolbar">
-      <el-checkbox :model-value="allSelected" :indeterminate="someSelected" @change="toggleAll">
-        全选
-      </el-checkbox>
-      <span class="hint">点击事件跳转播放位置 · 当前事件高亮 · 勾选可批量生成/删除</span>
-    </div>
-    <div v-else class="steps-toolbar">
-      <span class="steps-live-dot" aria-hidden="true" />
-      <span class="hint">按时间排序，新事件自动追加；点击可查看目标 / 坐标系 / 归因</span>
-    </div>
-
-    <div ref="scrollRef" class="steps-scroll">
+  <div class="rec-event-list">
+    <div ref="scrollRef" class="rec-steps">
       <div
-        v-for="event in events"
-        :key="event.seq"
-        class="step-row"
+        v-for="row in rows"
+        :key="row.seq"
+        class="rec-step"
         :class="{
-          'is-selected': event.seq === selectedSeq,
-          'is-active': event.seq === activeSeq && event.seq !== selectedSeq,
-          'is-low': event.confidence === 'low',
+          'is-current': row.seq === currentSeq,
+          'is-checked': selectedSet.has(row.seq),
+          'is-low': row.lowConfidence,
+          'has-check': selectable,
         }"
-        :data-seq="event.seq"
+        :data-seq="row.seq"
+        :title="String(row.event.payload?.confidence_reason ?? '')"
         role="button"
         tabindex="0"
-        @click="emit('select', event.seq)"
-        @keydown="onRowKey($event, event.seq)"
+        @click="emit('select', row.seq)"
+        @keydown="onRowKey($event, row.seq)"
       >
         <el-checkbox
           v-if="selectable"
           class="step-check"
-          :model-value="selectedSet.has(event.seq)"
+          :model-value="selectedSet.has(row.seq)"
           @click.stop
-          @change="toggleSelect(event.seq, $event)"
+          @change="toggleSelect(row.seq, $event)"
         />
-        <span v-else class="step-seq-mark">#{{ event.seq }}</span>
-
-        <div class="step-main">
-          <div class="step-line">
-            <span class="step-seq" v-if="selectable">#{{ event.seq }}</span>
-            <span class="step-time">{{ eventTimeText(event) }}</span>
-            <StatusTag :tone="recordingKindMeta(event.kind || '').tone">
-              {{ recordingKindMeta(event.kind || '').label }}
-            </StatusTag>
-            <span class="step-title">
-              {{ eventTargetText(event) !== '—' ? eventTargetText(event) : eventCoordText(event) }}
-            </span>
-          </div>
-          <div class="step-line step-meta-line">
-            <span class="step-location" :title="eventLocationText(event)">{{ eventLocationText(event) }}</span>
-            <span v-if="eventCoordText(event) !== '—'" class="step-coord">{{ eventCoordText(event) }}</span>
-            <span v-if="eventDurationText(event)" class="step-duration">{{ eventDurationText(event) }}</span>
-            <StatusTag :tone="confidenceMeta(event.confidence).tone">
-              置信 {{ confidenceMeta(event.confidence).label }}
-            </StatusTag>
-          </div>
-          <div
-            v-if="selectedEvent?.seq === event.seq && String(event.payload.confidence_reason ?? '')"
-            class="step-reason"
-          >
-            归因：{{ event.payload.confidence_reason }}
-          </div>
-        </div>
-
-        <img
-          v-if="eventScreenshotUrl(event)"
-          class="step-thumb"
-          :src="eventScreenshotUrl(event)!"
-          alt=""
-          loading="lazy"
-        />
-        <span
-          v-else
-          class="step-thumb step-thumb-empty"
-          :title="eventScreenshotError(event) || '暂无截图'"
-        />
+        <span class="rtime">{{ row.timeText }}</span>
+        <StatusTag class="rtag" :tone="row.kindTone">{{ row.kindTag }}</StatusTag>
+        <span class="rdesc" :title="row.description">{{ row.description }}</span>
+        <span class="rmeta mono" :title="row.meta">{{ row.meta }}</span>
       </div>
-      <div v-if="events.length === 0" class="steps-empty">暂无事件；在设备上操作后会自动记录。</div>
+      <div v-if="rows.length === 0" class="steps-empty">暂无事件；在设备上操作后会自动记录。</div>
     </div>
-  </section>
+
+    <div v-if="selectable" class="batch-bar">
+      <el-checkbox :model-value="allSelected" :indeterminate="someSelected" @change="toggleAll">
+        全选
+      </el-checkbox>
+      <strong>已选 {{ selectedSeqs.length }} / {{ eventCount || events.length }}</strong>
+      <span class="spacer" />
+      <el-button
+        size="small"
+        type="primary"
+        plain
+        :disabled="selectedSeqs.length === 0"
+        @click="emit('generate')"
+      >
+        生成脚本
+      </el-button>
+      <el-button
+        size="small"
+        type="danger"
+        plain
+        :disabled="selectedSeqs.length === 0"
+        @click="emit('delete-selected')"
+      >
+        删除选中
+      </el-button>
+      <el-button size="small" text @click="clearSelection">清空</el-button>
+    </div>
+  </div>
 </template>
 
 <style scoped>
-.recording-steps {
+.rec-event-list {
   display: flex;
   min-height: 0;
   flex-direction: column;
 }
 
-.recording-steps .card-head h2 {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.steps-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: none;
-  padding: 4px 10px;
-  border-bottom: 1px solid var(--line-soft);
-  background: var(--panel-2);
-}
-
-.steps-toolbar .hint {
-  color: var(--muted-2);
-  font-size: 10.5px;
-}
-
-.steps-live-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--fail);
-  box-shadow: 0 0 0 3px var(--fail-soft);
-}
-
-.steps-scroll {
+.rec-steps {
   flex: 1;
   min-height: 0;
   overflow: auto;
+  padding: 0 16px;
 }
 
-.step-row {
+.rec-step {
   display: grid;
-  grid-template-columns: 20px minmax(0, 1fr) 32px;
+  grid-template-columns: 42px 46px minmax(0, 1fr) auto;
+  gap: 10px;
   align-items: center;
-  gap: 7px;
-  padding: 5px 10px;
+  padding: 7px 6px;
   border-bottom: 1px solid var(--line-soft);
-  border-left: 3px solid transparent;
+  border-left: 2px solid transparent;
+  font-size: 12px;
   cursor: pointer;
   outline: none;
 }
 
-.step-row:hover {
+.rec-step.has-check {
+  grid-template-columns: 18px 42px 46px minmax(0, 1fr) auto;
+}
+
+.rec-step:hover {
   background: var(--panel-2);
 }
 
-.step-row.is-selected {
-  border-left-color: var(--accent);
+.rec-step.is-current {
+  background: var(--accent-soft);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.rec-step.is-checked {
   background: var(--accent-soft);
 }
 
-.step-row.is-active {
-  border-left-color: var(--accent-line);
-  background: var(--panel-2);
+.rec-step.is-low .rtime::after {
+  margin-left: 3px;
+  color: var(--warn);
+  content: '·';
 }
 
-.step-row.is-low {
-  background: var(--warn-soft);
-}
-
-.step-row.is-low.is-selected {
-  background: var(--accent-soft);
-}
-
-.step-row:focus-visible {
+.rec-step:focus-visible {
   box-shadow: inset 0 0 0 1px var(--accent);
 }
 
 .step-check {
-  margin-right: 0;
+  margin: 0;
 }
 
-.step-seq-mark {
+.rtime {
   color: var(--muted-2);
   font-family: var(--mono);
   font-size: 10px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 
-.step-main {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 2px;
+.rtag {
+  justify-self: start;
 }
 
-.step-line {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.step-meta-line {
-  min-height: 14px;
-  flex-wrap: wrap;
-}
-
-.step-seq {
-  flex: none;
-  color: var(--muted);
-  font-family: var(--mono);
-  font-size: 10.5px;
-}
-
-.step-location {
+.rdesc {
   overflow: hidden;
-  color: var(--muted);
-  font-family: var(--mono);
-  font-size: 10.5px;
+  color: var(--ink-2);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.step-title {
+.rmeta {
   overflow: hidden;
-  color: var(--ink);
-  font-size: 11px;
+  max-width: 220px;
+  color: var(--muted-2);
+  font-size: 9.5px;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.step-coord {
-  flex: none;
-  color: var(--muted-2);
-  font-family: var(--mono);
-  font-size: 10px;
-  white-space: nowrap;
-}
-
-.step-time {
-  flex: none;
-  color: var(--muted-2);
-  font-family: var(--mono);
-  font-size: 10px;
-  white-space: nowrap;
-}
-
-.step-duration {
-  flex: none;
-  color: var(--muted-2);
-  font-family: var(--mono);
-  font-size: 10px;
-  white-space: nowrap;
-}
-
-.step-reason {
-  margin-top: 2px;
-  padding: 3px 6px;
-  border-radius: 4px;
-  background: var(--panel-3);
-  color: var(--muted);
-  font-size: 10px;
-  line-height: 1.5;
-}
-
-.step-thumb {
-  width: 30px;
-  height: 44px;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  background: var(--stage);
-  object-fit: cover;
-}
-
-.step-thumb-empty {
-  display: block;
-  background: repeating-linear-gradient(
-    45deg,
-    var(--panel-3) 0,
-    var(--panel-3) 4px,
-    var(--panel-2) 4px,
-    var(--panel-2) 8px
-  );
 }
 
 .steps-empty {
-  padding: 24px;
+  padding: 28px 12px;
   color: var(--muted);
   font-size: 12px;
   text-align: center;
+}
+
+.batch-bar {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: none;
+  flex-wrap: wrap;
+  min-height: 34px;
+  padding: 4px 10px;
+  border-top: 1px solid var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 11.5px;
+}
+
+.batch-bar .spacer {
+  flex: 1;
+}
+
+@media (max-width: 900px) {
+  .rec-steps {
+    padding: 0 8px;
+  }
+
+  .rmeta {
+    max-width: 120px;
+  }
 }
 </style>

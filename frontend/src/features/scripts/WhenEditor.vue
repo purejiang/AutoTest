@@ -113,22 +113,21 @@ function patch(partial: Partial<When>): void {
 
 <style scoped>
 .condition-root {
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
+  min-width: 0;
 }
 
 .condition-fold-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 32px;
-  padding: 0 2px;
+  min-height: 24px;
 }
 
 .condition-fold-label {
-  color: var(--ink);
-  font-size: 12px;
-  font-weight: 650;
+  color: var(--muted-2);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
 }
 
 .condition-fold-toggle {
@@ -140,11 +139,7 @@ function patch(partial: Partial<When>): void {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  margin-top: 6px;
-  padding: 9px 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface-2);
+  margin-top: 10px;
 }
 
 .condition-enable-row {

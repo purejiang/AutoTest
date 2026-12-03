@@ -7,6 +7,7 @@ import { useDevices } from '@/api/devices'
 import { useCreateRecording } from '@/api/recordings'
 import type { Recording } from '@/types/api'
 import Notice from '@/components/Notice.vue'
+import SignalIcon from '@/components/SignalIcon.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -23,6 +24,7 @@ const emit = defineEmits<{
 
 const serial = ref('')
 const name = ref('')
+const sourceMode = ref<'web' | 'physical'>(props.mode)
 const recordVideo = ref(true)
 const countdown = ref(0)
 const error = ref<string | null>(null)
@@ -35,13 +37,9 @@ const devicesQuery = useDevices({
 })
 const createMutation = useCreateRecording()
 
-const isPhysical = computed(() => props.mode === 'physical')
+const isPhysical = computed(() => sourceMode.value === 'physical')
 const pending = computed(() => createMutation.isPending.value)
 const busy = computed(() => pending.value || countdown.value > 0)
-const title = computed(() => (isPhysical.value ? '新建真机录制' : '新建镜像录制'))
-const countdownText = computed(() =>
-  countdown.value > 0 ? `${countdown.value} 秒后开始…` : '开始录制',
-)
 const deviceOptions = computed(() =>
   (devicesQuery.data.value ?? []).map((device) => ({
     value: device.serial,
@@ -62,6 +60,7 @@ function reset(): void {
   clearCountdown()
   serial.value = ''
   name.value = ''
+  sourceMode.value = props.mode
   recordVideo.value = true
   error.value = null
 }
@@ -81,7 +80,7 @@ async function handleCreate(): Promise<void> {
   try {
     const recording = await createMutation.mutateAsync({
       serial: serial.value,
-      mode: props.mode,
+      mode: sourceMode.value,
       name: name.value.trim() || undefined,
       video: recordVideo.value,
     })
@@ -144,8 +143,8 @@ onBeforeUnmount(clearCountdown)
 <template>
   <el-dialog
     :model-value="open"
-    :title="title"
-    width="520px"
+    title="新建录制"
+    width="460px"
     append-to-body
     :show-close="!busy"
     :close-on-click-modal="!busy"
@@ -155,6 +154,11 @@ onBeforeUnmount(clearCountdown)
     @closed="handleClosed"
   >
     <el-form label-position="top" size="small" @submit.prevent>
+      <p class="create-sub">录制期间的操作会转换成脚本节点。</p>
+      <el-form-item label="录制名称（可选）">
+        <el-input v-model="name" placeholder="例如：登录流程录制" :disabled="busy" />
+      </el-form-item>
+
       <el-form-item label="设备" required>
         <el-select
           v-model="serial"
@@ -174,8 +178,14 @@ onBeforeUnmount(clearCountdown)
         <div class="hint">占用中的设备不可选。</div>
       </el-form-item>
 
-      <el-form-item label="名称（可选）">
-        <el-input v-model="name" placeholder="例如：登录流程录制" :disabled="busy" />
+      <el-form-item label="录制来源">
+        <el-radio-group v-model="sourceMode" :disabled="busy">
+          <el-radio-button value="web">镜像录制</el-radio-button>
+          <el-radio-button value="physical">手动操作</el-radio-button>
+        </el-radio-group>
+        <div class="hint">
+          镜像录制：在控制台镜像里操作并实时捕获；手动操作：在真机上操作，通过触摸采集记录。
+        </div>
       </el-form-item>
 
       <el-form-item label="视频">
@@ -213,13 +223,21 @@ onBeforeUnmount(clearCountdown)
         :disabled="!serial || busy"
         @click="handleStart"
       >
-        {{ countdownText }}
+        <SignalIcon name="record" :size="12" />
+        开始录制
       </el-button>
     </template>
   </el-dialog>
 </template>
 
 <style scoped>
+.create-sub {
+  margin: -6px 0 10px;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
 .start-checklist {
   margin-top: 2px;
 }

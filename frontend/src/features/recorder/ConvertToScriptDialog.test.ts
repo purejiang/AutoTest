@@ -81,7 +81,9 @@ function mountDialog(props: Record<string, unknown> = {}) {
 }
 
 function primaryButton(wrapper: ReturnType<typeof mountDialog>) {
-  return wrapper.findAll('button').find((button) => button.text().includes('生成'))
+  return wrapper
+    .findAll('button')
+    .find((button) => button.text().includes('转换') || button.text().includes('再生成') || button.text().includes('重试'))
 }
 
 describe('ConvertToScriptDialog', () => {
@@ -145,6 +147,15 @@ describe('ConvertToScriptDialog', () => {
     await nextTick()
     expect(wrapper.text()).toContain('起始 seq 不能大于结束 seq')
     expect(primaryButton(wrapper)!.attributes('disabled')).toBeDefined()
+  })
+
+  it('renders mockup-style node preview and custom node rows', () => {
+    const wrapper = mountDialog()
+    expect(wrapper.text()).toContain('将转换为 5 个步骤')
+    expect(wrapper.text()).toContain('生成节点')
+    expect(wrapper.text()).toContain('生成后立即打开编辑器')
+    expect(wrapper.text()).toContain('绝对坐标（推荐）')
+    expect(wrapper.findAll('.conv-node').length).toBeGreaterThan(0)
   })
 
   it('submits custom nodes and the open-editor choice as separate options', async () => {

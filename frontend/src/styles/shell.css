@@ -406,3 +406,57 @@ kbd {
     display: none;
   }
 }
+
+/* ----------------------------------------------------- 顶栏设备 chip（v0.3） */
+.topbar-devchip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 27px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  background: var(--panel);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    border-color var(--d1) var(--ease-out),
+    background var(--d1) var(--ease-out);
+}
+
+.topbar-devchip:hover {
+  border-color: var(--line-strong);
+  background: var(--panel-2);
+}
+
+.topbar-devchip .dot {
+  width: 6px;
+  height: 6px;
+  box-shadow: none;
+}
+
+.devchip-name {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.devchip-state {
+  color: var(--muted-2);
+  font-weight: 400;
+}
+
+@media (max-width: 1080px) {
+  .devchip-state {
+    display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .topbar-devchip {
+    display: none;
+  }
+}

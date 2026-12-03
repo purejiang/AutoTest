@@ -1,34 +1,63 @@
 <script setup lang="ts">
-// 镜像卡头部：设备下拉（含连接/刷新/断开）+ 旋转角 + 启动/停止/重连。
-// 菜单状态与 Escape/外部点击关闭都在组件内部，父组件只处理业务动作。
-import { ArrowDown, Check, Close, Link, Refresh, SwitchButton } from '@element-plus/icons-vue'
+// 镜像台单行头部（对齐 v0.3 mockup 42px）：
+// 左「设备状态点 + 名称 + serial + 实时镜像」，右「设备（窄窗）/ 显示 / 重连 / 断开」。
+// 设备切换只走左列（或 ≤1080 的设备抽屉）；显示菜单收纳四个高频特效开关 +
+// 预览特效、更多显示设置，以及从旧 toolbar 移进来的「请求关键帧 / 冻结检查」。
 import { onClickOutside, useEventListener } from '@vueuse/core'
-import { ElMessage, ElMessageBox } from 'element-plus'
 import { computed, ref } from 'vue'
 
-import { useDisconnectDevice } from '@/api/devices'
 import type { Device } from '@/types/api'
+import SignalIcon from '@/components/SignalIcon.vue'
 
-const props = defineProps<{
-  serial: string
-  devices: Device[]
-  selectedDevice: Device | null
-  idle: boolean
-  starting: boolean
-}>()
+import type { DisplayPrefName } from '../mirror/lib/displayPrefs'
+
+const props = withDefaults(
+  defineProps<{
+    serial: string
+    selectedDevice: Device | null
+    idle: boolean
+    starting: boolean
+    streaming: boolean
+    frozen: boolean
+    hierarchyOpen: boolean
+    displayPrefs: Record<DisplayPrefName, boolean>
+    scriptEffect: boolean
+  }>(),
+  { selectedDevice: null },
+)
 
 const emit = defineEmits<{
-  'select-device': [serial: string]
-  'connect-device': []
-  'refresh-devices': []
-  'disconnect-device': [device: Device]
-  'toggle-mirror': []
+  'update-pref': [name: DisplayPrefName, value: boolean]
+  'update-script-effect': [value: boolean]
+  'preview-effects': []
+  'request-keyframe': []
+  'toggle-freeze': []
+  'open-settings': []
+  'open-device-drawer': []
   'refresh-mirror': []
+  'stop-mirror': []
 }>()
 
-const menuRef = ref<HTMLDivElement | null>(null)
-const menuOpen = ref(false)
-const disconnectMutation = useDisconnectDevice()
+const displayOpen = ref(false)
+const displayWrapRef = ref<HTMLDivElement | null>(null)
+const displayBtnRef = ref<HTMLButtonElement | null>(null)
+
+onClickOutside(displayWrapRef, () => {
+  displayOpen.value = false
+})
+useEventListener(window, 'keydown', (event: KeyboardEvent) => {
+  if (event.key !== 'Escape' || !displayOpen.value) return
+  event.stopPropagation()
+  displayOpen.value = false
+  displayBtnRef.value?.focus()
+})
+
+const DISPLAY_ROWS: ReadonlyArray<{ name: DisplayPrefName; label: string }> = [
+  { name: 'touchPosition', label: '显示触控位置' },
+  { name: 'touchRipple', label: '显示点击波纹' },
+  { name: 'swipeEffect', label: '显示滑动轨迹' },
+  { name: 'touchEffect', label: '显示长按脉冲' },
+]
 
 const deviceName = computed(() => {
   const device = props.selectedDevice
@@ -36,389 +65,361 @@ const deviceName = computed(() => {
   return [device.brand, device.model].filter(Boolean).join(' ') || device.serial
 })
 
-const deviceStateText = computed(() => {
+const deviceDot = computed(() => {
   const device = props.selectedDevice
-  if (!device) return '未选择'
-  if (device.busy) return `占用中 · ${device.busy_reason ?? '运行/录制'}`
-  if (device.state !== 'device') return device.state
-  return '在线'
+  if (!device || device.state !== 'device') return 'offline'
+  if (device.busy) return 'busy'
+  return 'online'
 })
 
-onClickOutside(menuRef, () => {
-  menuOpen.value = false
-})
-useEventListener(window, 'keydown', (event: KeyboardEvent) => {
-  if (event.key === 'Escape' && menuOpen.value) {
-    event.stopPropagation()
-    menuOpen.value = false
-  }
+const mirrorStateText = computed(() => {
+  if (props.streaming) return '实时镜像'
+  if (props.starting) return '启动中'
+  return props.idle ? '未启动' : '连接中'
 })
 
-function toggleMenu(): void {
-  menuOpen.value = !menuOpen.value
+function toggleDisplay(): void {
+  displayOpen.value = !displayOpen.value
 }
 
-function connectFromMenu(): void {
-  menuOpen.value = false
-  emit('connect-device')
+function updatePref(name: DisplayPrefName, value: boolean): void {
+  emit('update-pref', name, value)
 }
 
-function selectDevice(serial: string): void {
-  menuOpen.value = false
-  if (serial === props.serial) return
-  emit('select-device', serial)
+function previewEffects(): void {
+  emit('preview-effects')
 }
 
-function closeAndRefreshDevices(): void {
-  menuOpen.value = false
-  emit('refresh-devices')
+function openSettings(): void {
+  displayOpen.value = false
+  emit('open-settings')
 }
 
-async function disconnectCurrent(): Promise<void> {
-  menuOpen.value = false
-  const device = props.selectedDevice
-  if (!device) return
-  try {
-    await ElMessageBox.confirm(`断开 ${device.serial}？`, '断开网络设备', {
-      type: 'warning',
-      confirmButtonText: '断开',
-      cancelButtonText: '取消',
-    })
-  } catch {
-    return
-  }
-  try {
-    await disconnectMutation.mutateAsync(device.serial)
-    ElMessage.success(`已断开 ${device.serial}`)
-    emit('disconnect-device', device)
-    emit('refresh-devices')
-  } catch {
-    // 全局错误提示
-  }
+function requestKeyframe(): void {
+  displayOpen.value = false
+  emit('request-keyframe')
 }
 
-function toggleMirror(): void {
-  emit('toggle-mirror')
-}
-
-function refreshMirror(): void {
-  menuOpen.value = false
-  emit('refresh-mirror')
+function toggleFreeze(): void {
+  displayOpen.value = false
+  emit('toggle-freeze')
 }
 </script>
 
 <template>
-<header class="mirror-head">
-  <div ref="menuRef" class="device-dropdown">
+  <header class="mirror-head">
+    <div class="mh-device" :title="`${deviceName} · ${serial}`">
+      <span class="dot" :class="deviceDot" aria-hidden="true" />
+      <span class="mh-name">{{ deviceName }}</span>
+      <span class="mh-serial mono">{{ serial }}</span>
+      <span class="mh-tag" :class="{ 'is-live': streaming }">{{ mirrorStateText }}</span>
+    </div>
+
+    <span class="spacer" />
+
     <button
       type="button"
-      class="device-btn"
-      :aria-expanded="menuOpen"
-      aria-haspopup="menu"
-      @click="toggleMenu"
+      class="mh-btn dev-drawer-btn"
+      title="选择设备"
+      @click="emit('open-device-drawer')"
     >
-      <span
-        class="dot"
-        :class="selectedDevice ? (selectedDevice.busy ? 'busy' : 'online') : 'offline'"
-      />
-      <span class="device-name">{{ deviceName }}</span>
-      <span class="device-serial">{{ serial }}</span>
-      <el-icon class="chev" :size="12"><ArrowDown /></el-icon>
+      <SignalIcon name="phone" :size="13" />
+      设备
     </button>
-    <div v-if="menuOpen" class="menu" role="menu">
-      <div class="menu-label">当前设备 · {{ deviceStateText }}</div>
+
+    <div ref="displayWrapRef" class="display-wrap">
       <button
-        v-for="device in devices"
-        :key="device.serial"
+        ref="displayBtnRef"
         type="button"
-        :class="['device-row', { active: device.serial === serial }]"
-        role="menuitem"
-        @click="selectDevice(device.serial)"
+        class="mh-btn"
+        :aria-expanded="displayOpen"
+        aria-haspopup="dialog"
+        @click="toggleDisplay"
       >
-        <span
-          class="dot"
-          :class="device.state === 'device' ? (device.busy ? 'busy' : 'online') : 'offline'"
-        />
-        <span class="device-row-main">
-          <strong>{{ [device.brand, device.model].filter(Boolean).join(' ') || device.serial }}</strong>
-          <small>{{ device.serial }} · {{ device.screen_width }}×{{ device.screen_height }}</small>
-        </span>
-        <el-icon v-if="device.serial === serial" class="row-check" :size="13"><Check /></el-icon>
+        <SignalIcon name="eye" :size="13" />
+        显示
       </button>
-      <div v-if="devices.length === 0" class="menu-empty">暂无在线设备</div>
-      <div class="menu-sep" />
-      <button type="button" class="menu-item" @click="connectFromMenu">
-        <el-icon><Link /></el-icon>连接设备…
-      </button>
-      <button type="button" class="menu-item" @click="closeAndRefreshDevices">
-        <el-icon><Refresh /></el-icon>刷新设备
-      </button>
-      <button
-        v-if="serial.includes(':')"
-        type="button"
-        class="menu-item danger"
-        @click="disconnectCurrent"
-      >
-        <el-icon><Close /></el-icon>断开当前网络设备
-      </button>
+
+      <div v-if="displayOpen" class="display-pop" role="dialog" aria-label="镜像显示">
+        <div class="dp-head">镜像显示</div>
+
+        <div v-for="row in DISPLAY_ROWS" :key="row.name" class="dp-row">
+          <span>{{ row.label }}</span>
+          <el-switch
+            :model-value="displayPrefs[row.name]"
+            size="small"
+            @update:model-value="updatePref(row.name, $event)"
+          />
+        </div>
+
+        <p class="dp-hint">完整设置见「设置 → 镜像与性能 → 触控与同步」。</p>
+
+        <button type="button" class="dp-btn" @click="previewEffects">
+          <SignalIcon name="play" :size="12" />
+          预览特效
+        </button>
+        <button type="button" class="dp-btn" @click="openSettings">更多显示设置</button>
+
+        <div class="dp-sep" />
+        <div class="dp-row">
+          <span>脚本触控回显</span>
+          <el-switch
+            :model-value="scriptEffect"
+            size="small"
+            @update:model-value="emit('update-script-effect', $event)"
+          />
+        </div>
+        <button
+          type="button"
+          class="dp-btn"
+          :disabled="!streaming"
+          @click="requestKeyframe"
+        >
+          请求关键帧
+        </button>
+        <button
+          type="button"
+          class="dp-btn"
+          :disabled="!streaming && !frozen"
+          @click="toggleFreeze"
+        >
+          {{ frozen ? '继续（取消冻结）' : '冻结检查' }}
+        </button>
+        <p v-if="hierarchyOpen" class="dp-hint">冻结后画面与层级来自同一快照。</p>
+      </div>
     </div>
-  </div>
 
-  <div v-if="selectedDevice?.rotation" class="mirror-meta">
-    <span class="hint">{{ selectedDevice.rotation }}°</span>
-  </div>
+    <button
+      type="button"
+      class="mh-btn"
+      title="重新连接镜像并刷新设备状态"
+      @click="emit('refresh-mirror')"
+    >
+      <SignalIcon name="refresh" :size="13" />
+      重连
+    </button>
 
-  <span class="spacer" />
-
-  <el-button
-    :type="idle ? 'primary' : 'danger'"
-    size="small"
-    :icon="SwitchButton"
-    :loading="starting"
-    @click="toggleMirror"
-  >
-    {{ idle ? '启动镜像' : '停止镜像' }}
-  </el-button>
-  <el-tooltip content="重新连接镜像并刷新设备状态" placement="bottom">
-    <el-button size="small" :icon="Refresh" circle @click="refreshMirror" />
-  </el-tooltip>
-</header></template>
+    <button
+      type="button"
+      class="mh-btn danger"
+      :disabled="idle || starting"
+      title="只断开镜像，不停止脚本运行"
+      @click="emit('stop-mirror')"
+    >
+      <SignalIcon name="x" :size="13" />
+      断开
+    </button>
+  </header>
+</template>
 
 <style scoped>
 .mirror-head {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 6px;
   flex: none;
-  min-height: 46px;
+  height: 42px;
   padding: 0 12px;
   border-bottom: 1px solid var(--line);
 }
 
-.device-dropdown {
-  position: relative;
-  flex: none;
-  max-width: min(330px, 48%);
-}
-
-.device-btn {
+.mh-device {
   display: flex;
   align-items: center;
   gap: 7px;
-  max-width: 100%;
-  height: 30px;
-  padding: 0 9px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--surface);
-  color: var(--ink);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.device-btn:hover {
-  background: var(--surface-2);
-}
-
-.device-btn .device-name {
   min-width: 0;
+}
+
+.mh-device .dot {
+  flex: none;
+}
+
+.mh-name {
   overflow: hidden;
+  color: var(--ink);
+  font-size: 12.5px;
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.device-btn .device-serial {
+.mh-serial {
   flex: none;
   color: var(--muted-2);
-  font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: 10px;
   white-space: nowrap;
 }
 
-.device-btn .chev {
+.mh-tag {
   flex: none;
-  color: var(--muted-2);
-}
-
-.menu {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
-  z-index: 70;
-  width: 310px;
-  max-width: min(360px, calc(100vw - 40px));
-  padding: 6px;
+  padding: 0 6px;
   border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface);
-  box-shadow: var(--shadow-md);
+  border-radius: 4px;
+  background: var(--panel-3);
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 17px;
+  white-space: nowrap;
 }
 
-.menu-label {
-  padding: 5px 8px 6px;
-  color: var(--muted-2);
-  font-size: 10.5px;
-}
-
-.device-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  width: 100%;
-  padding: 7px 8px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--ink);
-  text-align: left;
-  cursor: pointer;
-}
-
-.device-row:hover {
-  background: var(--surface-2);
-}
-
-.device-row.active {
+.mh-tag.is-live {
+  border-color: var(--accent-line);
   background: var(--accent-soft);
-}
-
-.device-row-main {
-  flex: 1;
-  min-width: 0;
-}
-
-.device-row-main strong {
-  display: block;
-  overflow: hidden;
-  font-size: 12px;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.device-row-main small {
-  display: block;
-  overflow: hidden;
-  color: var(--muted);
-  font-family: var(--mono);
-  font-size: 10.5px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.device-row .row-check {
-  flex: none;
-  margin-top: 2px;
   color: var(--accent);
-  opacity: 0;
 }
 
-.device-row.active .row-check {
-  opacity: 1;
+.spacer {
+  flex: 1;
 }
 
-.menu-empty {
-  padding: 8px;
-  color: var(--muted-2);
-  font-size: 11px;
-  text-align: center;
-}
-
-.menu-sep {
-  height: 1px;
-  margin: 5px 4px;
-  background: var(--line);
-}
-
-.menu-item {
-  display: flex;
+.mh-btn {
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  width: 100%;
-  height: 30px;
+  gap: 5px;
+  flex: none;
+  height: 26px;
   padding: 0 8px;
-  border: 0;
+  border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
-  color: var(--muted);
-  font-size: 12px;
-  text-align: left;
-  cursor: pointer;
-}
-
-.menu-item:hover {
-  background: var(--surface-2);
-  color: var(--ink);
-}
-
-.menu-item.danger {
-  color: var(--red);
-}
-
-.menu-item.danger:hover {
-  background: var(--red-soft);
-  color: var(--red);
-}
-
-.mirror-meta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: none;
   color: var(--muted);
   font-size: 11.5px;
   white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color var(--d1) var(--ease-out),
+    background var(--d1) var(--ease-out),
+    border-color var(--d1) var(--ease-out);
 }
 
-.mirror-meta .mono {
+.mh-btn:hover:not(:disabled) {
+  border-color: var(--line);
+  background: var(--panel-2);
   color: var(--ink);
 }
 
-.mirror-head > .spacer {
-  flex: 1;
+.mh-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
-@media (max-width: 900px) {
-  .device-dropdown {
-    max-width: min(300px, 60%);
+
+.mh-btn.danger:hover:not(:disabled) {
+  border-color: var(--fail);
+  background: var(--fail-soft);
+  color: var(--fail);
+}
+
+.dev-drawer-btn {
+  display: none;
+}
+
+.display-wrap {
+  position: relative;
+  flex: none;
+}
+
+.display-pop {
+  position: absolute;
+  top: 34px;
+  right: 0;
+  z-index: 70;
+  width: 252px;
+  padding: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--panel);
+  box-shadow: var(--shadow-2);
+}
+
+.dp-head {
+  color: var(--muted-2);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.dp-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 0;
+  border-top: 1px solid var(--line-soft);
+  color: var(--ink-2);
+  font-size: 11px;
+}
+
+.dp-head + .dp-row {
+  margin-top: 5px;
+}
+
+.dp-hint {
+  margin: 6px 0 7px;
+  color: var(--muted-2);
+  font-size: 9.5px;
+  line-height: 1.5;
+}
+
+.dp-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  height: 27px;
+  margin-top: 5px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.dp-btn:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--panel-2);
+  color: var(--ink);
+}
+
+.dp-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.dp-sep {
+  height: 1px;
+  margin: 8px 0 2px;
+  background: var(--line-soft);
+}
+
+@media (max-width: 1080px) {
+  .dev-drawer-btn {
+    display: inline-flex;
+  }
+
+  .mh-serial {
+    max-width: 120px;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 }
 
 @media (max-width: 640px) {
   .mirror-head {
-    min-height: 0;
-    padding: 6px 8px;
-    gap: 6px;
-    flex-wrap: wrap;
+    padding: 0 8px;
+    gap: 3px;
   }
 
-  .device-dropdown {
-    max-width: 100%;
-  }
-
-  .device-btn {
-    height: 28px;
-  }
-
-  .menu {
-    width: min(310px, calc(100vw - 96px));
-  }
-
-  .device-btn .device-serial {
+  .mh-tag,
+  .mh-serial {
     display: none;
   }
 
-  .mirror-meta {
-    order: 2;
-    font-size: 10.5px;
-  }
-
-  .mirror-head > .spacer {
-    display: none;
-  }
-
-  .mirror-head > .el-button:first-of-type {
-    margin-left: auto;
+  .mh-btn {
+    padding: 0 6px;
   }
 }
 </style>

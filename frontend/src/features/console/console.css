@@ -1174,7 +1174,8 @@
 }
 
 .console-devcol-body .console-devlist {
-  flex: 1;
+  /* 不靠 flex-grow 抢空间：今日概览用 margin-top:auto 贴底，设备多时列表自己收缩滚动。 */
+  flex: 0 1 auto;
   min-height: 0;
 }
 
@@ -1202,135 +1203,129 @@
   justify-content: center;
 }
 
-/* ------------------------------------------------------- 镜像 HUD（Phase 2） */
-/* HUD 永远在深色镜像台上，所以这里用固定的半透明深色，不跟主题切换。 */
+/* ------------------------------------------------------- 镜像 HUD（mockup） */
+/* 镜像台永远在深色区域，HUD 用固定半透明深色，不跟应用主题切换。 */
 .mirror-hud {
   position: absolute;
-  top: 10px;
+  top: 14px;
   z-index: 3;
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  height: 22px;
-  padding: 0 8px;
-  border-radius: 6px;
-  background: rgba(7, 8, 10, 0.62);
-  color: rgba(255, 255, 255, 0.86);
+  gap: 7px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 99px;
+  background: rgba(13, 17, 23, 0.74);
+  color: rgba(255, 255, 255, 0.58);
   font-family: var(--mono);
   font-size: 10px;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
   pointer-events: none;
-  backdrop-filter: blur(6px);
+  backdrop-filter: blur(12px);
 }
 
 .mirror-hud-left {
-  left: 10px;
+  left: 14px;
 }
 
 .mirror-hud-right {
-  right: 10px;
+  right: 14px;
+}
+
+.mirror-hud b {
+  color: rgba(255, 255, 255, 0.9);
+  font-weight: 500;
+}
+
+.mirror-hud .hsep {
+  width: 1px;
+  height: 9px;
+  background: rgba(255, 255, 255, 0.14);
 }
 
 .mirror-hud .dot {
   width: 5px;
   height: 5px;
   box-shadow: none;
+  background: var(--pass);
 }
 
 .mirror-touch-readout {
   position: absolute;
-  left: 10px;
-  bottom: 10px;
+  right: 14px;
+  bottom: 14px;
   z-index: 3;
-  padding: 2px 7px;
-  border-radius: 5px;
-  background: rgba(7, 8, 10, 0.62);
+  padding: 3px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 99px;
+  background: rgba(13, 17, 23, 0.74);
   color: rgba(255, 255, 255, 0.8);
   font-family: var(--mono);
   font-size: 10px;
   pointer-events: none;
+  backdrop-filter: blur(12px);
 }
 
-/* ------------------------------------------------------ 运行控制条（Phase 2） */
+/* ------------------------------------------------------ 运行控制条（mockup） */
+/* 叠在镜像台左下角；深色区域保留半透明裸色。 */
 .console-transport {
   position: absolute;
   left: 16px;
-  bottom: 44px;
+  bottom: 16px;
   z-index: 6;
   display: flex;
   align-items: center;
-  gap: 10px;
-  height: 32px;
+  gap: 2px;
+  height: 40px;
   max-width: calc(100% - 32px);
-  padding: 0 10px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 8px;
-  background: rgba(7, 8, 10, 0.78);
+  padding: 0 6px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 99px;
+  background: rgba(14, 18, 24, 0.9);
+  box-shadow: 0 24px 48px -18px rgba(0, 0, 0, 0.95);
   color: rgba(255, 255, 255, 0.9);
   font-family: var(--mono);
   font-size: 10px;
   white-space: nowrap;
   overflow: hidden;
-  backdrop-filter: blur(8px);
+  backdrop-filter: blur(16px);
 }
 
-.console-transport .tstate {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+.console-transport .tsep {
+  width: 1px;
+  height: 18px;
+  margin: 0 5px;
   flex: none;
-}
-
-.console-transport .tstate .dot {
-  width: 6px;
-  height: 6px;
-  box-shadow: none;
-}
-
-.console-transport .tstep {
-  flex: none;
-  color: rgba(255, 255, 255, 0.62);
-}
-
-.console-transport .tstep-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.console-transport .tbar {
-  flex: 1;
-  min-width: 40px;
-  height: 3px;
-  overflow: hidden;
-  border-radius: 2px;
-  background: rgba(255, 255, 255, 0.14);
-}
-
-.console-transport .tbar i {
-  display: block;
-  height: 100%;
-  border-radius: 2px;
-  background: var(--accent);
+  background: rgba(255, 255, 255, 0.1);
 }
 
 .console-transport .tbtn {
   display: grid;
   place-items: center;
-  width: 22px;
-  height: 22px;
+  width: 30px;
+  height: 30px;
   flex: none;
   padding: 0;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: 5px;
+  border: 0;
+  border-radius: 99px;
   background: transparent;
-  color: rgba(255, 255, 255, 0.86);
+  color: rgba(255, 255, 255, 0.62);
   cursor: pointer;
+  transition:
+    background var(--d1) var(--ease-out),
+    color var(--d1) var(--ease-out),
+    transform var(--d1) var(--ease-out);
 }
 
 .console-transport .tbtn:hover:not(:disabled) {
-  border-color: rgba(255, 255, 255, 0.34);
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+}
+
+.console-transport .tbtn:active:not(:disabled) {
+  transform: scale(0.93);
 }
 
 .console-transport .tbtn:disabled {
@@ -1338,7 +1333,293 @@
   cursor: not-allowed;
 }
 
-.console-transport .tbtn-stop:hover:not(:disabled) {
-  border-color: var(--fail);
+.console-transport .tbtn-primary {
+  background: var(--accent-fill);
+  color: #fff;
+}
+
+.console-transport .tbtn-primary:hover:not(:disabled) {
+  background: var(--accent-fill-hover);
+  color: #fff;
+}
+
+.console-transport .telapsed {
+  flex: none;
+  padding: 0 6px;
+  color: rgba(255, 255, 255, 0.85);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.console-transport .tstate {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  color: rgba(255, 255, 255, 0.55);
+  font-size: 10.5px;
+}
+
+.console-transport .tstate .dot {
+  width: 5px;
+  height: 5px;
+  box-shadow: none;
+}
+
+.console-transport .tstep {
+  flex: none;
+  padding: 0 6px;
+  color: rgba(255, 255, 255, 0.55);
+  font-size: 10.5px;
+}
+
+@media (max-width: 1240px) {
+  .console-transport .tstep-name {
+    display: none;
+  }
+}
+
+/* ================================================== v0.3 视觉对齐第二轮补充 */
+
+/* 设备行：右侧断开（仅网络设备）+ chevron；锁定时不可点 */
+.console-device[aria-disabled='true'] {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.dev-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.dev-disconnect {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted-2);
+  cursor: pointer;
+}
+
+.dev-disconnect:hover:not(:disabled) {
+  background: var(--fail-soft);
   color: var(--fail);
+}
+
+.dev-disconnect:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+/* 快捷脚本头：与设备头之间用细线分隔 */
+.console-quick-head {
+  height: 34px;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.console-quick-row .qico {
+  flex: none;
+  color: var(--muted-2);
+}
+
+.console-quick-row .qchev {
+  flex: none;
+  color: var(--muted-2);
+  opacity: 0.75;
+  transition: opacity var(--d1) var(--ease-out);
+}
+
+.console-quick-row:hover .qchev {
+  opacity: 0;
+}
+
+.console-quick-row .qplay {
+  opacity: 0;
+}
+
+.console-quick-row:hover .qplay {
+  opacity: 1;
+}
+
+/* 今日概览（DeviceColumn 底部） */
+.console-today .console-today-head .mono {
+  font-family: var(--mono);
+  font-size: 9.5px;
+}
+
+/* 控制面板 mode 切换：mockup 的 28px 高度与 12px 字号 */
+.console-mode-head .app-tabs__tab {
+  height: 28px;
+  font-size: 12px;
+}
+
+.console-mode-head .app-tabs {
+  background: var(--panel-3);
+}
+
+.console-mode-head .app-tabs__tab.active {
+  background: var(--panel-2);
+  color: var(--ink);
+}
+
+/* 手动面板：单列分区滚动容器 */
+.console-manual {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.console-manual .console-sect:last-child {
+  padding-bottom: 24px;
+}
+
+.console-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.console-field > span {
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.console-tool-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.console-tool-list .console-tool {
+  border-radius: 7px;
+}
+
+.console-manual-drawer-body {
+  height: 100%;
+  padding: 4px 14px 18px;
+  overflow-y: auto;
+}
+
+.console-manual-drawer-note {
+  margin: 0 0 8px;
+  color: var(--muted-2);
+  font-size: 10.5px;
+  line-height: 1.55;
+}
+
+.console-manual .console-rec-row {
+  margin-top: 4px;
+}
+
+/* 自动面板：AI 卡常驻底部 */
+.console-auto {
+  padding-bottom: 10px;
+}
+
+.console-auto-foot {
+  margin-top: auto;
+}
+
+.console-queue-item .tag {
+  height: 17px;
+  padding: 0 6px;
+  font-size: 9px;
+}
+
+.console-envline .dot {
+  width: 5px;
+  height: 5px;
+}
+
+.console-auto .console-runitem .rt {
+  color: var(--ink-2);
+  font-size: 11px;
+}
+
+/* ≤1080 设备抽屉（复用设备列） */
+.console-dev-drawer .el-drawer__body {
+  padding: 0;
+}
+
+.console-dev-drawer .console-devcol-body {
+  height: 100%;
+  background: var(--bg-2);
+}
+
+/* 小型文字按钮（队列「添加脚本 / 清空 / 编辑」等） */
+.console-icon-text-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10.5px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color var(--d1) var(--ease-out),
+    background var(--d1) var(--ease-out),
+    border-color var(--d1) var(--ease-out);
+}
+
+.console-icon-text-btn:hover:not(:disabled) {
+  border-color: var(--line);
+  background: var(--panel-2);
+  color: var(--ink);
+}
+
+.console-icon-text-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.console-queue-actions .queue-clear {
+  flex: none;
+  margin-left: 0;
+}
+
+/* 运行监控：状态图标与当前步 */
+.console-runmon-meta .spacer {
+  flex: 1;
+}
+
+.cs-state-ic.ok {
+  color: var(--pass);
+}
+
+.cs-state-ic.err {
+  color: var(--fail);
+}
+
+.cs-state-ic.warn {
+  color: var(--warn);
+}
+
+.console-runmon .console-pane-head .tag {
+  height: 18px;
+  padding: 0 6px;
+  font-size: 9.5px;
+}
+
+.console-runmon .console-pane-head {
+  padding-left: 14px;
+}
+
+.console-runmon-error {
+  flex: none;
+  margin: 0 10px 6px;
+  font-size: 10.5px;
 }

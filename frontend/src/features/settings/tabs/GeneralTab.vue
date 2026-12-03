@@ -1,110 +1,124 @@
 <script setup lang="ts">
-// 设置 → 通用：外观（本机偏好）+ 运行默认值（engine.*，新建脚本/运行参数初值）
-// + 访问与安全（访问令牌，改后需重启后端）。
+// 设置 → 通用：界面（主题/语言 + 本机界面偏好）、启动与连接、运行默认值。
+// 本机偏好统一走 localStorage（@/lib/localPrefs + usePersistentFlag），不写后端配置；
+// 紧凑表格 / 右栏默认展开由 AppLayout / console 消费同一组 key。
 import { ref } from 'vue'
 
+import { usePersistentFlag } from '@/composables/usePersistentFlag'
 import { useTheme, type ThemeChoice } from '@/composables/useTheme'
-import StatusTag from '@/components/StatusTag.vue'
+import { LOCAL_PREF_DEFAULTS, LOCAL_PREF_KEYS } from '@/lib/localPrefs'
+import AppTabs from '@/components/AppTabs.vue'
 
-import RestartHint from '../RestartHint.vue'
+import PrefRow from '../PrefRow.vue'
 import SettingField from '../SettingField.vue'
+import SettingsSection from '../SettingsSection.vue'
 import { useSettingsDraftContext } from '../useSettingsDraft'
 
 const { values, entriesFor, sourceOf, configFile, setValue, deleteOverride } = useSettingsDraftContext()
 
 const { theme, setTheme } = useTheme()
 
-const THEME_CHOICES = [
-  { value: 'light', label: '浅色', note: '当前工作区风格' },
-  { value: 'dark', label: '深色', note: '夜间 / 低光环境' },
-  { value: 'system', label: '跟随系统', note: '自动匹配系统外观' },
+const THEME_TABS = [
+  { key: 'light', label: '浅色' },
+  { key: 'dark', label: '深色' },
+  { key: 'system', label: '跟随系统' },
 ] as const
 
+function onThemeChange(key: string): void {
+  if (key === 'light' || key === 'dark' || key === 'system') setTheme(key as ThemeChoice)
+}
+
 const language = ref('zh-CN')
+const backendHost = typeof window === 'undefined' ? '—' : window.location.host
+
+const rightPanelExpanded = usePersistentFlag(
+  LOCAL_PREF_KEYS.rightPanelExpanded,
+  LOCAL_PREF_DEFAULTS.rightPanelExpanded,
+)
+const compactTable = usePersistentFlag(LOCAL_PREF_KEYS.compactTable, LOCAL_PREF_DEFAULTS.compactTable)
+const autoConnectLast = usePersistentFlag(
+  LOCAL_PREF_KEYS.autoConnectLast,
+  LOCAL_PREF_DEFAULTS.autoConnectLast,
+)
+const confirmBeforeLeave = usePersistentFlag(
+  LOCAL_PREF_KEYS.confirmBeforeLeave,
+  LOCAL_PREF_DEFAULTS.confirmBeforeLeave,
+)
 </script>
 
 <template>
   <div class="settings-pane">
-    <section class="card settings-card">
-      <div class="card-head">
-        <h2>外观</h2>
-        <span class="card-hint" title="切换只影响当前浏览器，不写入后端配置；顶部栏主题按钮与此同步。">
-          即时预览 · 仅本机
-        </span>
-      </div>
-      <div class="card-body">
-        <div class="theme-choices">
-          <button
-            v-for="choice in THEME_CHOICES"
-            :key="choice.value"
-            type="button"
-            class="theme-choice"
-            :class="{ active: theme === choice.value }"
-            :data-theme-choice="choice.value"
-            @click="setTheme(choice.value as ThemeChoice)"
-          >
-            <span class="theme-preview" aria-hidden="true">
-              <span class="tp-rail" />
-              <span class="tp-body" />
-            </span>
-            <strong>{{ choice.label }}</strong>
-            <small>{{ choice.note }}</small>
-          </button>
-        </div>
-        <div class="language-row">
-          <div class="field-label">
-            界面语言
-            <StatusTag tone="gray">仅简体中文</StatusTag>
-          </div>
-          <el-select v-model="language" size="small" class="language-select">
-            <el-option label="简体中文（zh-CN）" value="zh-CN" />
-            <el-option label="English（规划中）" value="en-US" disabled />
-          </el-select>
-          <div class="hint">完整中英双语需要抽取全站文案，放到后续版本；本版先保留入口。</div>
-        </div>
-      </div>
-    </section>
-
-    <section class="card settings-card">
-      <div class="card-head">
-        <h2>运行默认值</h2>
-        <span class="card-hint" title="只作为新建脚本与运行参数弹窗的初值；已有脚本单独保存自己的设置。">
-          新建脚本与运行参数弹窗的初值
-        </span>
-      </div>
-      <div class="card-body settings-rows">
-        <SettingField
-          v-for="entry in entriesFor('engine')"
-          :key="entry.key"
-          :entry="entry"
-          :model-value="values[entry.key]"
-          :source="sourceOf(entry)"
-          :readonly="entry.layer === 'bootstrap'"
-          :config-file="configFile"
-          @update:model-value="setValue(entry.key, $event)"
-          @clear="deleteOverride(entry)"
+    <SettingsSection title="界面" desc="外观与交互偏好，只影响当前浏览器。">
+      <PrefRow label="主题" hint="深色适合长时间盯设备；浅色适合投屏演示。">
+        <AppTabs
+          :model-value="theme"
+          :items="THEME_TABS"
+          variant="segmented"
+          aria-label="主题"
+          @update:model-value="onThemeChange"
         />
-      </div>
-    </section>
+      </PrefRow>
 
-    <section class="card settings-card">
-      <div class="card-head">
-        <h2>访问与安全</h2>
-        <RestartHint detail="访问令牌修改后需要重启后端；对外暴露服务时建议设置。" />
-      </div>
-      <div class="card-body settings-rows">
-        <SettingField
-          v-for="entry in entriesFor('security')"
-          :key="entry.key"
-          :entry="entry"
-          :model-value="values[entry.key]"
-          :source="sourceOf(entry)"
-          :readonly="entry.layer === 'bootstrap'"
-          :config-file="configFile"
-          @update:model-value="setValue(entry.key, $event)"
-          @clear="deleteOverride(entry)"
+      <PrefRow label="界面语言" hint="当前版本仅提供简体中文。">
+        <el-select v-model="language" size="small" style="width: 180px" aria-label="界面语言">
+          <el-option label="简体中文" value="zh-CN" />
+          <el-option label="English（规划中）" value="en-US" disabled />
+        </el-select>
+      </PrefRow>
+
+      <PrefRow label="右侧面板默认展开" hint="进入控制台时保持手动控制面板可见。">
+        <el-switch v-model="rightPanelExpanded" size="small" aria-label="右侧面板默认展开" />
+      </PrefRow>
+
+      <PrefRow label="紧凑表格" hint="表格行高从 48px 收到 40px，一屏多看 4 行。">
+        <el-switch v-model="compactTable" size="small" aria-label="紧凑表格" />
+      </PrefRow>
+    </SettingsSection>
+
+    <SettingsSection title="启动与连接" desc="打开应用时的自动行为。">
+      <PrefRow label="自动连接上次设备" hint="启动后自动选中上次使用的设备。">
+        <el-switch v-model="autoConnectLast" size="small" aria-label="自动连接上次设备" />
+      </PrefRow>
+
+      <PrefRow label="关闭页面前确认" hint="运行中关闭页面先二次确认，避免误触中断执行。">
+        <el-switch v-model="confirmBeforeLeave" size="small" aria-label="关闭页面前确认" />
+      </PrefRow>
+
+      <PrefRow label="后端地址" hint="与前端同源，通常无需修改。">
+        <el-input
+          :model-value="backendHost"
+          readonly
+          size="small"
+          class="code-text"
+          aria-label="后端地址"
         />
-      </div>
-    </section>
+      </PrefRow>
+
+      <SettingField
+        v-for="entry in entriesFor('security')"
+        :key="entry.key"
+        :entry="entry"
+        :model-value="values[entry.key]"
+        :source="sourceOf(entry)"
+        :readonly="entry.layer === 'bootstrap'"
+        :config-file="configFile"
+        @update:model-value="setValue(entry.key, $event)"
+        @clear="deleteOverride(entry)"
+      />
+    </SettingsSection>
+
+    <SettingsSection title="运行默认值" desc="新建脚本与运行参数弹窗的初始值；已有脚本不受影响。">
+      <SettingField
+        v-for="entry in entriesFor('engine')"
+        :key="entry.key"
+        :entry="entry"
+        :model-value="values[entry.key]"
+        :source="sourceOf(entry)"
+        :readonly="entry.layer === 'bootstrap'"
+        :config-file="configFile"
+        @update:model-value="setValue(entry.key, $event)"
+        @clear="deleteOverride(entry)"
+      />
+    </SettingsSection>
   </div>
 </template>

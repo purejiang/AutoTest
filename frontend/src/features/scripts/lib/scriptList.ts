@@ -100,3 +100,175 @@ export function averageDurationsByScript(
   }
   return result
 }
+// ---------------------------------------------------------------- 运行结果筛选（chips）
+// 与 mockup 一致：全部 / 成功 / 部分通过 / 失败 / 草稿；只看脚本最近一次运行。
+// 「草稿」= 从未运行（后端没有脚本级 draft 状态字段）；运行中的脚本只归入「全部」。
+export type ScriptRunResultFilter = 'all' | 'success' | 'partial' | 'failed' | 'draft'
+
+export const SCRIPT_RUN_RESULT_FILTERS: ReadonlyArray<{
+  value: ScriptRunResultFilter
+  label: string
+}> = [
+  { value: 'all', label: '全部' },
+  { value: 'success', label: '成功' },
+  { value: 'partial', label: '部分通过' },
+  { value: 'failed', label: '失败' },
+  { value: 'draft', label: '草稿' },
+]
+
+type LastRunLike = { status?: string | null } | null | undefined
+
+/** 最近一次运行归一到一个结果桶；运行中/排队中返回 null（只属于「全部」）。 */
+export function scriptRunResultBucket(
+  lastRun: LastRunLike,
+): Exclude<ScriptRunResultFilter, 'all'> | null {
+  if (!lastRun) return 'draft'
+  switch (lastRun.status) {
+    case 'done':
+      return 'success'
+    case 'partial':
+      return 'partial'
+    case 'failed':
+    case 'stopped':
+    case 'stopping':
+    case 'error':
+      return 'failed'
+    default:
+      return null
+  }
+}
+
+/** 当前页脚本按运行结果过滤；不修改入参。 */
+export function filterScriptsByRunResult<T extends { last_run?: LastRunLike }>(
+  scripts: readonly T[],
+  filter: ScriptRunResultFilter,
+): T[] {
+  if (filter === 'all') return [...scripts]
+  return scripts.filter((script) => scriptRunResultBucket(script.last_run) === filter)
+}
+
+/** 各结果 chip 的数量（当前页）。 */
+export function runResultCounts(
+  scripts: readonly { last_run?: LastRunLike }[],
+): Record<ScriptRunResultFilter, number> {
+  const counts: Record<ScriptRunResultFilter, number> = {
+    all: scripts.length,
+    success: 0,
+    partial: 0,
+    failed: 0,
+    draft: 0,
+  }
+  for (const script of scripts) {
+    const bucket = scriptRunResultBucket(script.last_run)
+    if (bucket) counts[bucket] += 1
+  }
+  return counts
+}
+
+// ---------------------------------------------------------------- 列表/页头格式化
+/** 最近运行时间：今天 09:42 / 昨天 18:02 / 11-30 20:10（与 mockup 一致）。 */
+export function formatRunTimestamp(
+  value: string | null | undefined,
+  now: Date = new Date(),
+): string {
+  if (!value) return '—'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '—'
+  const pad = (input: number): string => String(input).padStart(2, '0')
+  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  const timestamp = date.getTime()
+  const diffMinutes = Math.floor((now.getTime() - timestamp) / 60_000)
+  if (diffMinutes >= 0 && diffMinutes < 60) {
+    return diffMinutes <= 0 ? '刚刚' : `${diffMinutes} 分钟前`
+  }
+  if (timestamp >= startOfToday) return `今天 ${time}`
+  if (timestamp >= startOfToday - 24 * 60 * 60 * 1000) return `昨天 ${time}`
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${time}`
+}
+
+/** 平均耗时：52s / 2m 18s / 1h 02m（mockup 的紧凑写法，不带空格）。 */
+export function formatDurationShort(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || !Number.isFinite(Number(ms))) return '—'
+  const total = Math.max(0, Math.round(Number(ms)))
+  if (total < 1000) return `${total}ms`
+  const seconds = Math.round(total / 1000)
+  if (seconds < 60) return `${seconds}s`
+  const mins = Math.floor(seconds / 60)
+  const rest = seconds % 60
+  if (mins < 60) return `${mins}m ${String(rest).padStart(2, '0')}s`
+  const hours = Math.floor(mins / 60)
+  return `${hours}h ${String(mins % 60).padStart(2, '0')}m`
+}
+
+// ---------------------------------------------------------------- 页头聚合（当前页/最近样本）
+/** 当前页脚本平均步骤数（四舍五入；空列表为 0）。 */
+export function averageStepCount(scripts: readonly ScriptMetaSource[]): number {
+  if (scripts.length === 0) return 0
+  const total = scripts.reduce((sum, script) => sum + scriptStepCount(script), 0)
+  return Math.round(total / scripts.length)
+}
+
+type RunTimestampLike = { created_at?: string | null; started_at?: string | null }
+
+/** 最近运行样本里「今天」的次数（用于页头 meta，样本不足时只是最近记录里的今日数）。 */
+export function countRunsToday(runs: readonly RunTimestampLike[], now: Date = new Date()): number {
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  const endOfToday = startOfToday + 24 * 60 * 60 * 1000
+  let count = 0
+  for (const run of runs) {
+    const raw = run.created_at ?? run.started_at
+    if (!raw) continue
+    const timestamp = new Date(raw).getTime()
+    if (Number.isNaN(timestamp)) continue
+    if (timestamp >= startOfToday && timestamp < endOfToday) count += 1
+  }
+  return count
+}
+
+/** 通过率（%）：只统计已结束的运行，done 记通过；没有已结束运行时返回 null。 */
+export function runPassRate(
+  runs: readonly { status?: string | null }[],
+): number | null {
+  let passed = 0
+  let finished = 0
+  for (const run of runs) {
+    if (run.status === 'done' || run.status === 'partial' || run.status === 'failed' || run.status === 'stopped') {
+      finished += 1
+      if (run.status === 'done') passed += 1
+    }
+  }
+  if (finished === 0) return null
+  return Math.round((passed / finished) * 100)
+}
+
+// ---------------------------------------------------------------- 子脚本联动提示
+type StepLike = {
+  type?: string | null
+  params?: { script_id?: unknown } | null
+}
+
+/**
+ * 表格下方的 warning hint：当前页里第一个「引用子脚本」的父子关系。
+ * 子脚本不在当前页时退回显示 id（不 PS 名称）。
+ */
+export function findSubScriptReferenceHint(
+  scripts: readonly {
+    id: string
+    name?: string | null
+    data?: { steps?: unknown[] | null } | null
+  }[],
+): string | null {
+  const nameById = new Map(scripts.map((script) => [script.id, script.name || script.id]))
+  for (const parent of scripts) {
+    const steps = Array.isArray(parent.data?.steps) ? (parent.data.steps as StepLike[]) : []
+    for (const step of steps) {
+      if (!step || step.type !== 'sub_script') continue
+      const childId = typeof step.params?.script_id === 'string' ? step.params.script_id : ''
+      if (!childId) continue
+      const childName = nameById.get(childId) ?? childId
+      return `「${parent.name || parent.id}」引用了子脚本「${childName}」，修改子脚本会同时影响父脚本的步骤数。`
+    }
+  }
+  return null
+}

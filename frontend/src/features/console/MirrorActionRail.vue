@@ -1,20 +1,11 @@
 <script setup lang="ts">
-// 镜像右侧快捷键栏：返回/桌面/最近/截图 + 更多系统按键。
-import {
-  Back,
-  Bell,
-  Camera,
-  ChatDotRound,
-  Delete,
-  Grid,
-  HomeFilled,
-  Menu as MenuIcon,
-  MoreFilled,
-  Promotion,
-  TurnOff,
-} from '@element-plus/icons-vue'
+// 镜像右侧贴边动作条（设备系统操作唯一入口）：返回 / 桌面 / 最近 / 截图 / 更多。
+// 更多里保留全部系统键能力（菜单/通知/音量±/电源/回车/删除/旋转），图标统一用 SignalIcon。
 import { onClickOutside, useEventListener } from '@vueuse/core'
 import { ref } from 'vue'
+
+import SignalIcon from '@/components/SignalIcon.vue'
+import type { SignalIconName } from '@/components/icons'
 
 defineProps<{ locked: boolean }>()
 const emit = defineEmits<{
@@ -22,27 +13,35 @@ const emit = defineEmits<{
   screenshot: []
 }>()
 
-const MORE_KEYS = [
-  { key: 'menu', label: '菜单', icon: MenuIcon },
-  { key: 'notification', label: '通知', icon: Bell },
-  { key: 'volume_up', label: '音量+', icon: Promotion },
-  { key: 'volume_down', label: '音量−', icon: Promotion },
-  { key: 'power', label: '电源', icon: TurnOff },
-  { key: 'enter', label: '回车', icon: ChatDotRound },
-  { key: 'delete', label: '删除', icon: Delete },
+interface MoreKey {
+  key: string
+  label: string
+  icon: SignalIconName
+}
+
+const MORE_KEYS: MoreKey[] = [
+  { key: 'menu', label: '菜单', icon: 'layers' },
+  { key: 'notification', label: '通知', icon: 'alert' },
+  { key: 'volume_up', label: '音量 +', icon: 'volume' },
+  { key: 'volume_down', label: '音量 −', icon: 'volume' },
+  { key: 'power', label: '电源', icon: 'power' },
+  { key: 'rotate', label: '旋转', icon: 'rotate' },
+  { key: 'enter', label: '回车', icon: 'keyboard' },
+  { key: 'delete', label: '删除', icon: 'trash' },
 ]
 
 const menuRef = ref<HTMLDivElement | null>(null)
+const moreBtnRef = ref<HTMLButtonElement | null>(null)
 const menuOpen = ref(false)
 
 onClickOutside(menuRef, () => {
   menuOpen.value = false
 })
 useEventListener(window, 'keydown', (event: KeyboardEvent) => {
-  if (event.key === 'Escape' && menuOpen.value) {
-    event.stopPropagation()
-    menuOpen.value = false
-  }
+  if (event.key !== 'Escape' || !menuOpen.value) return
+  event.stopPropagation()
+  menuOpen.value = false
+  moreBtnRef.value?.focus()
 })
 
 function pickKey(key: string): void {
@@ -52,78 +51,75 @@ function pickKey(key: string): void {
 </script>
 
 <template>
-<aside class="action-rail">
-  <button
-    type="button"
-    class="rail-btn"
-    title="返回"
-    :disabled="locked"
-    @click="emit('key', 'back')"
-  >
-    <el-icon :size="16"><Back /></el-icon><span>返回</span>
-  </button>
-  <button
-    type="button"
-    class="rail-btn"
-    title="桌面"
-    :disabled="locked"
-    @click="emit('key', 'home')"
-  >
-    <el-icon :size="16"><HomeFilled /></el-icon><span>桌面</span>
-  </button>
-  <button
-    type="button"
-    class="rail-btn"
-    title="最近任务"
-    :disabled="locked"
-    @click="emit('key', 'recents')"
-  >
-    <el-icon :size="16"><Grid /></el-icon><span>最近</span>
-  </button>
-  <button type="button" class="rail-btn accent" title="截图" @click="emit('screenshot')">
-    <el-icon :size="16"><Camera /></el-icon><span>截图</span>
-  </button>
-  <div class="rail-divider" />
-  <div ref="menuRef" class="more-wrap">
-    <button
-      type="button"
-      class="rail-btn"
-      :aria-expanded="menuOpen"
-      title="更多系统按键"
-      :disabled="locked"
-      @click="menuOpen = !menuOpen"
-    >
-      <el-icon :size="16"><MoreFilled /></el-icon><span>更多</span>
+  <aside class="action-rail" aria-label="设备系统快捷键">
+    <button type="button" class="rail-btn" aria-label="返回" title="返回" :disabled="locked" @click="emit('key', 'back')">
+      <SignalIcon name="arrow-left" :size="17" />
+      <span>返回</span>
     </button>
-    <div v-if="menuOpen" class="more-menu">
-      <div class="more-title">系统按键</div>
-      <div class="more-grid">
+    <button type="button" class="rail-btn" aria-label="桌面" title="桌面" :disabled="locked" @click="emit('key', 'home')">
+      <SignalIcon name="home" :size="17" />
+      <span>桌面</span>
+    </button>
+    <button type="button" class="rail-btn" aria-label="最近任务" title="最近任务" :disabled="locked" @click="emit('key', 'recents')">
+      <SignalIcon name="grid" :size="17" />
+      <span>最近</span>
+    </button>
+    <button type="button" class="rail-btn accent" aria-label="截图" title="截图" @click="emit('screenshot')">
+      <SignalIcon name="camera" :size="17" />
+      <span>截图</span>
+    </button>
+    <div class="rail-divider" />
+    <div ref="menuRef" class="more-wrap">
+      <button
+        ref="moreBtnRef"
+        type="button"
+        class="rail-btn"
+        aria-label="更多系统按键"
+        aria-haspopup="menu"
+        :aria-expanded="menuOpen"
+        title="更多系统按键"
+        :disabled="locked"
+        @click="menuOpen = !menuOpen"
+      >
+        <SignalIcon name="more" :size="17" />
+        <span>更多</span>
+      </button>
+      <div v-if="menuOpen" class="more-menu" role="menu" aria-label="系统按键">
+        <div class="more-title">系统按键</div>
         <button
           v-for="item in MORE_KEYS"
           :key="item.key"
           type="button"
-          class="more-key"
+          class="more-item"
+          role="menuitem"
           @click="pickKey(item.key)"
         >
-          <el-icon :size="15"><component :is="item.icon" /></el-icon>
+          <SignalIcon :name="item.icon" :size="14" />
           {{ item.label }}
         </button>
       </div>
     </div>
-  </div>
-</aside></template>
+  </aside>
+</template>
 
 <style scoped>
+/* 动作条永远在最深的镜像台上，保留半透明裸色（不跟应用主题切换）。 */
 .action-rail {
-  position: relative;
+  position: absolute;
+  top: 50%;
+  right: 16px;
+  z-index: 5;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 3px;
-  overflow: visible;
-  padding: 8px 0;
-  border-left: 1px solid #232b36;
-  background: #111820;
+  gap: 2px;
+  width: 52px;
+  padding: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 13px;
+  background: rgba(17, 21, 28, 0.86);
+  box-shadow: 0 24px 50px -20px rgba(0, 0, 0, 0.95);
+  backdrop-filter: blur(16px);
+  transform: translateY(-50%);
 }
 
 .rail-btn {
@@ -132,21 +128,31 @@ function pickKey(key: string): void {
   align-items: center;
   justify-content: center;
   gap: 3px;
-  width: 46px;
-  height: 43px;
+  width: 100%;
+  height: 46px;
   padding: 0;
   border: 0;
-  border-radius: 7px;
+  border-radius: 8px;
   background: transparent;
-  color: #8494a8;
+  color: rgba(255, 255, 255, 0.66);
   font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
   line-height: 1;
   cursor: pointer;
+  transition:
+    background var(--d1) var(--ease-out),
+    color var(--d1) var(--ease-out),
+    transform var(--d1) var(--ease-out);
 }
 
 .rail-btn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.07);
-  color: #f0f6ff;
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+
+.rail-btn:active:not(:disabled) {
+  transform: scale(0.95);
 }
 
 .rail-btn:disabled {
@@ -155,80 +161,83 @@ function pickKey(key: string): void {
 }
 
 .rail-btn.accent {
-  color: #7fb0ff;
+  color: var(--accent);
+}
+
+.rail-btn.accent:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent-hover);
 }
 
 .rail-divider {
   width: 24px;
   height: 1px;
-  margin: 3px 0;
-  background: #293342;
+  margin: 2px auto;
+  background: rgba(255, 255, 255, 0.1);
 }
 
 .more-wrap {
   position: relative;
+  width: 100%;
 }
 
 .more-menu {
   position: absolute;
   right: calc(100% + 8px);
   bottom: 0;
-  z-index: 45;
-  width: 238px;
-  padding: 8px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: var(--surface);
-  box-shadow: var(--shadow-md);
+  z-index: 6;
+  width: 150px;
+  padding: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  background: rgba(20, 25, 32, 0.96);
+  box-shadow: 0 20px 44px -14px rgba(0, 0, 0, 0.95);
+  backdrop-filter: blur(16px);
 }
 
 .more-title {
-  padding: 3px 4px 6px;
-  color: var(--muted-2);
-  font-size: 10px;
-}
-
-.more-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 4px;
-}
-
-.more-key {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  height: 43px;
-  padding: 0;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--surface);
-  color: var(--muted);
+  padding: 5px 8px 6px;
+  color: rgba(255, 255, 255, 0.42);
+  font-family: var(--mono);
   font-size: 9.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.more-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.76);
+  font-size: 11.5px;
+  text-align: left;
   cursor: pointer;
 }
 
-.more-key:hover {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent);
+.more-item:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
 }
+
 @media (max-width: 640px) {
   .action-rail {
-    padding: 6px 0;
+    right: 8px;
+    width: 48px;
   }
 
   .rail-btn {
-    width: 42px;
-    height: 40px;
+    height: 42px;
     font-size: 9px;
   }
 
   .more-menu {
-    right: calc(100% + 5px);
-    width: 210px;
+    width: 136px;
   }
 }
 </style>

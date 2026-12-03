@@ -99,6 +99,15 @@ export function createStep(type: NodeType, existingIds: string[]): StepNode {
   }
 }
 
+/** 复制节点：分配新 id、名称追加「副本」，其余字段深拷贝（条件 / 重试 / 参数保持）。 */
+export function duplicateStep(step: StepNode, existingIds: string[]): StepNode {
+  const copy = JSON.parse(JSON.stringify(step)) as StepNode
+  copy.id = nextStepId(existingIds)
+  const label = NODE_TYPE_META[step.type]?.label ?? '节点'
+  copy.name = step.name ? `${step.name} 副本` : `${label}副本`
+  return copy
+}
+
 /** 供 UI 显式启用条件时使用。 */
 export function createWhen(): When {
   return createDefaultWhen()

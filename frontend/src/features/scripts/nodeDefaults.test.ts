@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest'
 
 import type { ScriptSettings } from '@/types/api'
 
+import { createDefaultWhen } from './lib/condition'
 import {
   DEFAULT_SCRIPT_SETTINGS,
   applyNewNodeDefaults,
   createStep,
+  duplicateStep,
   normalizeDraft,
 } from './nodeDefaults'
 
@@ -79,5 +81,19 @@ describe('新建节点默认重跑安全性', () => {
     })
     expect(next.rerun_safety).toBe('destructive')
     expect(step.rerun_safety).toBe('safe') // 不修改原对象
+  })
+})
+
+
+describe('duplicateStep', () => {
+  it('分配新 id、名称加副本，并深拷贝条件/参数', () => {
+    const step = createStep('click', [])
+    step.when = createDefaultWhen()
+    const copy = duplicateStep(step, ['s1'])
+    expect(copy.id).toBe('s2')
+    expect(copy.name).toContain('副本')
+    expect(copy.when).not.toBe(step.when)
+    expect(copy.when).toEqual(step.when)
+    expect(step.id).toBe('s1')
   })
 })

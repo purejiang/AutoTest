@@ -1,17 +1,18 @@
 <script setup lang="ts">
-// 镜像画质卡：三档预设（缩放 + 长边上限 + 码率）+「自定义」；预设只决定画质，
-// 选中时卡片上直接显示取值，详细配置只在「自定义」模式展开。
-// 帧率与画质正交，始终单独可调（下拉，0 = 不限，跟随设备刷新率）。
-// 实际分辨率由后端在镜像启动时按设备长边计算。
+// 镜像画质卡（v0.3 分区样式）：画质预设 + 两列表单行。
+// 预设只批量填三项画质（缩放/长边上限/码率），帧率与裁剪独立；改写仍只改设置草稿，
+// 由设置页统一 PUT /api/settings（不新增后端 key）。
 import { RefreshLeft } from '@element-plus/icons-vue'
 import { computed, onMounted, ref } from 'vue'
 
 import type { SettingEntry } from '@/types/api'
 import { numberOrNull, settingSourceMeta } from '@/lib/format'
-import HelpTip from '@/components/HelpTip.vue'
 import Notice from '@/components/Notice.vue'
 import StatusTag from '@/components/StatusTag.vue'
-import RestartHint from './RestartHint.vue'
+import AppTabs from '@/components/AppTabs.vue'
+
+import PrefRow from './PrefRow.vue'
+import SettingsSection from './SettingsSection.vue'
 import {
   bitrateToMbps,
   detectMirrorPreset,
@@ -39,17 +40,11 @@ const emit = defineEmits<{
   clear: [key: string]
 }>()
 
-// 预设 = 只打包“画质”（分辨率 + 码率），不打包帧率：
-//   - 分辨率/码率决定清晰度与带宽，是“画质档位”；
-//   - 帧率决定跟手程度，与画质正交（scrcpy 自己的 --max-fps 默认就是 0 = 不限）。
-// 所以任何预设都可以单独把帧率设成 0；调帧率不会让预设变成“自定义”。
-// 取值为纯逻辑（含批量填 draft 的 patch），见 ./lib/mirrorPresets.ts（可单测）。
-
 const scaleIsNative = computed(() => Number(props.values['scrcpy.scale']) >= 100)
 const fpsIsUnlimited = computed(() => Number(props.values['scrcpy.max_fps']) === 0)
 
-// 本机显示器刷新率（rAF 采样 ~0.5s）：60Hz 屏幕上“不限帧率”会让设备按 120Hz 推流，
-// 解码量翻倍却一帧都显示不出来——这是浏览器端最常见的无谓开销。
+// 本机显示器刷新率（rAF 采样 ~0.5s）：60Hz 屏幕上「不限帧率」会让设备按 120Hz 推流，
+// 解码量翻倍却一帧都显示不出来——提示一个够用的上限。
 const displayHz = ref<number | null>(null)
 onMounted(() => {
   if (typeof requestAnimationFrame !== 'function' || typeof performance === 'undefined') return
@@ -67,69 +62,37 @@ onMounted(() => {
   requestAnimationFrame(tick)
 })
 
-/** 60Hz 屏幕 + 不限帧率 = 解码量白白翻倍，提示一个够用的上限。 */
 const fpsOverkill = computed(() => {
   if (!fpsIsUnlimited.value || displayHz.value === null) return null
   if (displayHz.value > 75) return null
   return displayHz.value
 })
 
-const mirrorPreset = computed<string>(() => detectMirrorPreset(props.values))
-
-// 预设模式 / 自定义模式：点「自定义」后详细配置才展开；即使之后数值又恰好等于某个预设，
-// 也保持展开（customPinned），否则用户刚改的输入框会突然消失。
-const customPinned = ref(false)
-const activeMirrorPreset = computed(() =>
-  customPinned.value || mirrorPreset.value === 'custom' ? 'custom' : mirrorPreset.value,
-)
-const showDetail = computed(() => activeMirrorPreset.value === 'custom')
-
-function selectCustom(): void {
-  customPinned.value = true
-}
+const mirrorPreset = computed(() => detectMirrorPreset(props.values))
 
 function applyPreset(preset: MirrorPreset): void {
-  customPinned.value = false
-  // 预设只是把画质键批量填进草稿（仍由页面统一 PUT /api/settings），逐项触发 change。
+  // 预设只是把画质键批量填进草稿，逐项触发 change；
   for (const [key, value] of Object.entries(presetPatch(preset.value))) emit('change', key, value)
 }
 
-/** 帧率与预设解耦：这里只改 scrcpy.max_fps，画质档位保持不变。 */
 function applyFps(fps: number): void {
   emit('change', 'scrcpy.max_fps', fps)
 }
 
-// 帧率改成下拉：0 = 不限是 scrcpy 默认，也是“跟手”的关键；其余是常见屏幕刷新率。
-// 配置/历史值不在列表里时仍作为一个「当前」选项列出，下拉不会把已有设置悄悄改掉。
-const FPS_PICKS = [
-  { value: 0, label: '不限（0）' },
-  { value: 30, label: '30 fps' },
-  { value: 45, label: '45 fps' },
-  { value: 60, label: '60 fps' },
-  { value: 90, label: '90 fps' },
-  { value: 120, label: '120 fps' },
-  { value: 144, label: '144 fps' },
-] as const
+// 帧率选项：0 = 不限（scrcpy 默认，也是「跟手」的关键）；常见刷新率做成分段选择。
+// 配置/历史值不在列表里时仍作为「当前」项列出，不会把已有设置悄悄改掉。
+const FPS_PICKS = [0, 30, 60, 90, 120] as const
 
 const fpsOptions = computed<Array<{ value: number; label: string }>>(() => {
-  const options: Array<{ value: number; label: string }> = FPS_PICKS.map((option) => ({
-    value: option.value,
-    label: option.label,
+  const options: Array<{ value: number; label: string }> = FPS_PICKS.map((value) => ({
+    value,
+    label: value === 0 ? '不限' : String(value),
   }))
   const current = numeric('scrcpy.max_fps')
   if (current !== null && !options.some((option) => option.value === current)) {
-    options.push({ value: current, label: `${current} fps（当前）` })
+    options.push({ value: current, label: `${current}` })
   }
   return options
-})
-
-// 「自定义」卡片显示当前生效的缩放/码率（选中时），未选中时只提示可手动调整。
-const customDetail = computed(() => {
-  if (!showDetail.value) return '手动调整'
-  const scale = numeric('scrcpy.scale')
-  const bitrate = bitrateMbps.value
-  const parts = [scale === null ? null : `${scale}%`, bitrate === null ? null : `${bitrate}Mbps`]
-  return parts.filter(Boolean).join(' · ') || '手动调整'
 })
 
 function numeric(key: string): number | null {
@@ -143,7 +106,6 @@ function updateNumber(key: string, value: number | null | undefined): void {
   emit('change', key, num)
 }
 
-// 码率对用户按 Mbps 展示，对后端仍存 bps，避免新增 key（换算见 lib/mirrorPresets）。
 const bitrateMbps = computed<number | null>(() => bitrateToMbps(numeric('scrcpy.video_bit_rate')))
 
 function updateBitrate(value: number | null | undefined): void {
@@ -151,19 +113,6 @@ function updateBitrate(value: number | null | undefined): void {
   if (bps === null) return
   emit('change', 'scrcpy.video_bit_rate', bps)
 }
-
-// 当前组合一览：把四个数字拼成一句话，避免用户对着一堆输入框猜“现在到底跑什么”。
-const summary = computed(() => {
-  const scale = Number(props.values['scrcpy.scale'])
-  const fps = Number(props.values['scrcpy.max_fps'])
-  const bitrate = bitrateMbps.value
-  const parts = [
-    Number.isFinite(scale) ? `${scale}%` : null,
-    Number.isFinite(fps) ? (fps === 0 ? '帧率不限' : `${fps}fps`) : null,
-    bitrate === null ? null : `${bitrate}Mbps`,
-  ].filter(Boolean)
-  return parts.join(' · ')
-})
 
 function cropValue(): string {
   const value = props.values['scrcpy.crop']
@@ -197,8 +146,8 @@ function hasDefault(key: string): boolean {
 function defaultLabel(key: string): string {
   const value = props.schema[key]?.default
   if (key === 'scrcpy.video_bit_rate') {
-    const bps = Number(value)
-    return Number.isFinite(bps) ? `${Math.round((bps / 1_000_000) * 10) / 10} Mbps` : '—'
+    const mbps = bitrateToMbps(value)
+    return mbps === null ? '—' : `${mbps} Mbps`
   }
   if (value === undefined || value === null || value === '') {
     return key === 'scrcpy.crop' ? '不裁剪' : '—'
@@ -208,129 +157,51 @@ function defaultLabel(key: string): string {
 </script>
 
 <template>
-  <section class="card mirror-config-card">
-    <div class="card-head">
-      <h2>显示与性能</h2>
-      <RestartHint
-        target="镜像"
-        detail="预设按设备长边比例缩放，再受长边上限约束；实际分辨率在镜像启动时按设备计算。保存后需停止并重新启动镜像。"
-      />
+  <SettingsSection title="显示与性能" desc="影响镜像画面质量与资源占用；保存后需停止并重新启动镜像。">
+    <template #actions>
       <StatusTag tone="blue">scrcpy {{ serverVersion || '—' }}</StatusTag>
-    </div>
-    <div class="card-body">
-      <div class="preset-grid">
+    </template>
+
+    <PrefRow label="画质预设" hint="预设只改画质（缩放/长边上限/码率）；帧率、裁剪独立可调。">
+      <template #meta>
+        <StatusTag v-if="mirrorPreset === 'custom'" tone="gray">自定义</StatusTag>
+      </template>
+      <div class="preset-pills" role="group" aria-label="画质预设">
         <button
           v-for="preset in MIRROR_PRESETS"
           :key="preset.value"
           type="button"
-          class="preset"
-          :class="{ active: activeMirrorPreset === preset.value }"
+          class="preset-pill"
+          :class="{ active: mirrorPreset === preset.value }"
           :disabled="disabled"
+          :title="`${preset.detail} · ${preset.note}`"
           @click="applyPreset(preset)"
         >
-          <span class="preset-name">
-            {{ preset.label }}
-            <StatusTag v-if="preset.recommended" tone="green">默认</StatusTag>
-          </span>
-          <span class="preset-detail">{{ preset.detail }}</span>
-          <span class="preset-note">{{ preset.note }}</span>
+          {{ preset.label }}
         </button>
-        <button
-          type="button"
-          class="preset"
-          :class="{ active: activeMirrorPreset === 'custom' }"
-          :disabled="disabled"
-          @click="selectCustom"
+      </div>
+    </PrefRow>
+
+    <PrefRow label="按设备缩放" hint="按设备长边百分比缩放，不放大；100% 使用原生分辨率。">
+      <template #meta>
+        <StatusTag
+          v-if="sourceOf('scrcpy.scale') !== 'default'"
+          :tone="sourceMeta('scrcpy.scale').tone"
+          :title="sourceTitle('scrcpy.scale')"
         >
-          <span class="preset-name">自定义</span>
-          <span class="preset-detail">{{ customDetail }}</span>
-          <span class="preset-note">逐项调整画质参数</span>
-        </button>
-      </div>
-
-      <div class="preset-hint">
-        <strong>预设</strong>只决定画质；<strong>帧率</strong>独立可调，任何模式下都能单独设。
-        <HelpTip
-          text="100% 使用设备原生分辨率；低于 100% 按设备长边比例缩放并受长边上限约束；实际分辨率在镜像启动时计算，不放大。"
-        />
-      </div>
-
-      <div v-if="summary" class="mirror-summary">
-        <span>当前：{{ summary }}</span>
-        <span v-if="showDetail" class="mirror-summary-tag">自定义画质</span>
-      </div>
-
-      <div class="field fps-row">
-        <span class="field-label">
-          帧率（fps）
-          <StatusTag
-            v-if="sourceOf('scrcpy.max_fps') !== 'default'"
-            :tone="sourceMeta('scrcpy.max_fps').tone"
-            :title="sourceTitle('scrcpy.max_fps')"
-          >
-            {{ sourceMeta('scrcpy.max_fps').label }}
-          </StatusTag>
-          <el-button
-            v-if="sourceOf('scrcpy.max_fps') === 'file'"
-            size="small"
-            text
-            :icon="RefreshLeft"
-            title="从配置文件移除该项，回到默认值"
-            @click="emit('clear', 'scrcpy.max_fps')"
-          />
-        </span>
-        <el-select
-          :model-value="numeric('scrcpy.max_fps') ?? 0"
+          {{ sourceMeta('scrcpy.scale').label }}
+        </StatusTag>
+        <el-button
+          v-if="sourceOf('scrcpy.scale') === 'file'"
           size="small"
-          style="width: 100%"
-          :disabled="disabled"
-          @update:model-value="applyFps(Number($event))"
-        >
-          <el-option
-            v-for="option in fpsOptions"
-            :key="option.value"
-            :value="option.value"
-            :label="option.label"
-          />
-        </el-select>
-        <Notice
-          v-if="fpsOverkill !== null"
-          class="fps-warning"
-          severity="warning"
-          variant="compact"
-        >
-          本机约 {{ fpsOverkill }}Hz：0 会按设备刷新率推流，建议改成 {{ fpsOverkill }}。
-        </Notice>
-        <div v-else-if="fpsIsUnlimited" class="field-default">
-          0 = 跟随设备刷新率；画质预设不受影响
-        </div>
-        <div v-else-if="hasDefault('scrcpy.max_fps')" class="field-default">
-          默认：{{ defaultLabel('scrcpy.max_fps') }}（不限）
-        </div>
-      </div>
-
-      <div v-if="showDetail" class="custom-detail-head">自定义画质参数</div>
-
-      <div v-if="showDetail" class="field-grid">
-        <div class="field">
-          <span class="field-label">
-            按设备缩放（%）
-            <StatusTag
-              v-if="sourceOf('scrcpy.scale') !== 'default'"
-              :tone="sourceMeta('scrcpy.scale').tone"
-              :title="sourceTitle('scrcpy.scale')"
-            >
-              {{ sourceMeta('scrcpy.scale').label }}
-            </StatusTag>
-            <el-button
-              v-if="sourceOf('scrcpy.scale') === 'file'"
-              size="small"
-              text
-              :icon="RefreshLeft"
-              title="从配置文件移除该项，回到默认值"
-              @click="emit('clear', 'scrcpy.scale')"
-            />
-          </span>
+          text
+          :icon="RefreshLeft"
+          title="从配置文件移除该项，回到默认值"
+          @click="emit('clear', 'scrcpy.scale')"
+        />
+      </template>
+      <div class="mirror-control">
+        <div class="mirror-control-line">
           <el-input-number
             :model-value="numeric('scrcpy.scale')"
             size="small"
@@ -338,34 +209,38 @@ function defaultLabel(key: string): string {
             :max="limitOf('scrcpy.scale', 'max', 100)"
             :step="5"
             controls-position="right"
-            style="width: 100%"
             :disabled="disabled"
+            aria-label="按设备缩放百分比"
             @update:model-value="updateNumber('scrcpy.scale', $event)"
           />
-          <div v-if="hasDefault('scrcpy.scale')" class="field-default">
-            默认：{{ defaultLabel('scrcpy.scale') }}
-          </div>
+          <span class="settings-unit">%</span>
         </div>
+        <div v-if="hasDefault('scrcpy.scale')" class="setting-default">
+          默认：{{ defaultLabel('scrcpy.scale') }}
+        </div>
+      </div>
+    </PrefRow>
 
-        <div class="field">
-          <span class="field-label">
-            长边上限（px）
-            <StatusTag
-              v-if="sourceOf('scrcpy.max_size') !== 'default'"
-              :tone="sourceMeta('scrcpy.max_size').tone"
-              :title="sourceTitle('scrcpy.max_size')"
-            >
-              {{ sourceMeta('scrcpy.max_size').label }}
-            </StatusTag>
-            <el-button
-              v-if="sourceOf('scrcpy.max_size') === 'file'"
-              size="small"
-              text
-              :icon="RefreshLeft"
-              title="从配置文件移除该项，回到默认值"
-              @click="emit('clear', 'scrcpy.max_size')"
-            />
-          </span>
+    <PrefRow label="长边上限" hint="缩放后的长边上限；100% 时按原生分辨率，不使用上限。">
+      <template #meta>
+        <StatusTag
+          v-if="sourceOf('scrcpy.max_size') !== 'default'"
+          :tone="sourceMeta('scrcpy.max_size').tone"
+          :title="sourceTitle('scrcpy.max_size')"
+        >
+          {{ sourceMeta('scrcpy.max_size').label }}
+        </StatusTag>
+        <el-button
+          v-if="sourceOf('scrcpy.max_size') === 'file'"
+          size="small"
+          text
+          :icon="RefreshLeft"
+          title="从配置文件移除该项，回到默认值"
+          @click="emit('clear', 'scrcpy.max_size')"
+        />
+      </template>
+      <div class="mirror-control">
+        <div class="mirror-control-line">
           <el-input-number
             :model-value="numeric('scrcpy.max_size')"
             size="small"
@@ -373,35 +248,70 @@ function defaultLabel(key: string): string {
             :max="limitOf('scrcpy.max_size', 'max', 4096)"
             :step="10"
             controls-position="right"
-            style="width: 100%"
             :disabled="disabled || scaleIsNative"
+            aria-label="镜像长边上限"
             @update:model-value="updateNumber('scrcpy.max_size', $event)"
           />
-          <div v-if="scaleIsNative" class="field-default">100% 时按原生分辨率，不使用上限</div>
-          <div v-else-if="hasDefault('scrcpy.max_size')" class="field-default">
-            默认：{{ defaultLabel('scrcpy.max_size') }}
-          </div>
+          <span class="settings-unit">px</span>
         </div>
+        <div v-if="hasDefault('scrcpy.max_size')" class="setting-default">
+          默认：{{ defaultLabel('scrcpy.max_size') }}
+        </div>
+      </div>
+    </PrefRow>
 
-        <div class="field">
-          <span class="field-label">
-            码率（Mbps）
-            <StatusTag
-              v-if="sourceOf('scrcpy.video_bit_rate') !== 'default'"
-              :tone="sourceMeta('scrcpy.video_bit_rate').tone"
-              :title="sourceTitle('scrcpy.video_bit_rate')"
-            >
-              {{ sourceMeta('scrcpy.video_bit_rate').label }}
-            </StatusTag>
-            <el-button
-              v-if="sourceOf('scrcpy.video_bit_rate') === 'file'"
-              size="small"
-              text
-              :icon="RefreshLeft"
-              title="从配置文件移除该项，回到默认值"
-              @click="emit('clear', 'scrcpy.video_bit_rate')"
-            />
-          </span>
+    <PrefRow label="帧率" hint="0 = 跟随设备刷新率；帧率与画质预设互不影响。">
+      <template #meta>
+        <StatusTag
+          v-if="sourceOf('scrcpy.max_fps') !== 'default'"
+          :tone="sourceMeta('scrcpy.max_fps').tone"
+          :title="sourceTitle('scrcpy.max_fps')"
+        >
+          {{ sourceMeta('scrcpy.max_fps').label }}
+        </StatusTag>
+        <el-button
+          v-if="sourceOf('scrcpy.max_fps') === 'file'"
+          size="small"
+          text
+          :icon="RefreshLeft"
+          title="从配置文件移除该项，回到默认值"
+          @click="emit('clear', 'scrcpy.max_fps')"
+        />
+      </template>
+      <div class="mirror-control">
+        <AppTabs
+          :model-value="String(numeric('scrcpy.max_fps') ?? 0)"
+          :items="fpsOptions.map((option) => ({ key: String(option.value), label: option.label }))"
+          variant="segmented"
+          aria-label="镜像帧率"
+          @update:model-value="applyFps(Number($event))"
+        />
+        <Notice v-if="fpsOverkill !== null" severity="warning" variant="compact" class="fps-warning">
+          本机约 {{ fpsOverkill }}Hz：0 会按设备刷新率推流，建议改成 {{ fpsOverkill }}。
+        </Notice>
+      </div>
+    </PrefRow>
+
+    <PrefRow label="视频码率" hint="越高越清晰，带宽占用越大；默认 10 Mbps。">
+      <template #meta>
+        <StatusTag
+          v-if="sourceOf('scrcpy.video_bit_rate') !== 'default'"
+          :tone="sourceMeta('scrcpy.video_bit_rate').tone"
+          :title="sourceTitle('scrcpy.video_bit_rate')"
+        >
+          {{ sourceMeta('scrcpy.video_bit_rate').label }}
+        </StatusTag>
+        <el-button
+          v-if="sourceOf('scrcpy.video_bit_rate') === 'file'"
+          size="small"
+          text
+          :icon="RefreshLeft"
+          title="从配置文件移除该项，回到默认值"
+          @click="emit('clear', 'scrcpy.video_bit_rate')"
+        />
+      </template>
+      <div class="mirror-control">
+        <div class="mirror-control-line">
           <el-input-number
             :model-value="bitrateMbps"
             size="small"
@@ -409,229 +319,122 @@ function defaultLabel(key: string): string {
             :max="limitOf('scrcpy.video_bit_rate', 'max', 32_000_000) / 1_000_000"
             :step="1"
             controls-position="right"
-            style="width: 100%"
             :disabled="disabled"
+            aria-label="视频码率"
             @update:model-value="updateBitrate"
           />
-          <div v-if="hasDefault('scrcpy.video_bit_rate')" class="field-default">
-            默认：{{ defaultLabel('scrcpy.video_bit_rate') }}
-          </div>
+          <span class="settings-unit">Mbps</span>
         </div>
-
-        <div class="field">
-          <span class="field-label">
-            裁剪（w:h:x:y）
-            <StatusTag
-              v-if="sourceOf('scrcpy.crop') !== 'default'"
-              :tone="sourceMeta('scrcpy.crop').tone"
-              :title="sourceTitle('scrcpy.crop')"
-            >
-              {{ sourceMeta('scrcpy.crop').label }}
-            </StatusTag>
-            <el-button
-              v-if="sourceOf('scrcpy.crop') === 'file'"
-              size="small"
-              text
-              :icon="RefreshLeft"
-              title="从配置文件移除该项，回到默认值"
-              @click="emit('clear', 'scrcpy.crop')"
-            />
-          </span>
-          <el-input
-            :model-value="cropValue()"
-            size="small"
-            clearable
-            placeholder="默认：不裁剪"
-            class="code-text"
-            :disabled="disabled"
-            @update:model-value="emit('change', 'scrcpy.crop', $event)"
-          />
-          <div v-if="hasDefault('scrcpy.crop')" class="field-default">
-            默认：{{ defaultLabel('scrcpy.crop') }}
-          </div>
+        <div v-if="hasDefault('scrcpy.video_bit_rate')" class="setting-default">
+          默认：{{ defaultLabel('scrcpy.video_bit_rate') }}
         </div>
       </div>
-    </div>
-  </section>
+    </PrefRow>
+
+    <PrefRow label="裁剪区域" hint="格式为 宽:高:x:y；留空不裁剪。">
+      <template #meta>
+        <StatusTag
+          v-if="sourceOf('scrcpy.crop') !== 'default'"
+          :tone="sourceMeta('scrcpy.crop').tone"
+          :title="sourceTitle('scrcpy.crop')"
+        >
+          {{ sourceMeta('scrcpy.crop').label }}
+        </StatusTag>
+        <el-button
+          v-if="sourceOf('scrcpy.crop') === 'file'"
+          size="small"
+          text
+          :icon="RefreshLeft"
+          title="从配置文件移除该项，回到默认值"
+          @click="emit('clear', 'scrcpy.crop')"
+        />
+      </template>
+      <el-input
+        :model-value="cropValue()"
+        size="small"
+        clearable
+        placeholder="默认：不裁剪"
+        class="code-text"
+        :disabled="disabled"
+        aria-label="裁剪区域"
+        @update:model-value="emit('change', 'scrcpy.crop', $event)"
+      />
+    </PrefRow>
+  </SettingsSection>
 </template>
 
 <style scoped>
-.mirror-config-card .card-body {
-  padding: 14px;
-}
-
-.preset-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.preset {
+.preset-pills {
   display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 10px;
+  align-items: center;
+  gap: 2px;
+  flex-wrap: wrap;
+}
+
+.preset-pill {
+  height: 24px;
+  padding: 0 9px;
   border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface);
-  color: var(--ink);
-  text-align: left;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  white-space: nowrap;
   cursor: pointer;
 }
 
-.preset:hover {
+.preset-pill:hover {
   border-color: var(--accent);
+  color: var(--ink);
 }
 
-.preset.active {
+.preset-pill.active {
   border-color: var(--accent);
   background: var(--accent-soft);
-  box-shadow: 0 0 0 2px var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
 }
 
-.preset:disabled {
+.preset-pill:disabled {
   cursor: not-allowed;
   opacity: 0.65;
 }
 
-.preset-name {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11.5px;
-  font-weight: 650;
-}
-
-.preset-detail {
-  color: var(--muted);
-  font-family: var(--mono);
-  font-size: 10px;
-}
-
-.preset-note {
-  color: var(--muted-2);
-  font-size: 10.5px;
-}
-
-.preset-hint {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  margin: 4px 0 8px;
-  color: var(--muted-2);
-  font-size: 11px;
-  line-height: 1.5;
-}
-
-.fps-warning {
-  grid-column: 1 / -1;
-}
-
-.preset-hint strong {
-  color: var(--muted);
-  font-weight: 600;
-}
-
-/* “当前：85% · 帧率不限 · 10Mbps” —— 让用户不必从四个输入框里拼出实际状态 */
-.mirror-summary {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0 0 10px;
-  padding: 5px 9px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--surface-2);
-  color: var(--ink);
-  font-family: var(--mono);
-  font-size: 10.5px;
-}
-
-.mirror-summary-tag {
-  padding: 0 5px;
-  border-radius: 4px;
-  background: var(--surface-3);
-  color: var(--muted-2);
-  font-family: var(--font);
-  font-size: 9.5px;
-}
-
-/* 帧率是独立项：始终可见（不受预设/自定义模式影响）。
-   标签在左、下拉在右，提示文案占满整行，避免一个下拉横跨整张卡片。 */
-.field.fps-row {
-  display: grid;
-  grid-template-columns: auto minmax(160px, 220px);
-  align-items: center;
-  gap: 6px 8px;
-  margin-bottom: 10px;
-}
-
-.field.fps-row .field-default {
-  grid-column: 1 / -1;
-}
-
-.custom-detail-head {
-  margin: 2px 0 8px;
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 600;
-}
-
-.field-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(168px, 1fr));
-  gap: 10px;
-}
-
-.field {
+.mirror-control {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  align-items: stretch;
+  gap: 3px;
+  width: 100%;
   min-width: 0;
 }
 
-.field-default {
+.mirror-control-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mirror-control-line :deep(.el-input-number) {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 帧率分段选择在 280px 控件列里右对齐，与原型一致 */
+.mirror-control :deep(.app-tabs) {
+  align-self: flex-end;
+}
+
+.fps-warning {
+  margin-top: 4px;
+}
+
+.setting-default {
   color: var(--muted-2);
   font-size: 10.5px;
   line-height: 1.4;
+  text-align: right;
   font-variant-numeric: tabular-nums;
-}
-
-.field-label {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 18px;
-  color: var(--muted);
-  font-size: 11px;
-  white-space: nowrap;
-}
-
-.field-label :deep(.tag) {
-  flex: none;
-}
-
-@media (max-width: 1400px) {
-  .preset-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 1200px) {
-  .field-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 900px) {
-  .preset-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
-@media (max-width: 640px) {
-  .field-grid {
-    grid-template-columns: 1fr;
-  }
 }
 </style>

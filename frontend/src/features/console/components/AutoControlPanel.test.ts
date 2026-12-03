@@ -46,19 +46,22 @@ const dialogStub = {
 function mountPanel(withItem = true) {
   const queue = useRunQueueStore()
   if (withItem) {
-    queue.add([{ scriptId: 's1', scriptName: '下单主流程', stepCount: 8 }])
+    queue.add([{ scriptId: 's1', scriptName: '下单主流程', stepCount: 8, variableCount: 2 }])
   }
   const runner = {
     queue,
     active: ref(false),
     starting: ref(false),
     canStart: computed(() => true),
+    startError: ref(null),
+    paused: ref(false),
+    currentStepLabel: computed(() => '第 1 / 8 步'),
     queueMode: false,
     startQueue: vi.fn(),
     stop: vi.fn(),
   }
   const wrapper = mount(AutoControlPanel, {
-    props: { serial: 'dev-1', deviceName: 'Pixel 8' },
+    props: { serial: 'dev-1', deviceName: 'Pixel 8', deviceOnline: true },
     global: {
       provide: { [CONSOLE_RUNNER_KEY as symbol]: runner },
       stubs: {
@@ -78,14 +81,17 @@ describe('AutoControlPanel', () => {
     setActivePinia(createPinia())
   })
 
-  it('renders queue items, counts and the selected item summary', () => {
+  it('renders queue items, meta and the mockup section titles', () => {
     const { wrapper } = mountPanel()
     expect(wrapper.text()).toContain('运行队列')
     expect(wrapper.text()).toContain('下单主流程')
-    expect(wrapper.text()).toContain('8 步')
-    expect(wrapper.text()).toContain('1 待运行')
+    expect(wrapper.text()).toContain('8 步 · 2 变量')
+    expect(wrapper.text()).toContain('待运行')
     expect(wrapper.text()).toContain('运行变量')
+    expect(wrapper.text()).toContain('最近运行')
     expect(wrapper.text()).toContain('AI 助手')
+    expect(wrapper.text()).toContain('即将上线')
+    expect(wrapper.text()).toContain('按添加顺序执行 · 失败即停')
   })
 
   it('starts the queue from the run button', async () => {
@@ -106,5 +112,11 @@ describe('AutoControlPanel', () => {
     const { wrapper } = mountPanel(false)
     expect(wrapper.text()).toContain('队列为空')
     expect(wrapper.text()).toContain('添加脚本')
+  })
+
+  it('renders the environment line with device and host', () => {
+    const { wrapper } = mountPanel()
+    expect(wrapper.text()).toContain('Pixel 8 · 在线')
+    expect(wrapper.find('.console-envline').exists()).toBe(true)
   })
 })

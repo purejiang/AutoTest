@@ -3,9 +3,15 @@ import { describe, expect, it } from 'vitest'
 import type { Recording } from '@/types/api'
 
 import {
+  recordingDateLabel,
+  recordingDurationShort,
   recordingDurationText,
   recordingKindCounts,
+  recordingPageMeta,
+  recordingResolution,
   recordingRowState,
+  recordingStatBuckets,
+  recordingTouchMergeText,
   videoFallbackNotice,
 } from './recordingState'
 
@@ -85,5 +91,65 @@ describe('recordingState', () => {
       videoFallbackNotice(recording({ meta: { video: { enabled: true, status: 'completed', segments: [] } } })),
     ).toBeNull()
     expect(videoFallbackNotice(recording())).toBeNull()
+  })
+})
+describe('recordingState · master-detail 摘要', () => {
+  it('formats short duration and friendly date labels', () => {
+    expect(recordingDurationShort(recording())).toBe('1m 04s')
+    expect(recordingDurationShort(recording({ status: 'recording' }))).toBe('进行中')
+    const now = new Date(2026, 11, 2, 12, 0).getTime()
+    expect(recordingDateLabel(new Date(2026, 11, 2, 4, 0).toISOString(), now)).toBe('今天 04:00')
+    expect(recordingDateLabel(new Date(2026, 11, 1, 4, 0).toISOString(), now)).toBe('昨天 04:00')
+    expect(recordingDateLabel(new Date(2026, 10, 30, 12, 40).toISOString(), now)).toBe('11-30 12:40')
+    expect(recordingDateLabel(null, now)).toBe('—')
+  })
+
+  it('buckets events into the four summary stats and keeps extras', () => {
+    const buckets = recordingStatBuckets([
+      { kind: 'tap' },
+      { kind: 'long_press' },
+      { kind: 'input' },
+      { kind: 'key' },
+      { kind: 'swipe' },
+      { kind: 'drag' },
+      { kind: 'wait' },
+      { kind: 'app' },
+    ])
+    expect(buckets.slice(0, 4)).toEqual([
+      { key: 'click', label: '点击', count: 2 },
+      { key: 'input', label: '输入', count: 2 },
+      { key: 'swipe', label: '滑动', count: 2 },
+      { key: 'wait', label: '等待', count: 1 },
+    ])
+    expect(buckets[4]).toEqual({ key: 'app', label: '应用', count: 1 })
+  })
+
+  it('describes touch merging / resolution / page meta', () => {
+    expect(recordingTouchMergeText([])).toBe('—')
+    expect(recordingTouchMergeText([{ kind: 'input' }, { kind: 'input' }, { kind: 'tap' }, { kind: 'input' }])).toBe(
+      '连续输入 3 条 · 合并为 2 段',
+    )
+
+    expect(
+      recordingResolution(
+        recording({ meta: { screen: [1080, 2400] } }),
+      ),
+    ).toBe('1080 × 2400')
+
+    const now = Date.parse('2026-12-02T12:00:00Z')
+    const meta = recordingPageMeta(
+      [
+        recording(),
+        recording({ id: 'rec_2', script_id: 'script-1', status: 'stopped' }),
+        recording({
+          id: 'rec_3',
+          created_at: '2026-01-01T00:00:00Z',
+          started_at: '2026-01-01T00:00:00Z',
+          ended_at: '2026-01-01T00:05:00Z',
+        }),
+      ],
+      now,
+    )
+    expect(meta).toBe('2 段草稿 · 最近 7 天录制 2 分钟 · 已转换 1 段')
   })
 })

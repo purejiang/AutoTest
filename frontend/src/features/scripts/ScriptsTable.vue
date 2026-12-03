@@ -4,20 +4,14 @@
 import { computed } from 'vue'
 import { CopyDocument, Delete, Document, Download } from '@element-plus/icons-vue'
 
-import {
-  formatDateTime,
-  formatDuration,
-  formatRelative,
-  runStatusMeta,
-  sourceMeta,
-} from '@/lib/format'
+import { formatDateTime, formatShortDateTime, runStatusMeta, sourceMeta } from '@/lib/format'
 import type { Script } from '@/types/api'
 import EmptyState from '@/components/EmptyState.vue'
 import HelpTip from '@/components/HelpTip.vue'
 import SignalIcon from '@/components/SignalIcon.vue'
 import StatusTag from '@/components/StatusTag.vue'
 
-import { scriptMetaText } from './lib/scriptList'
+import { formatDurationShort, formatRunTimestamp, scriptMetaText } from './lib/scriptList'
 
 const props = defineProps<{
   /** 当前页 + 来源筛选后的行。 */
@@ -25,10 +19,8 @@ const props = defineProps<{
   loading: boolean
   selectedIds: string[]
   averageDurations: Record<string, number>
-  /** 服务端搜索结果总数（不受来源筛选影响）。 */
+  /** 服务端搜索结果总数（搜索命中数，不受当前页筛选影响）。 */
   total: number
-  /** 当前页原始行数（来源筛选前），用于「本页显示 X / Y」。 */
-  pageRows: number
   page: number
   pageSize: number
   searchActive: boolean
@@ -98,7 +90,7 @@ function openOrigin(script: Script): void {
   <div class="card table-card">
     <div v-if="selectedIds.length > 0" class="batch-bar">
       <SignalIcon name="check" :size="13" />
-      <strong>已选 {{ selectedIds.length }} 项</strong>
+      <strong>已选择 {{ selectedIds.length }} 项</strong>
       <span class="small">批量运行会加入控制台队列</span>
       <span class="spacer" />
       <button class="batch-action" type="button" @click="emit('batch-run')">
@@ -165,7 +157,7 @@ function openOrigin(script: Script): void {
       <el-table-column label="名称" min-width="320">
         <template #default="{ row }">
           <div class="row-name-line">
-            <SignalIcon name="script" :size="13" class="row-doc" />
+            <span class="row-doc"><SignalIcon name="script" :size="13" /></span>
             <button type="button" class="cell-link row-name" @click.stop="emit('open-editor', row)">
               {{ row.name || row.id }}
             </button>
@@ -202,11 +194,11 @@ function openOrigin(script: Script): void {
             <StatusTag :tone="runStatusMeta(row.last_run.status).tone">
               {{ runStatusMeta(row.last_run.status).label }}
             </StatusTag>
-            <span class="row-time">
-              {{ formatRelative(row.last_run.started_at ?? row.last_run.created_at) }}
+            <span class="row-time num">
+              {{ formatRunTimestamp(row.last_run.started_at ?? row.last_run.created_at) }}
             </span>
           </button>
-          <span v-else class="muted small">从未运行</span>
+          <span v-else class="muted">尚未运行</span>
         </template>
       </el-table-column>
 
@@ -218,47 +210,48 @@ function openOrigin(script: Script): void {
           />
         </template>
         <template #default="{ row }">
-          <span v-if="averageDurations[row.id]" class="row-mono">
-            {{ formatDuration(averageDurations[row.id]) }}
+          <span v-if="averageDurations[row.id]" class="num row-average">
+            {{ formatDurationShort(averageDurations[row.id]) }}
           </span>
-          <span v-else class="muted small">—</span>
+          <span v-else class="num dim">—</span>
         </template>
       </el-table-column>
 
       <el-table-column label="修改时间" width="120">
         <template #default="{ row }">
-          <span class="row-time" :title="formatDateTime(row.updated_at)">
-            {{ formatRelative(row.updated_at) }}
+          <span class="num row-time" :title="formatDateTime(row.updated_at)">
+            {{ formatShortDateTime(row.updated_at) }}
           </span>
         </template>
       </el-table-column>
 
-      <el-table-column width="122" align="right">
+      <el-table-column label="操作" width="112" align="right">
         <template #default="{ row }">
           <div class="row-actions" @click.stop>
             <button
               type="button"
-              class="row-action row-action-run"
+              class="icon-btn row-action"
               title="运行（加入控制台队列）"
+              aria-label="运行"
               @click="emit('run-script', row)"
             >
-              <SignalIcon name="play" :size="11" /><span>运行</span>
+              <SignalIcon name="play" :size="14" />
             </button>
             <button
               type="button"
-              class="row-action"
+              class="icon-btn row-action"
               title="编辑"
               aria-label="编辑"
               @click="emit('open-editor', row)"
             >
-              <SignalIcon name="script" :size="13" />
+              <SignalIcon name="code" :size="14" />
             </button>
             <el-dropdown
               trigger="click"
               @command="(command: string) => emit('row-command', command, row)"
             >
-              <button type="button" class="row-action" title="更多" aria-label="更多操作">
-                <SignalIcon name="more" :size="13" />
+              <button type="button" class="icon-btn row-action" title="更多" aria-label="更多操作">
+                <SignalIcon name="more" :size="14" />
               </button>
               <template #dropdown>
                 <el-dropdown-menu>
@@ -311,12 +304,7 @@ function openOrigin(script: Script): void {
     </el-table>
 
     <div class="table-foot">
-      <span>
-        共 {{ total }} 个脚本
-        <template v-if="filterActive || searchActive">
-          · 本页显示 {{ scripts.length }} / {{ pageRows }}
-        </template>
-      </span>
+      <span>显示 {{ scripts.length }} / {{ total }} 个脚本</span>
       <el-pagination
         :current-page="page"
         :page-size="pageSize"
@@ -334,17 +322,27 @@ function openOrigin(script: Script): void {
 .row-name-line {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 10px;
   min-width: 0;
 }
 
 .row-doc {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
   flex: none;
-  color: var(--muted-2);
+  border-radius: 7px;
+  background: var(--panel-3);
+  color: var(--muted);
 }
 
 .row-name {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
+  color: var(--ink);
+  font-weight: 550;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -375,7 +373,8 @@ function openOrigin(script: Script): void {
   margin-top: 2px;
   overflow: hidden;
   color: var(--muted-2);
-  font-size: 10.5px;
+  font-family: var(--mono);
+  font-size: 9.5px;
   line-height: 1.35;
   white-space: nowrap;
 }
@@ -390,16 +389,23 @@ function openOrigin(script: Script): void {
   color: var(--line-2);
 }
 
-.row-mono {
-  color: var(--ink-2);
+.row-average {
+  color: var(--muted);
+}
+
+.num {
   font-family: var(--mono);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
 
+.dim {
+  color: var(--muted-2);
+}
+
 .row-time {
   overflow: hidden;
-  color: var(--muted);
+  color: var(--muted-2);
   font-size: 10.5px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -427,9 +433,10 @@ function openOrigin(script: Script): void {
 .row-actions {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 2px;
   opacity: 0;
-  transition: opacity 120ms ease-out;
+  transition: opacity 160ms var(--ease-out, ease-out);
 }
 
 .row-actions:focus-within {
@@ -437,42 +444,13 @@ function openOrigin(script: Script): void {
 }
 
 .row-action {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 24px;
-  padding: 0 5px;
-  border: 1px solid transparent;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--muted);
-  font-family: inherit;
-  font-size: 10.5px;
-  cursor: pointer;
+  width: 26px;
+  height: 26px;
 }
 
-.row-action:hover {
-  border-color: var(--line);
-  background: var(--surface-2);
-  color: var(--ink);
-}
-
-.row-action-run {
-  color: var(--accent);
-}
-
-.row-action-run:hover {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-  color: var(--accent-ink);
-}
-
-:deep(.el-table__row:hover .row-actions) {
+:deep(.el-table__row:hover .row-actions),
+:deep(.el-table__row:focus-within .row-actions) {
   opacity: 1;
-}
-
-:deep(.el-table__row.is-selected > td.el-table__cell) {
-  background: var(--accent-soft);
 }
 
 :deep(.el-table__row) {

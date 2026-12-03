@@ -1,6 +1,7 @@
 <script setup lang="ts">
-// 录制中会话态（/recorder/:id 且 status=recording/paused 时整页替换详情）：
-// 实时镜像 + REC 计时 + 事件流 + 暂停/继续/停止 + 标记自定义节点。
+// 录制中会话态（/recorder/:id 且 status=recording/paused 时整页接管）：
+// 对齐 mockup recorder-session：全屏舞台（实时镜像 + HUD）+ 右侧捕获事件面板 +
+// 顶栏 REC 计时 / 事件数 / 暂停 / 停止；「标记节点」把检查点暂存为自定义节点。
 // 镜像与手势 composable 只从 features/mirror 只读复用，不改 console/mirror。
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
@@ -14,10 +15,9 @@ import StatusTag from '@/components/StatusTag.vue'
 import CustomNodeDialog from './CustomNodeDialog.vue'
 import { useMirrorSession } from '@/features/mirror/composables/useMirrorSession'
 import { usePointerGestures } from '@/features/mirror/composables/usePointerGestures'
-import MirrorStatusLine from '@/features/mirror/components/MirrorStatusLine.vue'
 import MirrorStatusOverlay from '@/features/mirror/components/MirrorStatusOverlay.vue'
 import { mergeSessionTimeline, type CustomNodeDraft } from './lib/customNodes'
-import { eventCoordText, eventTargetText, recordingKindMeta } from './lib/eventDisplay'
+import { eventKindTag, recordingEventDescription } from './lib/eventDisplay'
 import { eventOffsetMs, formatOffsetClock } from './lib/timelineLink'
 import { videoFallbackNotice } from './lib/recordingState'
 import '@/features/mirror/mirror.css'
@@ -71,20 +71,11 @@ const elapsedMs = elapsed.elapsed
 const items = computed(() => mergeSessionTimeline(props.events, props.customNodes))
 const lastEventSeq = computed(() => (props.events.length > 0 ? props.events[props.events.length - 1]!.seq : null))
 const customCount = computed(() => props.customNodes.length)
+const currentRowIndex = computed(() => items.value.length - 1)
 
 function eventTimeText(event: RecordingEvent): string {
   const offset = eventOffsetMs(event.created_at, props.recording.started_at)
   return offset === null ? '—' : formatOffsetClock(offset)
-}
-
-function eventTitle(event: RecordingEvent): string {
-  const payload = (event.payload ?? {}) as RecordingEvent['payload']
-  const text = typeof payload.text === 'string' ? payload.text : ''
-  if (text) return `输入「${text}」`
-  const target = eventTargetText(event)
-  if (target !== '—') return target
-  const coord = eventCoordText(event)
-  return coord === '—' ? event.kind : coord
 }
 
 // ---------------------------------------------------------------- 实时镜像
@@ -115,8 +106,8 @@ const resolutionText = computed(() => {
 })
 const mirrorHint = computed(() => {
   if (isPaused.value) return '录制已暂停：不会追加事件；继续后从当前画面接着录。'
-  if (isPhysical.value) return '真机录制：直接在手机上操作，事件会自动记录；这里只做只读预览。'
-  return '在镜像中操作设备，事件会自动记录到右侧；停止后自动保存为草稿。'
+  if (isPhysical.value) return '真机录制：直接在手机上操作，事件会自动记录。'
+  return '在镜像中操作设备，事件会自动记录到右侧；标记可生成自定义节点。'
 })
 
 function handlePointerDown(event: PointerEvent): void {
@@ -138,6 +129,9 @@ function handleWindowPointerEnd(event: PointerEvent): void {
 function handlePointerRawUpdate(event: Event): void {
   gestures.handlers.onPointerRawUpdate(event as PointerEvent)
 }
+function handleWindowBlur(): void {
+  gestures.abortGesture()
+}
 
 watch(canvasRef, (canvas, previous) => {
   previous?.removeEventListener('pointerrawupdate', handlePointerRawUpdate)
@@ -147,11 +141,13 @@ watch(canvasRef, (canvas, previous) => {
 onMounted(() => {
   window.addEventListener('pointerup', handleWindowPointerEnd, true)
   window.addEventListener('pointercancel', handleWindowPointerEnd, true)
+  window.addEventListener('blur', handleWindowBlur)
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('pointerup', handleWindowPointerEnd, true)
   window.removeEventListener('pointercancel', handleWindowPointerEnd, true)
+  window.removeEventListener('blur', handleWindowBlur)
   canvasRef.value?.removeEventListener('pointerrawupdate', handlePointerRawUpdate)
 })
 
@@ -178,148 +174,140 @@ function addCustomNode(draft: CustomNodeDraft): void {
 </script>
 
 <template>
-  <div class="recording-session page-fill">
-    <header class="session-head">
-      <button type="button" class="session-back" aria-label="返回录制列表" @click="emit('back')">
+  <div class="recording-session" :class="{ 'is-paused': isPaused }">
+    <header class="rs-head">
+      <button type="button" class="rs-back" aria-label="返回录制列表" title="返回列表" @click="emit('back')">
         <SignalIcon name="arrow-left" :size="15" />
       </button>
-      <span class="rec-dot" :class="{ paused: isPaused }" aria-hidden="true" />
+      <span class="rs-live">
+        <span class="rs-dot" />
+        {{ isPaused ? '已暂停' : '录制中' }}
+      </span>
+      <strong class="rs-name" :title="recording.name || recording.id">{{ recording.name || recording.id }}</strong>
       <StatusTag :tone="statusMeta.tone">{{ statusMeta.label }}</StatusTag>
-      <strong class="session-name" :title="recording.name || recording.id">
-        {{ recording.name || recording.id }}
-      </strong>
-      <span class="session-device">{{ modeMeta.label }} · {{ recording.serial || '—' }}</span>
+      <span class="rs-meta">{{ modeMeta.label }} · {{ recording.serial || '—' }}</span>
       <span class="spacer" />
-      <span class="session-clock mono">{{ elapsedText }}</span>
-      <span class="session-count"><b>{{ eventCount }}</b> 事件</span>
+      <span class="rs-timer">{{ elapsedText }}</span>
+      <span class="rs-count">{{ eventCount }} 事件</span>
       <el-button v-if="isRecording" size="small" :loading="pausePending" @click="emit('pause')">
-        <SignalIcon name="pause" :size="13" />
+        <SignalIcon name="pause" :size="12" />
         暂停
       </el-button>
       <el-button v-else size="small" :loading="resumePending" @click="emit('resume')">
-        <SignalIcon name="play" :size="13" />
+        <SignalIcon name="play" :size="12" />
         继续
       </el-button>
       <el-button size="small" type="danger" :loading="stopPending" @click="emit('stop')">
-        <SignalIcon name="stop" :size="13" />
+        <SignalIcon name="stop" :size="12" />
         停止
       </el-button>
     </header>
 
-    <div class="session-meta">
-      <span :class="['rec-chip', { paused: isPaused }]">
-        <span class="rec-chip-dot" />
-        {{ isPaused ? 'PAUSED' : 'REC' }}
-      </span>
-      <span class="mono">{{ resolutionText }}</span>
-      <span v-if="mirror.hello.value?.codec" class="mono">{{ mirror.hello.value.codec }}</span>
-      <span v-if="mirror.stats.value.serverFps !== undefined && streaming" class="mono">
-        {{ mirror.stats.value.serverFps }} fps
-      </span>
-      <span class="spacer" />
-      <span v-if="liveHint" class="hint">{{ liveHint }}</span>
-      <StatusTag :tone="wsConnected ? 'green' : 'amber'" dot>{{ wsConnected ? '实时' : '轮询' }}</StatusTag>
-      <span class="mono">{{ recording.serial }}</span>
-    </div>
+    <div class="rs-body">
+      <section class="rs-stage" aria-label="实时镜像">
+        <div class="rs-hud">
+          <span class="rs-rec"><i />{{ isPaused ? 'PAUSED' : 'REC' }}</span>
+          <span>{{ resolutionText }}</span>
+          <template v-if="mirror.hello.value?.maxFps">
+            <span>· {{ mirror.hello.value.maxFps }} fps</span>
+          </template>
+          <template v-if="mirror.stats.value.serverFps !== undefined && streaming">
+            <span>· 实际 {{ mirror.stats.value.serverFps }} fps</span>
+          </template>
+        </div>
+        <div class="rs-hud rs-hud-r">
+          <span class="dot" :class="streaming ? 'live' : 'offline'" />
+          <span>{{ recording.serial || '未连接设备' }}</span>
+          <span v-if="liveHint">· {{ liveHint }}</span>
+        </div>
 
-    <Notice v-if="captureError" severity="danger" title="触摸采集中断">
-      {{ captureError }}（录制可能不完整，建议停止后重新创建。）
-    </Notice>
-    <Notice
-      v-else-if="fallbackNotice && fallbackNotice.severity !== 'info' && recording.status === 'recording'"
-      :severity="fallbackNotice.severity"
-      :title="fallbackNotice.title"
-      variant="compact"
-    >
-      {{ fallbackNotice.description }}
-    </Notice>
+        <canvas
+          ref="canvasRef"
+          class="mirror-canvas rs-canvas"
+          :class="{ 'is-readonly': isPhysical || isPaused }"
+          @pointerdown="handlePointerDown"
+          @pointermove="handlePointerMove"
+          @pointerup="handlePointerUp"
+          @pointercancel="handlePointerCancel"
+        />
 
-    <div class="session-body">
-      <section class="session-stage-wrap" aria-label="实时镜像">
-        <div class="session-stage">
-          <canvas
-            ref="canvasRef"
-            class="mirror-canvas session-canvas"
-            :class="{ 'is-readonly': isPhysical || isPaused }"
-            @pointerdown="handlePointerDown"
-            @pointermove="handlePointerMove"
-            @pointerup="handlePointerUp"
-            @pointercancel="handlePointerCancel"
-          />
-          <div v-if="streaming" class="session-hud session-hud-left">
-            <span :class="['rec-dot', { paused: isPaused }]" aria-hidden="true" />
-            {{ resolutionText }}
-            <template v-if="mirror.hello.value?.maxFps"> · {{ mirror.hello.value.maxFps }} fps</template>
+        <MirrorStatusOverlay
+          :status="mirror.status.value"
+          :error="mirror.error.value"
+          :hello="mirror.hello.value"
+          :has-frame="mirror.stats.value.decoded > 0"
+          @start="mirror.startMirror()"
+          @retry="mirror.reconnect()"
+        />
+
+        <div class="rs-alerts">
+          <Notice v-if="captureError" severity="danger" title="触摸采集中断" variant="compact">
+            {{ captureError }}（录制可能不完整，建议停止后重新创建。）
+          </Notice>
+          <Notice
+            v-else-if="fallbackNotice && fallbackNotice.severity !== 'info' && isRecording"
+            :severity="fallbackNotice.severity"
+            :title="fallbackNotice.title"
+            variant="compact"
+          >
+            {{ fallbackNotice.description }}
+          </Notice>
+          <div v-if="mirrorError || mirror.error.value" class="rs-error" role="alert">
+            {{ mirrorError ?? mirror.error.value }}
           </div>
-          <div v-if="streaming" class="session-hud session-hud-right">
-            <span class="dot" :class="streaming ? 'live' : 'offline'" />
-            {{ recording.serial }}
-          </div>
-          <MirrorStatusOverlay
-            :status="mirror.status.value"
-            :error="mirror.error.value"
-            :hello="mirror.hello.value"
-            :has-frame="mirror.stats.value.decoded > 0"
-            @start="mirror.startMirror()"
-            @retry="mirror.reconnect()"
-          />
         </div>
-        <div class="session-stage-foot">
-          <span class="hint">{{ mirrorHint }}</span>
-          <span class="spacer" />
-          <StatusTag :tone="streaming ? 'green' : 'gray'" dot>
-            {{ streaming ? '镜像中' : '镜像未连接' }}
-          </StatusTag>
-        </div>
-        <MirrorStatusLine :session="mirror" />
-        <div v-if="mirrorError || mirror.error.value" class="inline-error session-error" role="alert">
-          {{ mirrorError ?? mirror.error.value }}
-        </div>
-        <div v-if="mirrorError && !isPhysical" class="session-stage-note">可继续操作设备；事件记录与镜像连接互不影响。</div>
+
+        <div class="rs-hint">{{ mirrorHint }}</div>
       </section>
 
-      <aside class="session-events card" aria-label="捕获的事件">
-        <div class="card-head">
-          <h2>
-            捕获的事件
-            <span class="tag blue">{{ eventCount }}</span>
-          </h2>
+      <aside class="rs-panel" aria-label="捕获的事件">
+        <div class="rs-panel-head">
+          <span>捕获的事件</span>
+          <span class="rs-panel-count">{{ eventCount }}</span>
           <span class="spacer" />
-          <el-button size="small" text @click="openMark">
-            <SignalIcon name="plus" :size="13" />
+          <button type="button" class="rs-mark" @click="openMark">
+            <SignalIcon name="plus" :size="12" />
             标记节点
-          </el-button>
+          </button>
         </div>
-        <div ref="listRef" class="session-event-list">
-          <template v-for="(item, index) in items" :key="item.kind === 'event' ? `e${item.event.seq}` : item.draft.id">
-            <div v-if="item.kind === 'event'" class="session-event-row">
-              <span class="mono session-event-time">{{ eventTimeText(item.event) }}</span>
-              <StatusTag :tone="recordingKindMeta(item.event.kind || '').tone">
-                {{ recordingKindMeta(item.event.kind || '').label.split(' ')[0] }}
-              </StatusTag>
-              <span class="session-event-title" :title="eventTitle(item.event)">
-                {{ eventTitle(item.event) }}
-              </span>
+
+        <div ref="listRef" class="rs-events">
+          <template
+            v-for="(item, index) in items"
+            :key="item.kind === 'event' ? `e${item.event.seq}` : item.draft.id"
+          >
+            <div v-if="item.kind === 'event'" class="rs-ev" :class="{ 'is-current': index === currentRowIndex }">
+              <span class="rs-time">{{ eventTimeText(item.event) }}</span>
+              <div class="rs-ev-main">
+                <div class="rs-ev-line">
+                  <StatusTag :tone="eventKindTag(item.event.kind || '').tone">
+                    {{ eventKindTag(item.event.kind || '').tag }}
+                  </StatusTag>
+                  <span class="rs-desc">{{ recordingEventDescription(item.event) }}</span>
+                </div>
+                <div class="rs-target">{{ item.event.payload.text ?? '' }}</div>
+              </div>
             </div>
-            <div v-else class="session-event-row is-custom">
-              <span class="mono session-event-time">#{{ index + 1 }}</span>
-              <StatusTag tone="violet">CUSTOM</StatusTag>
-              <span class="session-event-title" :title="item.draft.name">
-                {{ item.draft.name }}
-                <small v-if="item.draft.target">{{ item.draft.target }}</small>
-              </span>
+            <div v-else class="rs-ev is-custom">
+              <span class="rs-time">#{{ item.draft.anchorSeq ?? '—' }}</span>
+              <div class="rs-ev-main">
+                <div class="rs-ev-line">
+                  <StatusTag tone="violet">CUSTOM</StatusTag>
+                  <span class="rs-desc">{{ item.draft.name }}</span>
+                </div>
+                <div class="rs-target">{{ item.draft.target || '—' }}</div>
+              </div>
             </div>
           </template>
-          <div v-if="items.length === 0" class="session-event-empty">
+          <div v-if="items.length === 0" class="rs-events-empty">
             等待第 1 个事件…在设备上操作后会自动记录。
           </div>
         </div>
-        <div class="session-event-foot">
-          <span class="hint">
-            停止后自动保存为草稿<template v-if="customCount > 0"> · 已标记 {{ customCount }} 个自定义节点</template>
-          </span>
+
+        <div class="rs-panel-foot">
+          <span>停止后自动保存为草稿<template v-if="customCount > 0"> · 已标记 {{ customCount }} 个自定义节点</template></span>
           <span class="spacer" />
-          <span class="hint mono">{{ formatElapsedClock(elapsedMs) }}</span>
+          <span class="mono">{{ formatElapsedClock(elapsedMs) }}</span>
         </div>
       </aside>
     </div>
@@ -329,25 +317,32 @@ function addCustomNode(draft: CustomNodeDraft): void {
 </template>
 
 <style scoped>
-/* 舞台/HUD 与镜像台一致始终深色（承载设备画面），这里的固定深色值不随主题切换；
-   其余面板/文字一律用 token。 */
+/* 会话态是固定全屏工作区（对齐 mockup）：舞台始终深色，其余用 token。 */
 .recording-session {
-  gap: 8px;
+  position: fixed;
+  z-index: 30;
+  top: var(--top);
+  right: 0;
+  bottom: var(--status);
+  left: var(--rail);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
 }
 
-.session-head {
+.rs-head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   flex: none;
   flex-wrap: wrap;
-  padding: 7px 11px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-lg);
+  height: 52px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--line);
   background: var(--panel);
 }
 
-.session-back {
+.rs-back {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -355,34 +350,47 @@ function addCustomNode(draft: CustomNodeDraft): void {
   height: 26px;
   padding: 0;
   border: 0;
-  border-radius: var(--r-sm);
+  border-radius: 6px;
   background: transparent;
   color: var(--muted);
   cursor: pointer;
 }
 
-.session-back:hover {
+.rs-back:hover {
   background: var(--panel-2);
   color: var(--ink);
 }
 
-.rec-dot {
-  width: 8px;
-  height: 8px;
-  flex: none;
+.rs-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--fail);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.is-paused .rs-live {
+  color: var(--warn);
+}
+
+.rs-dot {
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: var(--fail);
   box-shadow: 0 0 0 3px var(--fail-soft);
-  animation: rec-pulse 1.2s ease-in-out infinite;
+  animation: recPulse 1.4s ease-in-out infinite;
 }
 
-.rec-dot.paused {
+.is-paused .rs-dot {
+  animation: none;
+  opacity: 0.45;
   background: var(--warn);
   box-shadow: 0 0 0 3px var(--warn-soft);
-  animation: none;
 }
 
-@keyframes rec-pulse {
+@keyframes recPulse {
   0%,
   100% {
     opacity: 1;
@@ -392,288 +400,345 @@ function addCustomNode(draft: CustomNodeDraft): void {
   }
 }
 
-.session-name {
-  max-width: 300px;
+.rs-name {
+  max-width: 280px;
   overflow: hidden;
   color: var(--ink);
   font-size: 13px;
-  font-weight: 650;
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.session-device {
+.rs-meta {
   overflow: hidden;
-  color: var(--muted);
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.session-head .spacer {
-  flex: 1;
-}
-
-.session-clock {
-  color: var(--ink);
-  font-size: 19px;
-  font-variant-numeric: tabular-nums;
-  font-weight: 650;
-  letter-spacing: 0.5px;
-}
-
-.session-count {
-  color: var(--muted);
-  font-size: 11px;
-  white-space: nowrap;
-}
-
-.session-count b {
-  color: var(--ink);
-  font-family: var(--mono);
-}
-
-.session-meta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: none;
-  flex-wrap: wrap;
-  padding: 0 2px;
   color: var(--muted-2);
-  font-size: 10.5px;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.session-meta .mono {
-  font-variant-numeric: tabular-nums;
-}
-
-.session-meta .spacer {
+.rs-head .spacer {
   flex: 1;
 }
 
-.rec-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 18px;
-  padding: 0 7px;
-  border: 1px solid var(--fail-soft);
-  border-radius: 999px;
-  background: var(--fail-soft);
-  color: var(--fail);
+.rs-timer {
+  color: var(--ink);
   font-family: var(--mono);
-  font-size: 9.5px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
 }
 
-.rec-chip.paused {
-  border-color: var(--warn-soft);
-  background: var(--warn-soft);
-  color: var(--warn);
+.rs-count {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  white-space: nowrap;
 }
 
-.rec-chip-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: currentColor;
-  animation: rec-pulse 1.2s ease-in-out infinite;
-}
-
-.rec-chip.paused .rec-chip-dot {
-  animation: none;
-}
-
-.session-body {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(280px, 320px);
-  gap: 8px;
+.rs-body {
+  display: flex;
   flex: 1;
   min-height: 0;
 }
 
-.session-stage-wrap {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-  border: 1px solid #232b36;
-  border-radius: var(--r-lg);
-  background: var(--stage);
-}
-
-.session-stage {
+.rs-stage {
   position: relative;
   display: flex;
   flex: 1;
   align-items: center;
   justify-content: center;
-  min-height: 0;
+  min-width: 0;
   overflow: hidden;
-  background: radial-gradient(ellipse at 50% 18%, rgba(61, 78, 101, 0.2), transparent 60%), var(--stage);
+  background-color: var(--stage);
+  background-image: radial-gradient(var(--stage-grid) 1px, transparent 1px);
+  background-size: 16px 16px;
 }
 
-.session-canvas {
-  max-width: 100%;
+.rs-canvas {
   max-width: 100%;
   max-height: 100%;
 }
 
-.session-canvas.is-readonly {
+.rs-canvas.is-readonly {
   cursor: default;
 }
 
-.session-hud {
+.rs-hud {
   position: absolute;
-  top: 9px;
+  top: 14px;
+  left: 16px;
   z-index: 4;
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 6px;
-  height: 24px;
-  padding: 0 9px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 12px;
-  background: rgba(10, 14, 20, 0.92);
-  color: #f8fafc;
+  gap: 8px;
+  color: var(--muted);
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: 9.5px;
   pointer-events: none;
 }
 
-.session-hud-left {
-  left: 9px;
-}
-
-.session-hud-right {
-  right: 9px;
+.rs-hud-r {
+  right: 16px;
+  left: auto;
   max-width: 46%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.session-stage-foot {
-  display: flex;
+.rs-rec {
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  flex: none;
-  flex-wrap: wrap;
-  padding: 5px 10px;
-  border-top: 1px solid rgba(148, 163, 184, 0.16);
-  background: var(--stage);
+  gap: 6px;
+  color: var(--fail);
+  font-weight: 600;
 }
 
-.session-stage-foot .hint {
-  color: #8b9bb4;
+.rs-rec i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--fail);
+  animation: recPulse 1.4s ease-in-out infinite;
 }
 
-.session-stage .mirror-placeholder,
-.session-stage :deep(.mirror-placeholder) {
+.is-paused .rs-rec {
+  color: var(--warn);
+}
+
+.is-paused .rs-rec i {
+  animation: none;
+  background: var(--warn);
+}
+
+.rs-stage .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.rs-stage .dot.live {
+  background: var(--pass);
+  box-shadow: 0 0 0 3px var(--pass-soft);
+}
+
+.rs-stage .dot.offline {
+  background: var(--muted-2);
+}
+
+.rs-alerts {
+  position: absolute;
+  top: 40px;
+  left: 16px;
+  right: 16px;
+  z-index: 5;
+  display: flex;
+  max-width: 560px;
+  flex-direction: column;
+  gap: 5px;
+  pointer-events: none;
+}
+
+.rs-alerts :deep(.app-notice) {
+  pointer-events: auto;
+}
+
+.rs-error {
+  padding: 4px 8px;
+  border-radius: 5px;
+  background: rgba(10, 14, 20, 0.82);
+  color: #ff9a9a;
+  font-size: 10px;
+  pointer-events: auto;
+}
+
+.rs-hint {
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  z-index: 4;
+  color: var(--muted-2);
+  font-size: 10.5px;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.rs-stage :deep(.mirror-placeholder) {
   position: absolute;
   inset: 0;
+  z-index: 3;
 }
 
-.session-stage :deep(.mirror-statusline) {
-  flex: none;
-  padding: 0 10px;
-  border-top: 1px solid rgba(148, 163, 184, 0.12);
-  background: var(--stage);
-  color: #8b9bb4;
-}
-
-.session-error {
-  flex: none;
-  padding: 3px 10px 6px;
-  background: var(--stage);
-}
-
-.session-stage-note {
-  flex: none;
-  padding: 0 10px 6px;
-  background: var(--stage);
-  color: #8b9bb4;
-  font-size: 10px;
-}
-
-.session-events {
+.rs-panel {
   display: flex;
-  min-height: 0;
+  width: 340px;
+  flex: none;
   flex-direction: column;
+  min-height: 0;
+  border-left: 1px solid var(--line);
+  background: var(--panel);
 }
 
-.session-event-list {
+.rs-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+  height: 44px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.rs-panel-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--panel-3);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 9px;
+}
+
+.rs-panel-head .spacer {
+  flex: 1;
+}
+
+.rs-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.rs-mark:hover {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.rs-events {
   flex: 1;
   min-height: 0;
   overflow: auto;
+  padding: 2px 0;
 }
 
-.session-event-row {
-  display: grid;
-  grid-template-columns: 58px 52px minmax(0, 1fr);
-  align-items: start;
-  gap: 6px;
-  padding: 5px 9px;
+.rs-ev {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 14px;
   border-bottom: 1px solid var(--line-soft);
 }
 
-.session-event-row.is-custom {
+.rs-ev.is-current {
+  background: var(--accent-soft);
+}
+
+.rs-ev.is-custom {
   border-left: 2px solid var(--accent);
   background: var(--accent-soft);
 }
 
-.session-event-time {
-  color: var(--muted-2);
-  font-size: 9.5px;
+.rs-time {
+  width: 42px;
+  flex: none;
   padding-top: 1px;
+  color: var(--muted-2);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  text-align: right;
 }
 
-.session-event-title {
+.rs-ev-main {
+  display: flex;
   min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rs-ev-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.rs-desc {
   overflow: hidden;
-  color: var(--ink);
+  color: var(--ink-2);
   font-size: 11px;
-  line-height: 1.45;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.session-event-title small {
-  margin-left: 4px;
-  color: var(--muted);
+.rs-target {
+  overflow: hidden;
+  color: var(--muted-2);
   font-family: var(--mono);
-  font-size: 9.5px;
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.session-event-empty {
-  padding: 18px 12px;
+.rs-events-empty {
+  padding: 18px 14px;
   color: var(--muted-2);
   font-size: 11px;
   line-height: 1.6;
   text-align: center;
 }
 
-.session-event-foot {
+.rs-panel-foot {
   display: flex;
   align-items: center;
   gap: 6px;
   flex: none;
-  padding: 5px 9px;
-  border-top: 1px solid var(--line-soft);
-  background: var(--panel-2);
+  flex-wrap: wrap;
+  padding: 9px 14px;
+  border-top: 1px solid var(--line);
+  color: var(--muted-2);
+  font-size: 9.5px;
 }
 
-.session-event-foot .spacer {
+.rs-panel-foot .spacer {
   flex: 1;
 }
 
 @media (max-width: 1100px) {
-  .session-body {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(260px, 1fr) 220px;
+  .rs-body {
+    flex-direction: column;
+  }
+
+  .rs-panel {
+    width: 100%;
+    height: 220px;
+    border-top: 1px solid var(--line);
+    border-left: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rs-dot,
+  .rs-rec i {
+    animation: none;
   }
 }
 </style>

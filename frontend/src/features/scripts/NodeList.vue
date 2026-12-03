@@ -4,6 +4,7 @@ import { useDebounceFn } from '@vueuse/core'
 import { computed, onBeforeUnmount, ref } from 'vue'
 
 import type { NodeType, StepNode } from '@/types/api'
+import SignalIcon from '@/components/SignalIcon.vue'
 import StatusTag from '@/components/StatusTag.vue'
 
 import { NODE_TYPE_GROUPS, NODE_TYPE_META } from './nodeDefaults'
@@ -28,6 +29,7 @@ const emit = defineEmits<{
 
 const CLEAR_DATA_COMMAND = '__clear_data'
 
+const searchOpen = ref(false)
 const search = ref('')
 const filteredSearch = ref('')
 const updateFilter = useDebounceFn((value: string) => {
@@ -112,6 +114,12 @@ function clearSearch(): void {
   filteredSearch.value = ''
 }
 
+/** 收起搜索行时清空过滤，避免隐藏的过滤条件让列表“少了几步”。 */
+function toggleSearch(): void {
+  if (searchOpen.value) clearSearch()
+  searchOpen.value = !searchOpen.value
+}
+
 defineExpose({ clearSearch })
 
 // ---------------------------------------------------------------- 拖拽排序
@@ -191,33 +199,25 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="editor-col">
+  <div class="editor-col node-list-pane">
     <div class="editor-col-head">
-      <span class="title">节点 <span class="tag blue">{{ steps.length }}</span></span>
-      <el-dropdown trigger="click" @command="addNode">
-        <el-button size="small" type="primary" :icon="Plus">新增节点</el-button>
-        <template #dropdown>
-          <el-dropdown-menu class="node-add-menu">
-            <li class="node-add-group" role="presentation">快捷</li>
-            <el-dropdown-item :command="CLEAR_DATA_COMMAND">
-              <span class="node-add-icon">🧹</span>
-              <span>清除数据</span>
-              <span class="node-add-code">app/clear</span>
-            </el-dropdown-item>
-            <template v-for="group in NODE_TYPE_GROUPS" :key="group.label">
-              <li class="node-add-group" role="presentation">{{ group.label }}</li>
-              <el-dropdown-item v-for="type in group.types" :key="type" :command="type">
-                <span class="node-add-icon">{{ NODE_TYPE_META[type].icon }}</span>
-                <span>{{ NODE_TYPE_META[type].label }}</span>
-                <span class="node-add-code">{{ type }}</span>
-              </el-dropdown-item>
-            </template>
-          </el-dropdown-menu>
-        </template>
-      </el-dropdown>
+      <span class="eyebrow">步骤</span>
+      <span class="tag mono node-count">{{ steps.length }}</span>
+      <span class="spacer" />
+      <button
+        class="icon-btn node-search-toggle"
+        type="button"
+        :class="{ on: searchOpen || isFiltering }"
+        title="搜索步骤"
+        aria-label="搜索步骤"
+        :aria-expanded="searchOpen"
+        @click="toggleSearch"
+      >
+        <SignalIcon name="search" :size="14" />
+      </button>
     </div>
 
-    <div class="node-search">
+    <div v-if="searchOpen" class="node-search">
       <el-input
         :model-value="search"
         size="small"
@@ -274,11 +274,16 @@ onBeforeUnmount(() => {
           </svg>
         </span>
         <span class="node-num">{{ stepNumber(step.id) }}</span>
-        <StatusTag class="node-type-tag" :tone="metaOf(step).tone" mono :title="metaOf(step).subtitle">
-          {{ metaOf(step).icon }} {{ metaOf(step).label }}
-        </StatusTag>
         <span class="node-main">
           <span class="node-title">
+            <StatusTag
+              class="node-type-tag"
+              :tone="metaOf(step).tone"
+              mono
+              :title="metaOf(step).label"
+            >
+              {{ metaOf(step).subtitle }}
+            </StatusTag>
             <span class="node-name">{{ nodeTitle(step) }}</span>
             <StatusTag
               v-if="step.when"
@@ -316,23 +321,97 @@ onBeforeUnmount(() => {
           @keydown.stop
         />
       </div>
-      <el-empty v-if="steps.length === 0" description="还没有节点，点「新增节点」添加" :image-size="56" />
+      <el-empty v-if="steps.length === 0" description="还没有节点，点下方「添加节点」" :image-size="56" />
       <div v-else-if="visibleSteps.length === 0" class="hint" style="padding: 20px; text-align: center">
         没有匹配的节点
       </div>
+    </div>
+
+    <div class="node-list-foot">
+      <el-dropdown trigger="click" placement="top-start" @command="addNode">
+        <button class="add-node-btn" type="button">
+          <SignalIcon name="plus" :size="13" />添加节点
+        </button>
+        <template #dropdown>
+          <el-dropdown-menu class="node-add-menu">
+            <li class="node-add-group" role="presentation">快捷</li>
+            <el-dropdown-item :command="CLEAR_DATA_COMMAND">
+              <span class="node-add-icon">🧹</span>
+              <span>清除数据</span>
+              <span class="node-add-code">app/clear</span>
+            </el-dropdown-item>
+            <template v-for="group in NODE_TYPE_GROUPS" :key="group.label">
+              <li class="node-add-group" role="presentation">{{ group.label }}</li>
+              <el-dropdown-item v-for="type in group.types" :key="type" :command="type">
+                <span class="node-add-icon">{{ NODE_TYPE_META[type].icon }}</span>
+                <span>{{ NODE_TYPE_META[type].label }}</span>
+                <span class="node-add-code">{{ type }}</span>
+              </el-dropdown-item>
+            </template>
+          </el-dropdown-menu>
+        </template>
+      </el-dropdown>
     </div>
   </div>
 </template>
 
 <style scoped>
+.editor-col-head {
+  min-height: 42px;
+  gap: 8px;
+  padding: 0 8px 0 14px;
+  background: var(--panel);
+}
+
+.node-count {
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+.node-search-toggle {
+  width: 24px;
+  height: 24px;
+}
+
+.node-search-toggle.on {
+  color: var(--accent);
+}
+
+.node-list-foot {
+  flex: none;
+  padding: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.add-node-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  height: 30px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.add-node-btn:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
 .node-row {
   position: relative;
   display: grid;
-  grid-template-columns: 14px minmax(18px, max-content) max-content minmax(0, 1fr) 7px 24px;
-  align-items: center;
-  gap: 6px;
-  min-height: 48px;
-  padding: 5px 8px;
+  grid-template-columns: 10px minmax(16px, max-content) minmax(0, 1fr) 20px;
+  align-items: start;
+  gap: 7px;
+  min-height: 44px;
+  padding: 7px 8px;
 }
 
 .node-row:focus-visible {
@@ -342,10 +421,11 @@ onBeforeUnmount(() => {
 
 .node-num {
   width: auto;
-  min-width: 18px;
+  min-width: 16px;
+  padding-top: 2px;
   color: var(--muted-2);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 9.5px;
   text-align: right;
 }
 
@@ -366,21 +446,49 @@ onBeforeUnmount(() => {
 .node-name {
   flex: 1;
   min-width: 0;
+  overflow: hidden;
+  color: var(--ink-2);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.node-type-tag,
-.node-cond-tag {
+.node-row.selected .node-name {
+  color: var(--ink);
+}
+
+.node-type-tag {
+  height: 18px;
+  min-width: 38px;
   flex: none;
-  white-space: nowrap;
-  font-size: 10px;
+  justify-content: center;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.node-cond-tag {
+  height: 17px;
+  flex: none;
+  padding: 0 5px;
+  font-size: 9.5px;
 }
 
 .node-delete {
-  width: 24px;
-  min-width: 24px;
-  height: 24px;
+  width: 20px;
+  min-width: 20px;
+  height: 20px;
   padding: 0;
   color: var(--muted-2);
+  opacity: 0;
+}
+
+.node-row:hover .node-delete,
+.node-row:focus-within .node-delete {
   opacity: 0.72;
 }
 
@@ -392,7 +500,8 @@ onBeforeUnmount(() => {
 .node-params {
   overflow: hidden;
   color: var(--muted-2);
-  font-size: 10px;
+  font-family: var(--mono);
+  font-size: 9.5px;
   line-height: 1.35;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -405,8 +514,11 @@ onBeforeUnmount(() => {
 }
 
 .node-issue {
-  width: 7px;
-  height: 7px;
+  position: absolute;
+  top: 9px;
+  right: 32px;
+  width: 6px;
+  height: 6px;
   flex: none;
   border-radius: 50%;
 }
@@ -425,12 +537,18 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 14px;
-  height: 24px;
+  width: 10px;
+  height: 20px;
   flex: none;
+  margin-top: 1px;
   border-radius: 4px;
   color: var(--muted-2);
   cursor: grab;
+  opacity: 0;
+}
+
+.node-row:hover .drag-handle {
+  opacity: 0.7;
 }
 
 .grip {
@@ -440,7 +558,7 @@ onBeforeUnmount(() => {
 
 .drag-handle:hover {
   color: var(--ink);
-  background: var(--surface-3);
+  opacity: 1;
 }
 
 .drag-handle:active {

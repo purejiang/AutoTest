@@ -1,18 +1,17 @@
 <script setup lang="ts">
-// 转脚本弹窗里的自定义节点编辑器：列表 + 添加/编辑/删除。
-// 节点只存在于前端，提交后由页面对 to_script 返回的 ScriptData 追加并用 PUT 写回。
-import { computed, ref } from 'vue'
+// 转脚本弹窗里的自定义节点行（对齐 dialog-convert `.conv-node`）：
+// 类型下拉 + 名称 + 目标行内编辑，删除按钮；新增由弹窗头部「+ 自定义节点」调用 add()。
+import { computed } from 'vue'
 
 import type { RecordingEvent } from '@/types/api'
-import StatusTag from '@/components/StatusTag.vue'
 import SignalIcon from '@/components/SignalIcon.vue'
 
-import CustomNodeDialog from './CustomNodeDialog.vue'
 import {
   CUSTOM_NODE_TYPE_LIST,
   CUSTOM_NODE_TYPE_META,
   createCustomNodeDraft,
   type CustomNodeDraft,
+  type CustomNodeType,
 } from './lib/customNodes'
 
 const props = defineProps<{
@@ -23,184 +22,104 @@ const props = defineProps<{
 
 const emit = defineEmits<{ 'update:modelValue': [value: CustomNodeDraft[]] }>()
 
-const dialogOpen = ref(false)
-const editingId = ref<string | null>(null)
-const editingDraft = computed(
-  () => props.modelValue.find((draft) => draft.id === editingId.value) ?? null,
-)
-const lastAnchorSeq = computed(() => {
+const anchorSeq = computed(() => {
   const list = props.events ?? []
   return list.length > 0 ? list[list.length - 1]!.seq : null
 })
 
-function openAdd(): void {
-  editingId.value = null
-  dialogOpen.value = true
+function add(): void {
+  const created = createCustomNodeDraft('assert', props.modelValue, anchorSeq.value)
+  emit('update:modelValue', [...props.modelValue, created])
 }
 
-function openEdit(draft: CustomNodeDraft): void {
-  editingId.value = draft.id
-  dialogOpen.value = true
-}
-
-function remove(draft: CustomNodeDraft): void {
+function remove(id: string): void {
   emit(
     'update:modelValue',
-    props.modelValue.filter((item) => item.id !== draft.id),
+    props.modelValue.filter((draft) => draft.id !== id),
   )
 }
 
-function save(draft: CustomNodeDraft): void {
-  if (editingId.value) {
-    emit(
-      'update:modelValue',
-      props.modelValue.map((item) => (item.id === editingId.value ? { ...draft, id: item.id, anchorSeq: item.anchorSeq } : item)),
-    )
-  } else {
-    const created = createCustomNodeDraft(draft.type, props.modelValue, draft.anchorSeq ?? lastAnchorSeq.value)
-    emit('update:modelValue', [...props.modelValue, { ...draft, id: created.id }])
-  }
-  editingId.value = null
+function update(id: string, patch: Partial<CustomNodeDraft>): void {
+  emit(
+    'update:modelValue',
+    props.modelValue.map((draft) => (draft.id === id ? { ...draft, ...patch } : draft)),
+  )
 }
 
-function typeMeta(draft: CustomNodeDraft) {
-  return CUSTOM_NODE_TYPE_META[draft.type] ?? CUSTOM_NODE_TYPE_LIST[0]!
+function shortLabel(type: CustomNodeType): string {
+  return (CUSTOM_NODE_TYPE_META[type]?.label ?? type).split(' ')[0] ?? type
 }
+
+function targetPlaceholder(type: CustomNodeType): string {
+  return CUSTOM_NODE_TYPE_META[type]?.targetLabel ?? '目标'
+}
+
+defineExpose({ add })
 </script>
 
 <template>
-  <div class="custom-nodes">
-    <div class="custom-head">
-      <span class="custom-title">自定义节点 <span class="custom-count">{{ modelValue.length }}</span></span>
-      <span class="hint">标记的检查点会追加在生成脚本末尾。</span>
-      <span class="spacer" />
-      <el-button size="small" text @click="openAdd">
-        <SignalIcon name="plus" :size="13" />
-        自定义节点
-      </el-button>
+  <template v-for="draft in modelValue" :key="draft.id">
+    <div class="conv-node is-custom">
+      <el-select
+        :model-value="draft.type"
+        size="small"
+        class="cn-type"
+        @update:model-value="update(draft.id, { type: $event as CustomNodeType })"
+      >
+        <el-option
+          v-for="item in CUSTOM_NODE_TYPE_LIST"
+          :key="item.type"
+          :value="item.type"
+          :label="shortLabel(item.type)"
+        />
+      </el-select>
+      <el-input
+        :model-value="draft.name"
+        size="small"
+        maxlength="100"
+        placeholder="节点名称，如：检查会员标识"
+        @update:model-value="update(draft.id, { name: $event })"
+      />
+      <el-input
+        :model-value="draft.target"
+        size="small"
+        maxlength="200"
+        :placeholder="targetPlaceholder(draft.type)"
+        @update:model-value="update(draft.id, { target: $event })"
+      />
+      <button type="button" class="cn-del" aria-label="删除自定义节点" title="删除" @click="remove(draft.id)">
+        <SignalIcon name="trash" :size="13" />
+      </button>
     </div>
-
-    <div v-if="modelValue.length === 0" class="custom-empty">
-      还没有自定义节点；需要检查关键页面时可在录制中标记，或在这里直接添加。
-    </div>
-
-    <div v-else class="custom-list">
-      <div v-for="draft in modelValue" :key="draft.id" class="custom-row">
-        <StatusTag :tone="typeMeta(draft).tone">{{ typeMeta(draft).label.split(' ')[0] }}</StatusTag>
-        <span class="custom-name" :title="draft.name">{{ draft.name }}</span>
-        <span class="custom-target" :title="draft.target">{{ draft.target || '—' }}</span>
-        <div class="custom-actions">
-          <el-button size="small" text @click="openEdit(draft)">编辑</el-button>
-          <el-button size="small" text type="danger" @click="remove(draft)">删除</el-button>
-        </div>
-      </div>
-    </div>
-
-    <CustomNodeDialog
-      v-model:open="dialogOpen"
-      :initial-draft="editingDraft"
-      :anchor-seq="lastAnchorSeq"
-      @add="save"
-    />
-  </div>
+  </template>
 </template>
 
 <style scoped>
-.custom-nodes {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  min-width: 0;
-}
-
-.custom-head {
-  display: flex;
+.conv-node {
+  display: grid;
+  grid-template-columns: 78px minmax(0, 1fr) 150px 22px;
+  gap: 8px;
   align-items: center;
-  gap: 6px;
-  min-width: 0;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--line-soft);
 }
 
-.custom-head .hint {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.custom-title {
-  flex: none;
-  color: var(--ink);
-  font-size: 11.5px;
-  font-weight: 600;
-}
-
-.custom-count {
+.cn-del {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: 8px;
-  background: var(--panel-3);
-  color: var(--muted);
-  font-family: var(--mono);
-  font-size: 9px;
-}
-
-.custom-head .spacer {
-  flex: 1;
-}
-
-.custom-empty {
-  padding: 7px 9px;
-  border: 1px dashed var(--line);
-  border-radius: 6px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
   color: var(--muted-2);
-  font-size: 10.5px;
-  line-height: 1.5;
+  cursor: pointer;
 }
 
-.custom-list {
-  display: flex;
-  flex-direction: column;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  overflow: hidden;
-}
-
-.custom-row {
-  display: grid;
-  grid-template-columns: 76px minmax(0, 1fr) minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 7px;
-  padding: 4px 7px;
-  border-bottom: 1px solid var(--line-soft);
-  background: var(--panel-2);
-}
-
-.custom-row:last-child {
-  border-bottom: 0;
-}
-
-.custom-name,
-.custom-target {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--ink);
-  font-size: 11px;
-}
-
-.custom-target {
-  color: var(--muted);
-  font-family: var(--mono);
-  font-size: 10.5px;
-}
-
-.custom-actions {
-  display: flex;
-  align-items: center;
-  gap: 2px;
+.cn-del:hover {
+  background: var(--fail-soft);
+  color: var(--fail);
 }
 </style>

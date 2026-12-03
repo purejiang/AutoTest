@@ -1,4 +1,5 @@
 import { mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import { describe, expect, it } from 'vitest'
 
 import type { Recording, RecordingEvent } from '@/types/api'
@@ -61,35 +62,41 @@ const events: RecordingEvent[] = [
   },
 ]
 
+function mountPlayer(props: Record<string, unknown> = {}) {
+  return mount(RecordingPlayback, {
+    props: { recording, events, selectedSeq: 1, ...props },
+    global: { stubs: { 'el-button': { template: '<button><slot /></button>' } } },
+  })
+}
+
 describe('RecordingPlayback', () => {
-  it('renders video, content ticks and exposes seek', async () => {
-    const wrapper = mount(RecordingPlayback, {
-      props: { recording, events, selectedSeq: 1 },
-      global: { stubs: { 'el-button': { template: '<button><slot /></button>' } } },
-    })
+  it('renders the video player and transport controls', () => {
+    const wrapper = mountPlayer()
     expect(wrapper.find('.playback-video').exists()).toBe(true)
-    expect(wrapper.findAll('.event-tick')).toHaveLength(2)
-    expect(wrapper.find('.event-tick.selected').exists()).toBe(true)
-    expect(wrapper.text()).toContain('视频回放')
+    expect(wrapper.find('.player-play').exists()).toBe(true)
+    expect(wrapper.text()).toContain('上一事件')
+    expect(wrapper.text()).toContain('下一事件')
+    expect(wrapper.text()).toContain('下载本段')
+  })
+
+  it('emits content progress and selects events through exposed seek', async () => {
+    const wrapper = mountPlayer({ contentMs: 0 })
+    const video = wrapper.find('.playback-video').element as HTMLVideoElement
+    Object.defineProperty(video, 'currentTime', { value: 3, writable: true, configurable: true })
+    await wrapper.find('.playback-video').trigger('timeupdate')
+    const progress = wrapper.emitted('update:contentMs')?.at(-1)?.[0] as number
+    expect(progress).toBeGreaterThan(2_500)
     ;(wrapper.vm as unknown as { seekToSeq: (seq: number) => void }).seekToSeq(2)
-    expect(wrapper.emitted('select-event')).toBeUndefined()
+    expect(wrapper.emitted('select-event')?.[0]).toEqual([2])
   })
 
-  it('toggles 1x/2x playback rate', async () => {
-    const wrapper = mount(RecordingPlayback, {
-      props: { recording, events, selectedSeq: 1 },
-      global: { stubs: { 'el-button': { template: '<button><slot /></button>' } } },
-    })
-    let rates = wrapper.findAll('.rate-btn')
-    expect(rates).toHaveLength(2)
-    expect(rates[0].classes()).toContain('active')
-    await rates[1].trigger('click')
-    rates = wrapper.findAll('.rate-btn')
-    expect(rates[1].classes()).toContain('active')
-    expect(rates[0].classes()).not.toContain('active')
+  it('applies the external playback rate to the video element', async () => {
+    const wrapper = mountPlayer({ speed: 2 })
+    await nextTick()
+    expect((wrapper.find('.playback-video').element as HTMLVideoElement).playbackRate).toBe(2)
   })
 
-  it('falls back to coordinate map without segments', () => {
+  it('falls back to the coordinate map without playable segments', () => {
     const noVideo = {
       ...recording,
       meta: {
@@ -101,10 +108,7 @@ describe('RecordingPlayback', () => {
         },
       },
     } as Recording
-    const wrapper = mount(RecordingPlayback, {
-      props: { recording: noVideo, events },
-      global: { stubs: { 'el-button': { template: '<button><slot /></button>' } } },
-    })
+    const wrapper = mountPlayer({ recording: noVideo })
     expect(wrapper.find('.event-map').exists()).toBe(true)
     expect(wrapper.text()).toContain('坐标示意')
     expect(wrapper.findAll('.map-mark')).toHaveLength(2)

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 控制台右栏「自动控制」：运行队列（前端编排）+ 运行变量 + 最近运行 + AI 占位。
+// 控制台右栏「自动控制」（v0.3 mockup）：运行队列 + 运行变量 + 最近运行 + 环境行 + AI 占位。
 // 队列执行全部走 ConsolePage 注入的 runner，不在组件里重复创建运行/WS。
 import { computed, ref } from 'vue'
 
@@ -14,11 +14,14 @@ import RootVariablesPanel from '../RootVariablesPanel.vue'
 import AddScriptsDialog from './AddScriptsDialog.vue'
 import QueueItemParamsDialog from './QueueItemParamsDialog.vue'
 import { useConsoleRunner } from '../lib/consoleContext'
-import type { QueueItem, QueueItemStatus } from '../lib/queue'
+import type { QueueItem } from '../lib/queue'
+import { displayVariableValue, scriptVariableDefaults } from '../lib/runParams'
 
 const props = defineProps<{
   serial: string | null
   deviceName: string | null
+  /** 当前设备是否在线（环境行状态点）。 */
+  deviceOnline?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -28,7 +31,15 @@ const emit = defineEmits<{
 }>()
 
 const runner = useConsoleRunner()
-const { queue, startQueue, stop, active, starting, canStart, startError } = runner
+const {
+  queue,
+  startQueue,
+  starting,
+  canStart,
+  startError,
+  paused,
+  currentStepLabel,
+} = runner
 
 const addOpen = ref(false)
 const varsOpen = ref(false)
@@ -40,40 +51,66 @@ const selectedScriptData = computed<Script | null>(() => selectedScript.data.val
 
 const queuedIds = computed(() => queue.items.map((item) => item.scriptId))
 
-const recentQuery = useRuns({ limit: 5, offset: 0 })
+const recentQuery = useRuns({ limit: 3, offset: 0 })
 const recentRuns = computed(() => recentQuery.data.value?.items ?? [])
 
-const fullScripts = computed(() => {
+const host = computed(() => window.location.host)
+
+const canRun = computed(
+  () => canStart.value && !queue.isEmpty && Boolean(props.serial) && !queue.isActive,
+)
+
+const queueButtonLabel = computed(() => {
+  if (starting.value) return '启动中…'
+  if (queue.isActive) {
+    const state = paused.value ? '已暂停' : '运行中'
+    return `${state} · ${currentStepLabel.value}`
+  }
+  return '运行队列'
+})
+
+const queueHint = computed(() => {
+  if (queue.isActive) {
+    return paused.value ? '已暂停：在镜像左下继续，或停止。' : '运行中：在镜像左下暂停 / 停止。'
+  }
+  const base = '按添加顺序执行 · 失败即停 · 每个脚本开始时确认参数'
+  return props.serial ? base : `${base}（先选择设备）`
+})
+
+const selectedVariables = computed<Array<{ name: string; value: string }>>(() => {
   const item = selectedItem.value
   if (!item) return []
-  const steps = item.stepCount
-  const vars = Object.keys(item.variables)
-  return vars.length > 0 ? [`${steps} 步`, `参数覆盖 ${vars.length} 项`] : [`${steps} 步`, '默认参数']
+  const defaults = scriptVariableDefaults(selectedScriptData.value)
+  const merged: Record<string, string> = { ...defaults }
+  for (const [name, value] of Object.entries(item.variables)) {
+    if (defaults[name] !== undefined || value !== '') merged[name] = value
+  }
+  return Object.entries(merged).map(([name, value]) => ({ name, value }))
 })
 
-const ITEM_STATUS_META: Record<QueueItemStatus, { label: string; tone: string }> = {
-  pending: { label: '等待', tone: 'gray' },
-  running: { label: '运行中', tone: 'blue' },
-  passed: { label: '通过', tone: 'green' },
-  failed: { label: '失败', tone: 'red' },
-  stopped: { label: '已停止', tone: 'gray' },
-  skipped: { label: '跳过', tone: 'gray' },
+function itemMeta(item: QueueItem): string {
+  const vars = item.variableCount > 0 ? `${item.variableCount} 变量` : '无变量'
+  return `${item.stepCount} 步 · ${vars}`
 }
 
-const queueMeta = computed(() => {
-  const counts = queue.counts
-  return [
-    `${counts.pending} 待运行`,
-    counts.passed > 0 ? `${counts.passed} 通过` : '',
-    counts.failed > 0 ? `${counts.failed} 失败` : '',
-    counts.skipped > 0 ? `${counts.skipped} 跳过` : '',
-  ]
-    .filter(Boolean)
-    .join(' · ')
-})
-
-function itemStatus(item: QueueItem): { label: string; tone: string } {
-  return ITEM_STATUS_META[item.status]
+/** 队列项状态展示（对齐 mockup）：运行中/已完成绿、排队中黄、已停止/已取消红。 */
+function itemStatus(item: QueueItem): { label: string; tone: 'gray' | 'blue' | 'green' | 'red' | 'amber' } {
+  switch (item.status) {
+    case 'running':
+      return { label: '运行中', tone: 'green' }
+    case 'passed':
+      return { label: '已完成', tone: 'green' }
+    case 'failed':
+      return { label: '失败', tone: 'red' }
+    case 'stopped':
+      return { label: '已停止', tone: 'red' }
+    case 'skipped':
+      return { label: '已取消', tone: 'red' }
+    case 'pending':
+      return queue.isActive ? { label: '排队中', tone: 'amber' } : { label: '待运行', tone: 'gray' }
+    default:
+      return { label: '待运行', tone: 'gray' }
+  }
 }
 
 function addScripts(scripts: Script[]): void {
@@ -113,25 +150,24 @@ function saveParams(variables: Record<string, string>): void {
 function openRun(runId: number): void {
   emit('openRun', runId)
 }
-
-const canRun = computed(() => canStart.value && !queue.isEmpty && Boolean(props.serial))
 </script>
 
 <template>
   <div class="console-auto">
+    <!-- 运行队列 -->
     <section class="console-sect">
       <div class="console-sect-head">
         <span class="console-sect-title">运行队列</span>
         <span class="tag mono">{{ queue.items.length }}</span>
         <span class="spacer" />
-        <el-button
-          size="small"
-          text
+        <button
+          type="button"
+          class="console-icon-text-btn"
           :disabled="queue.isActive"
           @click="addOpen = true"
         >
-          <SignalIcon name="plus" :size="13" /> 添加
-        </el-button>
+          <SignalIcon name="plus" :size="12" /> 添加脚本
+        </button>
       </div>
 
       <div v-if="queue.isEmpty" class="console-queue-empty">
@@ -151,13 +187,16 @@ const canRun = computed(() => canStart.value && !queue.isEmpty && Boolean(props.
           <span class="qi-order">{{ index + 1 }}</span>
           <span class="qi-main">
             <span class="qi-name" :title="item.scriptName">{{ item.scriptName }}</span>
-            <span class="qi-meta">{{ item.stepCount }} 步 · {{ itemStatus(item).label }}</span>
+            <span class="qi-meta">{{ itemMeta(item) }}</span>
           </span>
-          <span :class="['tag', itemStatus(item).tone]">{{ itemStatus(item).label }}</span>
+          <span :class="['tag', itemStatus(item).tone]" aria-live="polite">
+            {{ itemStatus(item).label }}
+          </span>
           <button
             type="button"
             class="qi-remove"
             title="移出队列"
+            aria-label="移出队列"
             :disabled="queue.isActive"
             @click.stop="removeItem(item)"
           >
@@ -175,55 +214,73 @@ const canRun = computed(() => canStart.value && !queue.isEmpty && Boolean(props.
           :loading="starting"
           @click="startQueue()"
         >
-          <SignalIcon name="play" :size="13" />
-          {{ runner.queueMode && queue.isActive ? '队列运行中' : '运行队列' }}
+          <SignalIcon v-if="!queue.isActive" name="play" :size="13" />
+          <span v-else class="dot" :class="paused ? 'paused' : 'live'" />
+          {{ queueButtonLabel }}
         </el-button>
-        <el-button size="small" :disabled="!active" @click="stop()">
-          <SignalIcon name="stop" :size="13" /> 停止
-        </el-button>
-        <el-button size="small" :disabled="queue.isActive || queue.isEmpty" @click="clearQueue()">
-          <SignalIcon name="trash" :size="13" />
+        <el-button
+          size="small"
+          text
+          class="queue-clear"
+          :disabled="queue.isActive || queue.isEmpty"
+          @click="clearQueue()"
+        >
+          <SignalIcon name="trash" :size="13" /> 清空
         </el-button>
       </div>
       <p v-if="startError" class="inline-error" style="margin-top: 6px">{{ startError }}</p>
-      <p class="console-hint" style="margin-top: 6px">{{ queueMeta }}</p>
-      <p class="console-hint">
-        {{ queue.isActive ? '运行中：设备与队列已锁定，可在镜像左下暂停 / 停止。' : '按添加顺序执行 · 失败即停' }}
-        <template v-if="!serial"> · 先选择设备</template>
-      </p>
+      <p class="console-hint" aria-live="polite">{{ queueHint }}</p>
     </section>
 
+    <!-- 运行变量 -->
     <section class="console-sect">
       <div class="console-sect-head">
         <span class="console-sect-title">运行变量</span>
-        <span class="console-xs" style="margin-left: auto">
-          {{ selectedItem?.scriptName || '未选择队列项' }}
-        </span>
+        <span class="console-xs console-vars-script">{{ selectedItem?.scriptName || '未选择队列项' }}</span>
+        <span class="spacer" />
+        <button
+          v-if="selectedVariables.length > 0"
+          type="button"
+          class="console-icon-text-btn"
+          :disabled="queue.isActive || !selectedItem"
+          @click="openParams()"
+        >
+          编辑
+        </button>
+        <button
+          type="button"
+          class="console-icon-text-btn"
+          :disabled="!selectedItem"
+          @click="varsOpen = !varsOpen"
+        >
+          根变量
+        </button>
       </div>
 
-      <div v-if="!selectedItem" class="console-hint">添加脚本后在这里确认运行参数。</div>
+      <div v-if="!selectedItem" class="console-hint" style="margin-top: 0">
+        添加脚本后在这里确认运行参数。
+      </div>
       <template v-else>
-        <div class="console-varline">
-          <span v-for="value in fullScripts" :key="value" class="console-varchip">{{ value }}</span>
+        <div v-if="selectedVariables.length > 0" class="console-varline">
+          <span v-for="variable in selectedVariables" :key="variable.name" class="console-varchip">
+            {{ variable.name }}
+            <b>{{ displayVariableValue(variable.value) }}</b>
+          </span>
         </div>
-        <div style="margin-top: 8px; display: flex; gap: 6px">
-          <el-button size="small" :disabled="queue.isActive" @click="openParams()">编辑参数</el-button>
-          <el-button size="small" text @click="varsOpen = !varsOpen">
-            根变量
-          </el-button>
-        </div>
+        <div v-else class="console-hint" style="margin-top: 0">该脚本无运行变量</div>
         <RootVariablesPanel v-if="varsOpen" style="margin-top: 8px" />
+        <p class="console-hint">运行到该脚本时确认参数；必填为空会拦截。</p>
       </template>
     </section>
 
+    <!-- 最近运行 -->
     <section class="console-sect">
       <div class="console-sect-head">
         <span class="console-sect-title">最近运行</span>
-        <span class="spacer" />
-        <el-button size="small" text @click="emit('openAllRuns')">全部</el-button>
+        <span class="console-xs" style="margin-left: auto">{{ recentRuns.length }} 条</span>
       </div>
 
-      <p v-if="recentRuns.length === 0" class="console-hint">
+      <p v-if="recentRuns.length === 0" class="console-hint" style="margin-top: 0">
         {{ recentQuery.isPending.value ? '加载中…' : '还没有运行记录' }}
       </p>
 
@@ -235,38 +292,37 @@ const canRun = computed(() => canStart.value && !queue.isEmpty && Boolean(props.
         @click="openRun(run.id)"
       >
         <span class="rn">#{{ run.id }}</span>
-        <span class="rt" :title="run.script_name">{{ run.script_name || '脚本已删除' }}</span>
+        <span class="rt">{{ formatRelative(run.started_at || run.created_at) }}</span>
         <StatusTag :tone="runStatusMeta(run.status).tone">
           {{ runStatusMeta(run.status).label }}
         </StatusTag>
-        <span class="console-xs">{{ formatRelative(run.started_at || run.created_at) }}</span>
       </button>
     </section>
 
+    <!-- 环境行 -->
     <section class="console-sect">
-      <div class="console-envline">
-        <span class="dot" :class="serial ? 'online' : 'idle'" />
-        {{ serial ? `运行于 ${deviceName || serial}` : '未选择设备' }}
-        <span class="spacer" />
-        <button type="button" class="console-xs" style="border: 0; background: transparent; cursor: pointer" @click="emit('openScripts')">
-          脚本列表
-        </button>
+      <div class="console-envline" :title="`${deviceName || serial || '未选择设备'} · ${host}`">
+        <span class="dot" :class="serial && deviceOnline !== false ? 'online' : 'idle'" />
+        {{ serial ? `${deviceName || serial} · ${deviceOnline === false ? '离线' : '在线'}` : '未选择设备' }}
+        <span class="env-sep">·</span>
+        {{ host }}
       </div>
     </section>
 
-    <section class="console-sect">
+    <!-- AI 占位（不接接口） -->
+    <section class="console-sect console-auto-foot">
       <div class="console-ai-card">
         <div class="console-ai-head">
           <span class="console-ai-ico"><SignalIcon name="sparkles" :size="14" /></span>
           <span>
-            <span class="console-ai-title">AI 助手 <span class="tag violet">规划中</span></span>
-            <span class="console-ai-sub">生成脚本 / 分析失败 / 解释日志；当前只预留入口，未接入能力。</span>
+            <span class="console-ai-title">AI 助手 <span class="tag violet">即将上线</span></span>
+            <span class="console-ai-sub">用自然语言生成脚本、分析失败、解释日志。</span>
           </span>
         </div>
         <div class="console-ai-actions">
-          <button type="button" disabled>生成脚本</button>
-          <button type="button" disabled>分析失败</button>
-          <button type="button" disabled>解释日志</button>
+          <button type="button" disabled title="即将上线">生成脚本</button>
+          <button type="button" disabled title="即将上线">分析失败</button>
+          <button type="button" disabled title="即将上线">解释日志</button>
         </div>
       </div>
     </section>
@@ -290,8 +346,20 @@ const canRun = computed(() => canStart.value && !queue.isEmpty && Boolean(props.
 <style scoped>
 .console-auto {
   display: flex;
+  flex: 1;
   flex-direction: column;
   min-height: 0;
   overflow-y: auto;
+}
+
+.console-vars-script {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.env-sep {
+  color: var(--line-strong);
 }
 </style>

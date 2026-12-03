@@ -70,6 +70,7 @@ export interface ConsoleRunner {
   runStatus: ComputedRef<string>
   runStatusMeta: ComputedRef<StatusMeta>
   elapsedText: ComputedRef<string>
+  elapsedMs: ComputedRef<number>
   currentStepLabel: ComputedRef<string>
   currentStepName: ComputedRef<string>
   stepRows: ComputedRef<LiveStepRow[]>
@@ -395,6 +396,7 @@ export function useQueueRunner(options: {
     runStatus,
     runStatusMeta,
     elapsedText: live.elapsedText,
+    elapsedMs: live.elapsed.elapsed,
     currentStepLabel: live.currentStepLabel,
     currentStepName: live.currentStepName,
     stepRows: live.stepRows,

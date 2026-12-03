@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { VideoPlay } from '@element-plus/icons-vue'
-import { onClickOutside } from '@vueuse/core'
 import { ElMessage } from 'element-plus'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import { useDeviceHierarchy, useDevices, useDeviceKey, useDeviceSnapshot } from '@/api/devices'
 import { useSettings } from '@/api/settings'
+import SignalIcon from '@/components/SignalIcon.vue'
 import { usePersistentFlag } from '@/composables/usePersistentFlag'
 import type { Device } from '@/types/api'
 import DeviceHierarchyPanel from '@/features/devices/DeviceHierarchyPanel.vue'
@@ -21,6 +20,7 @@ import {
   DISPLAY_PREF_KEYS,
   SCRIPT_EFFECT_DEFAULT,
   SCRIPT_EFFECT_PREF_KEY,
+  type DisplayPrefName,
 } from '../mirror/lib/displayPrefs'
 import { boundsToBox, cropViewBox, geometryFromHello, normalizedToDevice } from '../mirror/lib/geometry'
 import { useLiveMarkersStore } from '@/stores/liveMarkers'
@@ -50,7 +50,6 @@ const props = withDefaults(
   defineProps<{
     serial: string
     token?: string
-    devices: Device[]
     selectedDevice: Device | null
     /** 脚本运行中（未暂停）：镜像锁定，手动注入全部禁用（后端同样 409）。 */
     runLocked?: boolean
@@ -61,20 +60,18 @@ const props = withDefaults(
 )
 
 const emit = defineEmits<{
-  'select-device': [serial: string]
-  'connect-device': []
   'refresh-devices': []
-  'disconnect-device': [device: Device]
   status: [status: MirrorUiStatus]
   screenshot: []
+  'open-settings': []
+  'open-device-drawer': []
 }>()
 
 const rootRef = ref<HTMLDivElement | null>(null)
 const stageRef = ref<HTMLDivElement | null>(null)
 const canvasRef = ref<HTMLCanvasElement | null>(null)
 const touchEffectRef = ref<TouchEffectHandle | null>(null)
-const effectMenuRef = ref<HTMLDivElement | null>(null)
-const effectPopoverOpen = ref(false)
+let previewTimers: number[] = []
 
 const touchPositionEnabled = usePersistentFlag(
   DISPLAY_PREF_KEYS.touchPosition,
@@ -231,7 +228,10 @@ function setHierarchyDepth(value: number): void {
 
 watch(
   () => props.serial,
-  () => closeHierarchy(),
+  () => {
+    clearPreviewTimers()
+    closeHierarchy()
+  },
 )
 
 watch(hierarchyTree, (tree) => {
@@ -245,7 +245,6 @@ watch(frozen, (value) => {
   if (!value) return
   gestures.abortGesture()
   touchEffectRef.value?.clear()
-  effectPopoverOpen.value = false
 })
 
 watch(
@@ -325,7 +324,6 @@ watch(
     if (!locked) return
     gestures.abortGesture()
     touchEffectRef.value?.clear()
-    effectPopoverOpen.value = false
   },
 )
 
@@ -350,10 +348,6 @@ watch(
   },
 )
 
-onClickOutside(effectMenuRef, () => {
-  effectPopoverOpen.value = false
-})
-
 onMounted(() => {
   // 首次挂载时把状态同步给父组件（watch immediate 可能早于父组件监听）。
   emit('status', session.status.value)
@@ -366,6 +360,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  clearPreviewTimers()
   if (errorTimer !== null) clearTimeout(errorTimer)
   canvasRef.value?.removeEventListener('pointerrawupdate', handlePointerRawUpdate)
   window.removeEventListener('pointerup', handleWindowPointerEnd, true)
@@ -400,21 +395,31 @@ const fpsHint = computed(() => {
   return serverFps === undefined ? `${head}${tail}` : `${head}设备出帧 ${serverFps}fps。${tail}`
 })
 const hudVisible = computed(() => streaming.value)
-const resolutionText = computed(() => {
-  const hello = session.hello.value
-  if (!hello || !hello.width || !hello.height) return '—'
-  return `${hello.width}×${hello.height}`
-})
 const drawMs = computed(() => Math.round(session.stats.value.drawMs ?? 0))
 const droppedFrames = computed(() => session.stats.value.dropped ?? 0)
-const effectCount = computed(
-  () =>
-    (touchPositionEnabled.value ? 1 : 0) +
-    (tapEffectEnabled.value ? 1 : 0) +
-    (tapEffectEnabled.value && rippleEnabled.value ? 1 : 0) +
-    (swipeEffectEnabled.value ? 1 : 0) +
-    (scriptEffectEnabled.value ? 1 : 0),
-)
+const displayResolution = computed(() => {
+  const hello = session.hello.value
+  if (!hello || !hello.width || !hello.height) return '— × —'
+  return `${hello.width} × ${hello.height}`
+})
+const displayPrefs = computed<Record<DisplayPrefName, boolean>>(() => ({
+  touchPosition: touchPositionEnabled.value,
+  touchRipple: rippleEnabled.value,
+  swipeEffect: swipeEffectEnabled.value,
+  touchEffect: tapEffectEnabled.value,
+}))
+
+function setDisplayPref(name: DisplayPrefName, value: boolean): void {
+  if (name === 'touchPosition') touchPositionEnabled.value = value
+  else if (name === 'touchRipple') rippleEnabled.value = value
+  else if (name === 'swipeEffect') swipeEffectEnabled.value = value
+  else if (name === 'touchEffect') tapEffectEnabled.value = value
+}
+
+function toggleFreezeFromMenu(): void {
+  if (frozen.value) unfreeze()
+  else void freezeInspect()
+}
 
 function focusPanel(): void {
   rootRef.value?.focus({ preventScroll: true })
@@ -508,12 +513,6 @@ watch(canvasRef, (canvas, previous) => {
 })
 
 function handleKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Escape' && effectPopoverOpen.value) {
-    event.preventDefault()
-    event.stopPropagation()
-    effectPopoverOpen.value = false
-    return
-  }
   keyboard.onKeyDown(event)
 }
 
@@ -522,18 +521,11 @@ function refreshDevices(): void {
   emit('refresh-devices')
 }
 
-function toggleMirror(): void {
-  if (idle.value) {
-    void session.startMirror()
-  } else {
-    void session.stopMirror()
-  }
-}
-
 function refreshMirror(): void {
   refreshDevices()
-  if (streaming.value) session.requestKeyframe()
-  else if (!idle.value) session.reconnect()
+  if (idle.value) void session.startMirror()
+  else if (streaming.value) session.requestKeyframe()
+  else session.reconnect()
 }
 
 function sendKeySilent(key: string): void {
@@ -541,12 +533,58 @@ function sendKeySilent(key: string): void {
   keyMutation.mutate({ key })
 }
 
-function toggleAllEffects(value: boolean): void {
-  touchPositionEnabled.value = value
-  tapEffectEnabled.value = value
-  swipeEffectEnabled.value = value
-  rippleEnabled.value = value
-  scriptEffectEnabled.value = value
+// 显示菜单「预览特效」：只驱动本地叠加层（不发给设备），按点击/滑动/长按依次演示一遍。
+function clearPreviewTimers(): void {
+  for (const timer of previewTimers) window.clearTimeout(timer)
+  previewTimers = []
+}
+
+function previewEffects(): void {
+  const canvas = canvasRef.value
+  if (!canvas) return
+  const rect = canvas.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0) return
+  const at = (nx: number, ny: number) => ({
+    x: rect.left + rect.width * nx,
+    y: rect.top + rect.height * ny,
+  })
+  clearPreviewTimers()
+  const tap = at(0.32, 0.58)
+  touchEffectRef.value?.down(tap.x, tap.y)
+  previewTimers.push(window.setTimeout(() => touchEffectRef.value?.up(tap.x, tap.y), 260))
+
+  const swipeFrom = at(0.22, 0.66)
+  const swipeTo = at(0.8, 0.66)
+  previewTimers.push(
+    window.setTimeout(() => {
+      touchEffectRef.value?.down(swipeFrom.x, swipeFrom.y)
+      const steps = 8
+      for (let index = 1; index <= steps; index += 1) {
+        const ratio = index / steps
+        previewTimers.push(
+          window.setTimeout(
+            () =>
+              touchEffectRef.value?.move(
+                swipeFrom.x + (swipeTo.x - swipeFrom.x) * ratio,
+                swipeFrom.y,
+              ),
+            index * 45,
+          ),
+        )
+      }
+      previewTimers.push(
+        window.setTimeout(() => touchEffectRef.value?.up(swipeTo.x, swipeTo.y), steps * 45 + 40),
+      )
+    }, 460),
+  )
+
+  const hold = at(0.62, 0.74)
+  previewTimers.push(
+    window.setTimeout(() => {
+      touchEffectRef.value?.down(hold.x, hold.y)
+      previewTimers.push(window.setTimeout(() => touchEffectRef.value?.up(hold.x, hold.y), 900))
+    }, 1000),
+  )
 }
 
 defineExpose({
@@ -570,88 +608,24 @@ defineExpose({
     <template v-else>
       <MirrorDeviceHeader
         :serial="serial"
-        :devices="devices"
         :selected-device="selectedDevice"
         :idle="idle"
         :starting="starting"
-        @select-device="emit('select-device', $event)"
-        @connect-device="emit('connect-device')"
-        @refresh-devices="refreshDevices"
-        @disconnect-device="emit('disconnect-device', $event)"
-        @toggle-mirror="toggleMirror"
+        :streaming="streaming"
+        :frozen="frozen"
+        :hierarchy-open="hierarchyOpen"
+        :display-prefs="displayPrefs"
+        :script-effect="scriptEffectEnabled"
+        @update-pref="setDisplayPref"
+        @update-script-effect="scriptEffectEnabled = $event"
+        @preview-effects="previewEffects"
+        @request-keyframe="session.requestKeyframe()"
+        @toggle-freeze="toggleFreezeFromMenu"
+        @open-settings="emit('open-settings')"
+        @open-device-drawer="emit('open-device-drawer')"
         @refresh-mirror="refreshMirror"
+        @stop-mirror="session.stopMirror()"
       />
-
-      <div class="mirror-toolbar">
-        <span class="spacer" />
-        <el-button
-          v-if="hierarchyOpen"
-          size="small"
-          text
-          :disabled="!streaming && !frozen"
-          @click="frozen ? unfreeze() : freezeInspect()"
-        >
-          {{ frozen ? '继续' : '冻结检查' }}
-        </el-button>
-        <div ref="effectMenuRef" class="effect-menu-wrap">
-          <el-button
-            size="small"
-            text
-            :aria-expanded="effectPopoverOpen"
-            @click="effectPopoverOpen = !effectPopoverOpen"
-          >
-            显示
-            <span class="count" :class="{ on: effectCount > 0 }">{{ effectCount }}</span>
-          </el-button>
-          <div v-if="effectPopoverOpen" class="effect-popover" role="dialog" aria-label="显示设置">
-            <div class="effect-head">
-              <strong>显示</strong>
-              <small>仅影响镜像上的视觉反馈，不改变实际点击</small>
-            </div>
-            <div class="effect-row">
-              <span class="effect-label"
-                ><strong>触控位置</strong><small>显示最近触点在设备上的坐标</small></span
-              >
-              <el-switch v-model="touchPositionEnabled" size="small" />
-            </div>
-            <div class="effect-row">
-              <span class="effect-label"><strong>点击特效</strong><small>按下触点和长按呼吸环</small></span>
-              <el-switch v-model="tapEffectEnabled" size="small" />
-            </div>
-            <div class="effect-row">
-              <span class="effect-label"
-                ><strong>波纹</strong><small>点击扩散水波，需开启点击特效</small></span
-              >
-              <el-switch v-model="rippleEnabled" size="small" :disabled="!tapEffectEnabled" />
-            </div>
-            <div class="effect-row">
-              <span class="effect-label"><strong>滑动特效</strong><small>拖动轨迹和跟随终点圆点</small></span>
-              <el-switch v-model="swipeEffectEnabled" size="small" />
-            </div>
-            <div class="effect-row">
-              <span class="effect-label"
-                ><strong>脚本触控</strong><small>脚本执行时显示点击/滑动落点，带「脚本」标记</small></span
-              >
-              <el-switch v-model="scriptEffectEnabled" size="small" />
-            </div>
-            <div class="effect-actions">
-              <el-button size="small" text @click="toggleAllEffects(true)">全开</el-button>
-              <el-button size="small" text @click="toggleAllEffects(false)">全关</el-button>
-            </div>
-          </div>
-        </div>
-        <el-tooltip content="请求编码器立即输出一个关键帧，用于恢复卡住的画面" placement="bottom">
-          <el-button
-            size="small"
-            text
-            :icon="VideoPlay"
-            :disabled="!streaming"
-            @click="session.requestKeyframe()"
-          >
-            请求关键帧
-          </el-button>
-        </el-tooltip>
-      </div>
 
       <div v-if="visibleMismatch" class="mirror-config-alert">
         <span>{{ mismatchText }}</span>
@@ -669,115 +643,119 @@ defineExpose({
         :placement="runHintPlacement"
       />
 
-      <div class="stage-wrap">
-        <div ref="stageRef" class="mirror-stage console-stage" @click="focusPanel">
-          <canvas
-            ref="canvasRef"
-            class="mirror-canvas"
-            :class="{ 'is-locked': runLocked }"
-            @pointerdown="handlePointerDown"
-            @pointermove="handlePointerMove"
-            @pointerup="handlePointerUp"
-            @pointercancel="handlePointerCancel"
-          />
-          <TouchEffectOverlay
-            ref="touchEffectRef"
-            :enabled="streaming && (tapEffectEnabled || swipeEffectEnabled || scriptEffectEnabled)"
-            :tap-enabled="tapEffectEnabled"
-            :swipe-enabled="swipeEffectEnabled"
-            :ripple-enabled="rippleEnabled"
-            :script-enabled="scriptEffectEnabled"
-            :target="canvasRef"
-          />
-          <LiveMarkersOverlay
-            v-if="liveMarkerItems.length > 0 && hierarchyGeometry"
-            :markers="liveMarkerItems"
-            :view-box="hierarchyViewBox"
-            :target="canvasRef"
-          />
-          <img
-            v-if="frozen && snapshot.imageUrl.value"
-            class="mirror-freeze-img"
-            :src="snapshot.imageUrl.value"
-            alt="冻结检查画面"
-          />
-          <div v-if="frozen && snapshot.isFetching.value" class="mirror-freeze-loading">读取快照…</div>
-          <MirrorOverlay
-            v-if="hierarchyOpen"
-            :boxes="overlayBoxes"
-            :view-box="hierarchyViewBox"
+      <div ref="stageRef" class="mirror-stage console-stage" @click="focusPanel">
+        <canvas
+          ref="canvasRef"
+          class="mirror-canvas"
+          :class="{ 'is-locked': runLocked }"
+          @pointerdown="handlePointerDown"
+          @pointermove="handlePointerMove"
+          @pointerup="handlePointerUp"
+          @pointercancel="handlePointerCancel"
+        />
+        <TouchEffectOverlay
+          ref="touchEffectRef"
+          :enabled="streaming && (tapEffectEnabled || swipeEffectEnabled || scriptEffectEnabled)"
+          :tap-enabled="tapEffectEnabled"
+          :swipe-enabled="swipeEffectEnabled"
+          :ripple-enabled="rippleEnabled"
+          :script-enabled="scriptEffectEnabled"
+          :target="canvasRef"
+        />
+        <LiveMarkersOverlay
+          v-if="liveMarkerItems.length > 0 && hierarchyGeometry"
+          :markers="liveMarkerItems"
+          :view-box="hierarchyViewBox"
+          :target="canvasRef"
+        />
+        <img
+          v-if="frozen && snapshot.imageUrl.value"
+          class="mirror-freeze-img"
+          :src="snapshot.imageUrl.value"
+          alt="冻结检查画面"
+        />
+        <div v-if="frozen && snapshot.isFetching.value" class="mirror-freeze-loading">读取快照…</div>
+        <MirrorOverlay
+          v-if="hierarchyOpen"
+          :boxes="overlayBoxes"
+          :view-box="hierarchyViewBox"
+          :selected-key="selectedHierarchyKey"
+          :hovered-key="hoveredHierarchyKey"
+          :target="canvasRef"
+          @hover="hoveredHierarchyKey = $event"
+          @select="selectHierarchy"
+          @pointer="onOverlayPointer"
+        />
+        <el-drawer
+          v-model="hierarchyOpen"
+          :with-header="false"
+          size="min(400px, 94vw)"
+          append-to-body
+          :modal="false"
+          :lock-scroll="false"
+          class="hierarchy-side-drawer"
+          @closed="onHierarchyDrawerClosed"
+        >
+          <DeviceHierarchyPanel
+            embedded
+            :tree="hierarchyTree"
             :selected-key="selectedHierarchyKey"
-            :hovered-key="hoveredHierarchyKey"
-            :target="canvasRef"
+            :depth="hierarchyDepth"
+            :only-clickable="onlyClickable"
+            :loading="hierarchyLoading"
+            :error="hierarchyError"
+            :raw-xml="hierarchyRaw"
+            @update:selected-key="selectedHierarchyKey = $event"
+            @update:depth="setHierarchyDepth"
+            @update:only-clickable="onlyClickable = $event"
             @hover="hoveredHierarchyKey = $event"
-            @select="selectHierarchy"
-            @pointer="onOverlayPointer"
+            @refresh="refreshHierarchy"
+            @close="closeHierarchy"
           />
-          <el-drawer
-            v-model="hierarchyOpen"
-            :with-header="false"
-            size="min(400px, 94vw)"
-            append-to-body
-            :modal="false"
-            :lock-scroll="false"
-            class="hierarchy-side-drawer"
-            @closed="onHierarchyDrawerClosed"
-          >
-            <DeviceHierarchyPanel
-              embedded
-              :tree="hierarchyTree"
-              :selected-key="selectedHierarchyKey"
-              :depth="hierarchyDepth"
-              :only-clickable="onlyClickable"
-              :loading="hierarchyLoading"
-              :error="hierarchyError"
-              :raw-xml="hierarchyRaw"
-              @update:selected-key="selectedHierarchyKey = $event"
-              @update:depth="setHierarchyDepth"
-              @update:only-clickable="onlyClickable = $event"
-              @hover="hoveredHierarchyKey = $event"
-              @refresh="refreshHierarchy"
-              @close="closeHierarchy"
-            />
-          </el-drawer>
-          <div v-if="frozen" class="stage-freeze-hint">
-            <span>冻结检查 · 画面与层级来自同一快照</span>
-            <el-button size="small" text @click="unfreeze">继续</el-button>
-          </div>
-          <MirrorStatusOverlay
-            :status="status"
-            :error="session.error.value"
-            :hello="session.hello.value"
-            :has-frame="session.stats.value.decoded > 0"
-            @start="session.startMirror()"
-            @retry="session.reconnect()"
-          />
-          <div v-if="hudVisible" class="mirror-hud mirror-hud-left" aria-hidden="true">
-            {{ resolutionText }}
-          </div>
-          <div v-if="hudVisible" class="mirror-hud mirror-hud-right" :title="fpsHint">
-            <span class="dot" :class="streaming ? 'live' : 'offline'" />
-            <span>{{ fps }} fps</span>
-            <span v-if="drawMs > 0">{{ drawMs }} ms</span>
-            <span>丢 {{ droppedFrames }}</span>
-          </div>
-          <div v-if="touchPositionEnabled && pointerReadout" class="mirror-touch-readout" aria-live="off">
-            {{ pointerReadout.x }}, {{ pointerReadout.y }}
-          </div>
-          <div v-if="hierarchyOpen && pointerReadout" class="hierarchy-cursor-readout">
-            X {{ pointerReadout.x }} · Y {{ pointerReadout.y }}
-          </div>
-          <MirrorRunHint
-            v-if="runHintPlacement.kind === 'pill' || runHintPlacement.kind === 'strip'"
-            :mode="runHintMode"
-            :placement="runHintPlacement"
-          />
+        </el-drawer>
+        <div v-if="frozen" class="stage-freeze-hint">
+          <span>冻结检查 · 画面与层级来自同一快照</span>
+          <el-button size="small" text @click="unfreeze">继续</el-button>
         </div>
+        <MirrorStatusOverlay
+          :status="status"
+          :error="session.error.value"
+          :hello="session.hello.value"
+          :has-frame="session.stats.value.decoded > 0"
+          @start="session.startMirror()"
+          @retry="session.reconnect()"
+        />
+
+        <div v-if="streaming" class="mirror-hud mirror-hud-left" aria-label="分辨率">
+          <SignalIcon name="phone" :size="11" />
+          <span>{{ displayResolution }}</span>
+        </div>
+        <div v-if="streaming" class="mirror-hud mirror-hud-right" :title="fpsHint" aria-label="串流指标">
+          <span class="dot live" />
+          <b>{{ fps }} fps</b>
+          <span class="hsep" />
+          <b>{{ drawMs > 0 ? drawMs : '—' }} ms</b>
+          <span class="hsep" />
+          <span>掉帧 {{ droppedFrames }}</span>
+        </div>
+        <div v-if="touchPositionEnabled && pointerReadout" class="mirror-touch-readout" aria-live="off">
+          {{ pointerReadout.x }}, {{ pointerReadout.y }}
+        </div>
+        <div v-if="hierarchyOpen && pointerReadout" class="hierarchy-cursor-readout">
+          X {{ pointerReadout.x }} · Y {{ pointerReadout.y }}
+        </div>
+        <MirrorRunHint
+          v-if="runHintPlacement.kind === 'pill' || runHintPlacement.kind === 'strip'"
+          :mode="runHintMode"
+          :placement="runHintPlacement"
+        />
 
         <MirrorActionRail :locked="runLocked || frozen" @key="sendKeySilent" @screenshot="emit('screenshot')" />
+        <slot name="stage-overlay" />
       </div>
 
       <MirrorStatusLine
+        v-if="!streaming"
         :session="session"
         :pending-text="keyboard.pendingText.value"
         :busy="gestures.busy.value"
@@ -788,7 +766,7 @@ defineExpose({
 </template>
 
 <style scoped>
-/* 控制台镜像卡：头部 / 工具栏 / 舞台 / 动作栏 / 状态行，密度对齐 v0.2.5 视觉稿。 */
+/* 控制台镜像台：单行头部 + 满幅深色舞台（HUD / 动作条 / 传输条都叠在舞台内）。 */
 .console-mirror {
   display: flex;
   flex: 1;
@@ -802,118 +780,6 @@ defineExpose({
 .console-mirror:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
-}
-
-.mirror-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: none;
-  flex-wrap: wrap;
-  min-height: 34px;
-  padding: 4px 12px;
-  border-bottom: 1px solid var(--line);
-  color: var(--muted);
-  font-size: 11px;
-}
-
-.effect-menu-wrap {
-  position: relative;
-  flex: none;
-}
-
-.effect-menu-wrap .count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 16px;
-  height: 16px;
-  margin-left: 4px;
-  padding: 0 4px;
-  border-radius: 8px;
-  background: var(--surface-3);
-  color: var(--muted);
-  font-family: var(--mono);
-  font-size: 9px;
-  font-weight: 600;
-}
-
-.effect-menu-wrap .count.on {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.effect-popover {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  z-index: 45;
-  width: 248px;
-  padding: 10px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: var(--surface);
-  box-shadow: var(--shadow-md);
-}
-
-.effect-head {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin-bottom: 7px;
-}
-
-.effect-head strong {
-  color: var(--ink);
-  font-size: 11.5px;
-  font-weight: 650;
-}
-
-.effect-head small {
-  color: var(--muted-2);
-  font-size: 9.5px;
-}
-
-.effect-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 6px 0;
-  border-bottom: 1px solid var(--line-soft);
-}
-
-.effect-row:last-of-type {
-  border-bottom: 0;
-}
-
-.effect-label {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-}
-
-.effect-label strong {
-  color: var(--ink);
-  font-size: 11px;
-  font-weight: 550;
-}
-
-.effect-label small {
-  color: var(--muted-2);
-  font-size: 9px;
-  line-height: 1.4;
-}
-
-.effect-actions {
-  display: flex;
-  gap: 5px;
-  margin-top: 7px;
-}
-
-.effect-actions .el-button {
-  flex: 1;
 }
 
 .mirror-config-alert {
@@ -943,11 +809,6 @@ defineExpose({
 .mirror-config-alert > span:first-child {
   flex: 1;
   min-width: 180px;
-}
-
-.mirror-toolbar .el-button.is-on {
-  color: var(--accent);
-  background: var(--accent-soft);
 }
 
 .mirror-freeze-img {
@@ -992,37 +853,41 @@ defineExpose({
   color: #fcd34d;
 }
 
-.stage-wrap {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 58px;
-  grid-template-rows: minmax(0, 1fr);
-  flex: 1;
-  min-height: 0;
-  margin: 8px 8px 0;
-  overflow: hidden;
-  border: 1px solid #232b36;
-  border-radius: 12px;
-  background: #0a0c10;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.015);
-}
-
+/* 镜像台始终是深色区域：裸色来自原型（--stage / --stage-grid 也是深色 token）。 */
 .console-stage {
   position: relative;
+  flex: 1;
   display: flex;
   align-items: center;
   justify-content: center;
   width: 100%;
-  height: 100%;
+  height: auto;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
   border: 0;
   border-radius: 0;
-  background: radial-gradient(ellipse at 50% 20%, rgba(61, 78, 101, 0.22), transparent 58%), #0a0c10;
+  background-color: var(--stage);
+  background-image: radial-gradient(var(--stage-grid) 1px, transparent 1px);
+  background-size: 20px 20px;
   box-shadow: none;
 }
 
+/* 舞台中心很淡的强调色光晕，让纯黑区域有焦点（原型 .stage::before）。 */
+.console-stage::before {
+  content: '';
+  position: absolute;
+  width: min(760px, 70%);
+  height: min(560px, 70%);
+  border-radius: 50%;
+  background: radial-gradient(closest-side, var(--accent-soft), transparent 72%);
+  filter: blur(10px);
+  pointer-events: none;
+}
+
 .mirror-canvas {
+  position: relative;
+  z-index: 1;
   max-width: 100%;
   max-height: 100%;
 }
@@ -1047,50 +912,12 @@ defineExpose({
   pointer-events: none;
 }
 
-.stage-fps {
-  position: absolute;
-  top: 10px;
-  left: 10px;
-  z-index: 4;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 24px;
-  padding: 0 10px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 12px;
-  background: rgba(10, 14, 20, 0.94);
-  color: #f8fafc;
-  font-family: var(--mono);
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.2px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
-  backdrop-filter: blur(6px);
-  pointer-events: none;
-}
-
-.stage-fps .dot {
-  width: 6px;
-  height: 6px;
-}
-
-.stage-fps .dot.live {
-  background: #4ade80;
-  box-shadow: 0 0 0 3px rgba(74, 222, 128, 0.16);
-}
-
-.stage-fps .mono {
-  color: #f8fafc;
-  font-size: 10.5px;
-  font-weight: 600;
-}
-
 .console-mirror :deep(.mirror-statusline) {
   flex: none;
   height: auto;
   min-height: 28px;
   padding: 0 12px;
+  border-top: 1px solid var(--line);
   color: var(--muted);
   font-size: 10.5px;
 }
@@ -1111,19 +938,8 @@ defineExpose({
 }
 
 @media (max-width: 640px) {
-  .mirror-toolbar {
-    padding: 4px 8px;
-  }
-
-  .stage-wrap {
-    grid-template-columns: minmax(0, 1fr) 52px;
-    margin: 6px 6px 0;
-  }
-
-  .effect-popover {
-    right: -4px;
-    width: 236px;
+  .console-stage {
+    background-size: 16px 16px;
   }
 }
-
 </style>

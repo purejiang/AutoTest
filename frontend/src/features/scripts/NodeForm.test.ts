@@ -58,7 +58,6 @@ function mountForm(
   return mount(NodeForm, {
     props: {
       node: first,
-      total: steps.length,
       steps,
       defaultOnFail: props.defaultOnFail ?? 'abort',
       defaultTimeoutMs: 8000,

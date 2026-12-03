@@ -10,26 +10,24 @@ function event(seq: number, kind: string, confidence: 'high' | 'low' = 'high'): 
     seq,
     kind,
     payload: {
-      x: seq * 10,
-      y: seq * 20,
-      screenshot: seq === 1 ? '/artifacts/1.jpg' : null,
+      node: { by: 'text', value: seq === 1 ? '登录' : '搜索' },
     },
     confidence,
-    created_at: '2026-12-02T10:00:01Z',
+    created_at: new Date(Date.UTC(2026, 11, 2, 10, 0, seq)).toISOString(),
   }
 }
 
-const events = [event(1, 'tap'), event(2, 'key', 'low')]
+const events = [event(1, 'tap'), event(2, 'input', 'low')]
 
 const checkboxStub = {
-  props: ['modelValue', 'indeterminate'],
+  props: ['modelValue', 'indeterminate', 'disabled'],
   emits: ['change'],
   template: '<label class="checkbox-stub"></label>',
 }
 const buttonStub = {
   props: ['disabled', 'loading', 'type', 'plain', 'text', 'size'],
   emits: ['click'],
-  template: '<button @click="$emit(\'click\')"><slot /></button>',
+  template: '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>',
 }
 const statusTagStub = {
   props: ['tone'],
@@ -38,7 +36,14 @@ const statusTagStub = {
 
 function mountPanel(props: Record<string, unknown> = {}) {
   return mount(RecordingStepsPanel, {
-    props: { events, eventCount: 2, selectedSeq: null, selectedSeqs: [], ...props },
+    props: {
+      events,
+      eventCount: 2,
+      currentSeq: null,
+      selectedSeqs: [],
+      startedAt: '2026-12-02T10:00:00.000Z',
+      ...props,
+    },
     global: {
       stubs: {
         'el-checkbox': checkboxStub,
@@ -50,45 +55,42 @@ function mountPanel(props: Record<string, unknown> = {}) {
 }
 
 describe('RecordingStepsPanel', () => {
-  it('renders one row per event with screenshot and low-confidence marker', () => {
+  it('renders time / type / description / target per row', () => {
     const wrapper = mountPanel()
-    const rows = wrapper.findAll('.step-row')
+    const rows = wrapper.findAll('.rec-step')
     expect(rows).toHaveLength(2)
-    expect(rows[0].find('.step-thumb').exists()).toBe(true)
-    expect(rows[1].classes()).toContain('is-low')
-    expect(rows[0].text()).toContain('#1')
-    expect(rows[0].text()).toContain('点击 tap')
+    expect(rows[0]!.text()).toContain('00:01.0')
+    expect(rows[0]!.text()).toContain('CLICK')
+    expect(rows[0]!.text()).toContain('点击「登录」')
+    expect(rows[0]!.text()).toContain('text=登录')
+    expect(rows[1]!.text()).toContain('INPUT')
+    expect(rows[1]!.classes()).toContain('is-low')
   })
 
-  it('emits select when a row is clicked and marks the selected row', async () => {
-    const wrapper = mountPanel({ selectedSeq: 2 })
-    expect(wrapper.findAll('.step-row')[1].classes()).toContain('is-selected')
-    await wrapper.findAll('.step-row')[0].trigger('click')
+  it('highlights the current row and emits select on click', async () => {
+    const wrapper = mountPanel({ currentSeq: 2 })
+    const rows = wrapper.findAll('.rec-step')
+    expect(rows[1]!.classes()).toContain('is-current')
+    await rows[0]!.trigger('click')
     expect(wrapper.emitted('select')?.[0]).toEqual([1])
   })
 
-  it('toggles a single row and all rows through the checkboxes', async () => {
-    const wrapper = mountPanel({ selectedSeqs: [2] })
+  it('supports multi-select mode with batch actions', async () => {
+    const wrapper = mountPanel({ selectable: true, selectedSeqs: [1] })
     const boxes = wrapper.findAllComponents(checkboxStub)
-    await boxes[1].vm.$emit('change', true)
+    // 行复选框在前（0..n-1），批量条「全选」在最后。
+    expect(wrapper.findAll('.rec-step.has-check')).toHaveLength(2)
+    expect(boxes).toHaveLength(3)
+    await boxes[1]!.vm.$emit('change', true)
     expect(wrapper.emitted('update:selectedSeqs')?.[0]).toEqual([[1, 2]])
-    await boxes[1].vm.$emit('change', false)
-    expect(wrapper.emitted('update:selectedSeqs')?.[1]).toEqual([[2]])
+    await boxes[1]!.vm.$emit('change', false)
+    expect(wrapper.emitted('update:selectedSeqs')?.[1]).toEqual([[1]])
 
-    const toolbar = boxes[0]
-    await toolbar.vm.$emit('change', true)
+    await boxes[2]!.vm.$emit('change', true)
     expect(wrapper.emitted('update:selectedSeqs')?.[2]).toEqual([[1, 2]])
-    await toolbar.vm.$emit('change', false)
-    expect(wrapper.emitted('update:selectedSeqs')?.[3]).toEqual([[]])
-  })
-
-  it('shows batch actions for the selection and emits them', async () => {
-    const wrapper = mountPanel({ selectedSeqs: [1, 2] })
     const buttons = wrapper.findAll('button')
     const generate = buttons.find((button) => button.text().includes('生成脚本'))
     const remove = buttons.find((button) => button.text().includes('删除选中'))
-    expect(generate).toBeTruthy()
-    expect(remove).toBeTruthy()
     await generate!.trigger('click')
     await remove!.trigger('click')
     expect(wrapper.emitted('generate')).toHaveLength(1)

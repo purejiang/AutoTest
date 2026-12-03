@@ -1,10 +1,12 @@
 <script setup lang="ts">
-// 设置 → 工具链：ADB / uiautomator2 / scrcpy-server 状态与相关路径配置。
+// 设置 → 工具链：ADB / uiautomator2 / scrcpy-server 状态与路径配置。
+// 原型里的「浏览」「重装」「adb server 端口」没有对应后端能力，未做（见交付说明）。
 import { useHealth } from '@/api/settings'
 import StatusTag from '@/components/StatusTag.vue'
-import SignalIcon from '@/components/SignalIcon.vue'
 
+import PrefRow from '../PrefRow.vue'
 import SettingField from '../SettingField.vue'
+import SettingsSection from '../SettingsSection.vue'
 import { useSettingsDraftContext } from '../useSettingsDraft'
 
 const healthQuery = useHealth()
@@ -12,98 +14,79 @@ const health = healthQuery.data
 
 const { values, entriesFor, sourceOf, configFile, setValue, deleteOverride, scrcpyVersion, scrcpyJar, scrcpyStatus } =
   useSettingsDraftContext()
+
+const backendHost = typeof window === 'undefined' ? '—' : window.location.host
 </script>
 
 <template>
   <div class="settings-pane">
-    <section class="card tool-card">
-      <div class="card-head">
-        <h2><SignalIcon name="terminal" :size="14" /> ADB</h2>
-        <span class="card-hint" title="设备连接、命令执行与在线设备数；路径留空时自动探测。">
-          设备连接与命令
-        </span>
-        <StatusTag :tone="health?.adb?.version ? 'green' : health ? 'amber' : 'gray'">
-          {{ health?.adb?.version ? '正常' : health ? '待检查' : '未知' }}
-        </StatusTag>
-      </div>
-      <div class="card-body">
-        <div class="tool-row">
-          <span>路径</span><code>{{ health?.adb?.path || '—' }}</code>
-        </div>
-        <div class="tool-row">
-          <span>版本</span><code>{{ health?.adb?.version || '—' }}</code>
-        </div>
-        <div class="tool-row">
-          <span>在线设备</span><code>{{ health?.adb?.devices ?? '—' }}</code>
-        </div>
-        <div class="settings-rows tool-fields">
-          <SettingField
-            v-for="entry in entriesFor('adb')"
-            :key="entry.key"
-            :entry="entry"
-            :model-value="values[entry.key]"
-            :source="sourceOf(entry)"
-            :readonly="entry.layer === 'bootstrap'"
-            :config-file="configFile"
-            @update:model-value="setValue(entry.key, $event)"
-            @clear="deleteOverride(entry)"
-          />
-        </div>
-        <div class="tool-actions">
-          <el-button size="small" :loading="healthQuery.isFetching.value" @click="healthQuery.refetch()">
-            重新探测
-          </el-button>
-        </div>
-      </div>
-    </section>
+    <SettingsSection title="组件状态" desc="打开设置时探测；点「重新探测」重新读取 adb 版本与在线设备。">
+      <template #actions>
+        <el-button size="small" :loading="healthQuery.isFetching.value" @click="healthQuery.refetch()">
+          重新探测
+        </el-button>
+      </template>
 
-    <section class="card tool-card">
-      <div class="card-head">
-        <h2><SignalIcon name="cpu" :size="14" /> uiautomator2</h2>
-        <span class="card-hint" title="层级树、元素定位、文本输入都依赖该驱动；设备端服务缺失时由后端在首次操作时提示。">
-          元素定位与输入
-        </span>
-        <StatusTag :tone="health?.status === 'ok' ? 'green' : health ? 'amber' : 'gray'">
-          {{ health?.status === 'ok' ? '可用' : health ? '降级' : '未知' }}
-        </StatusTag>
-      </div>
-      <div class="card-body">
-        <div class="tool-row"><span>驱动</span><code>U2Driver</code></div>
-        <div class="tool-row"><span>设备服务</span><code>首次操作时检查/安装</code></div>
-        <div class="tool-row"><span>安装入口</span><code>不在此页触发</code></div>
-      </div>
-    </section>
+      <PrefRow label="ADB" hint="设备连接与命令下发；未检测到时可在下方填绝对路径。">
+        <div class="tool-status">
+          <StatusTag :tone="health?.adb?.version ? 'green' : health ? 'amber' : 'gray'">
+            {{ health?.adb?.version ? '正常' : health ? '待检查' : '未知' }}
+          </StatusTag>
+          <span class="settings-value">{{ health?.adb?.version || '—' }}</span>
+          <span class="settings-unit">设备 {{ health?.adb?.devices ?? 0 }}</span>
+        </div>
+      </PrefRow>
 
-    <section class="card tool-card">
-      <div class="card-head">
-        <h2><SignalIcon name="play" :size="14" /> scrcpy-server</h2>
-        <span class="card-hint" title="镜像画质、帧率与码率在「镜像与性能」配置。">
-          镜像与录制服务
-        </span>
-        <StatusTag :tone="scrcpyStatus.tone">{{ scrcpyStatus.label }}</StatusTag>
-      </div>
-      <div class="card-body">
-        <div class="tool-row">
-          <span>版本</span><code>{{ scrcpyVersion }}</code>
+      <PrefRow label="uiautomator2" hint="层级树、元素定位与文本输入依赖该驱动；设备端服务缺失时首次操作会提示。">
+        <div class="tool-status">
+          <StatusTag :tone="health?.status === 'ok' ? 'green' : health ? 'amber' : 'gray'">
+            {{ health?.status === 'ok' ? '可用' : health ? '降级' : '未知' }}
+          </StatusTag>
+          <span class="settings-value">U2Driver</span>
         </div>
-        <div class="tool-row">
-          <span>内置 jar</span><code>{{ scrcpyJar }}</code>
+      </PrefRow>
+
+      <PrefRow label="scrcpy-server" hint="镜像与录制服务；版本随应用锁定，启动前做 SHA256 校验。">
+        <div class="tool-status">
+          <StatusTag :tone="scrcpyStatus.tone">{{ scrcpyStatus.label }}</StatusTag>
+          <span class="settings-value">{{ scrcpyVersion }}</span>
         </div>
-        <div class="tool-row"><span>校验</span><code>启动前 SHA256 校验/必要时重推</code></div>
-        <div class="settings-rows tool-fields">
-          <SettingField
-            v-for="entry in entriesFor('scrcpyJar')"
-            :key="entry.key"
-            :entry="entry"
-            :model-value="values[entry.key]"
-            :source="sourceOf(entry)"
-            :readonly="entry.layer === 'bootstrap'"
-            :config-file="configFile"
-            @update:model-value="setValue(entry.key, $event)"
-            @clear="deleteOverride(entry)"
-          />
-        </div>
-      </div>
-    </section>
+      </PrefRow>
+    </SettingsSection>
+
+    <SettingsSection title="组件路径" desc="随应用分发，通常不需要修改；替换后会立即校验版本。">
+      <SettingField
+        v-for="entry in [...entriesFor('adb'), ...entriesFor('scrcpyJar')]"
+        :key="entry.key"
+        :entry="entry"
+        :model-value="values[entry.key]"
+        :source="sourceOf(entry)"
+        :readonly="entry.layer === 'bootstrap'"
+        :config-file="configFile"
+        @update:model-value="setValue(entry.key, $event)"
+        @clear="deleteOverride(entry)"
+      />
+    </SettingsSection>
+
+    <SettingsSection title="端口" desc="与设备、后端通信使用的本地端口。">
+      <PrefRow label="后端端口" hint="Web 界面与 API 共用；与前端同源，通常无需修改。">
+        <el-input :model-value="backendHost" readonly size="small" class="code-text" aria-label="后端端口" />
+      </PrefRow>
+    </SettingsSection>
   </div>
 </template>
+
+<style scoped>
+.tool-status {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
+}
+
+.tool-status .settings-value {
+  flex: 1;
+}
+</style>

@@ -30,17 +30,21 @@ function mountList(steps = [createStep('click', []), createStep('wait', ['s1'])]
 }
 
 describe('NodeList', () => {
-  it('places the type tag between the step number and the title, and adds a delete button', () => {
+  it('renders idx + inline type tag + title, and keeps the delete button', () => {
     const wrapper = mountList()
     const row = wrapper.find('.node-row')
-    const classes = Array.from(row.element.children).map((child) => child.className)
-    const numIndex = classes.findIndex((name) => name.includes('node-num'))
-    const tagIndex = classes.findIndex((name) => name.includes('node-type-tag'))
-    const mainIndex = classes.findIndex((name) => name.includes('node-main'))
-    expect(numIndex).toBeGreaterThanOrEqual(0)
-    expect(tagIndex).toBeGreaterThan(numIndex)
-    expect(mainIndex).toBeGreaterThan(tagIndex)
+    expect(row.find('.node-num').text()).toBe('1')
+    expect(row.find('.node-main .node-type-tag').exists()).toBe(true)
+    expect(row.find('.node-main .node-name').exists()).toBe(true)
     expect(row.find('.node-delete').exists()).toBe(true)
+    expect(wrapper.find('.node-list-foot .add-node-btn').exists()).toBe(true)
+  })
+
+  it('toggles the step search row from the pane head', async () => {
+    const wrapper = mountList()
+    expect(wrapper.find('.node-search').exists()).toBe(false)
+    await wrapper.find('.node-search-toggle').trigger('click')
+    expect(wrapper.find('.node-search').exists()).toBe(true)
   })
 
   it('emits delete without selecting the row', async () => {
