@@ -118,7 +118,8 @@ export function useGlobalActiveRun(options: { enabled?: MaybeRefOrGetter<boolean
   })
 }
 
-export function useRun(id: MaybeRefOrGetter<number | undefined>) {  const resolved = computed(() => toValue(id))
+export function useRun(id: MaybeRefOrGetter<number | undefined>) {
+  const resolved = computed(() => toValue(id))
   const enabled = computed(() => typeof resolved.value === 'number' && Number.isFinite(resolved.value))
   return useQuery({
     queryKey: computed(() => runKeys.detail(resolved.value ?? 0)),

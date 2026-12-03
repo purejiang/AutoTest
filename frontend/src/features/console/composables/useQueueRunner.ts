@@ -1,0 +1,420 @@
+// 控制台运行编排器：
+// - 队列：按添加顺序串行创建运行（POST /api/runs），fail-fast，终态后自动下一项；
+// - 单脚本：快捷脚本/运行参数弹窗直接起一个独立运行，不影响队列；
+// - 运行控制：暂停/继续/停止复用现有 mutation 与 WS 事件流，不改执行引擎；
+// - DEVICE_BUSY(409) 时退避重试（上一项收尾/镜像释放通常几百毫秒）。
+import { ElMessage, ElMessageBox } from 'element-plus'
+import {
+  computed,
+  ref,
+  toValue,
+  watch,
+  type ComputedRef,
+  type MaybeRefOrGetter,
+  type Ref,
+} from 'vue'
+
+import { describeApiError, toApiError } from '@/api/client'
+import { useStartRun } from '@/api/runs'
+import type { Script } from '@/types/api'
+import { isTerminalRunStatus } from '@/lib/runStatus'
+import type { LiveStepRow } from '@/lib/runSteps'
+import { useRunQueueStore } from '@/stores/runQueue'
+import { useLiveRun } from '@/features/runs/useLiveRun'
+import { useRunActions } from '@/features/runs/useRunActions'
+import type { StatusMeta, Tone } from '@/lib/format'
+import type { RunProgressCounts } from '@/features/runs/useRunProgress'
+
+import {
+  decideQueueAdvance,
+  isRetryableStartError,
+  nextPendingItem,
+  queueItemStatusFromRun,
+  type QueueItem,
+} from '../lib/queue'
+
+export type ConsoleRunMode = 'queue' | 'single'
+
+export interface SingleRunTarget {
+  script: Script
+  variables: Record<string, string>
+}
+
+/** 启动 API 的最大尝试次数（仅 DEVICE_BUSY/CONFLICT 会重试）。 */
+const START_ATTEMPTS = 3
+const RETRY_BASE_MS = 1200
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, ms)
+  })
+}
+
+function overridesOf(variables: Record<string, string>): Record<string, string> | undefined {
+  return Object.keys(variables).length > 0 ? variables : undefined
+}
+
+export interface ConsoleRunner {
+  // ---- 队列 ----
+  queue: ReturnType<typeof useRunQueueStore>
+  readonly queueMode: boolean
+  // ---- 当前运行监控 ----
+  runId: Ref<number | null>
+  monitorVisible: ComputedRef<boolean>
+  active: ComputedRef<boolean>
+  paused: ComputedRef<boolean>
+  terminal: ComputedRef<boolean>
+  starting: ComputedRef<boolean>
+  startError: Ref<string | null>
+  runTitle: ComputedRef<string>
+  runStatus: ComputedRef<string>
+  runStatusMeta: ComputedRef<StatusMeta>
+  elapsedText: ComputedRef<string>
+  currentStepLabel: ComputedRef<string>
+  currentStepName: ComputedRef<string>
+  stepRows: ComputedRef<LiveStepRow[]>
+  currentStepKey: ComputedRef<string>
+  progressPercent: ComputedRef<number>
+  counts: ComputedRef<RunProgressCounts>
+  terminalTitle: ComputedRef<string>
+  progressTone: ComputedRef<string>
+  currentStepElapsedText: ComputedRef<string>
+  deviceSerial: ComputedRef<string | null>
+  stepStatus: (row: LiveStepRow) => { label: string; tone: Tone }
+  isRowRunning: (row: LiveStepRow) => boolean
+  withDuration: (text: string, row: LiveStepRow) => string
+  // ---- 入口/控制 ----
+  startQueue: () => Promise<void>
+  startSingleScript: (script: Script, variables?: Record<string, string>) => Promise<void>
+  rerun: () => Promise<void>
+  pause: () => void
+  resume: () => void
+  stop: () => Promise<void>
+  closeMonitor: () => void
+  canStart: ComputedRef<boolean>
+}
+
+export function useQueueRunner(options: {
+  serial: MaybeRefOrGetter<string | null | undefined>
+}): ConsoleRunner {
+  const queue = useRunQueueStore()
+  const serial = computed(() => toValue(options.serial) ?? null)
+  const startMutation = useStartRun()
+
+  const mode = ref<ConsoleRunMode | null>(null)
+  const runId = ref<number | null>(null)
+  const runScriptId = ref<string | null>(null)
+  const runTitle = ref('')
+  const startError = ref<string | null>(null)
+  const starting = ref(false)
+  const stopRequested = ref(false)
+  /** 已经处理过终态的 runId，避免 WS/轮询/主动停止三路重复推进队列。 */
+  let terminalHandledFor: number | null = null
+  let lastSingle: SingleRunTarget | null = null
+
+  const live = useLiveRun({ runId, scriptId: runScriptId })
+  const { pauseMutation, resumeMutation, stopMutation } = useRunActions(
+    computed(() => runId.value ?? undefined),
+  )
+
+  const monitorVisible = computed(() => runId.value !== null)
+  const active = computed(() => runId.value !== null && live.active.value)
+  const paused = computed(() => active.value && live.isPaused.value)
+  const terminal = computed(() => runId.value !== null && !live.active.value && !starting.value)
+  const runStatus = computed(() => live.liveStatus.value)
+  const runStatusMeta = computed(() => live.statusMeta.value)
+  const currentQueueItem = computed<QueueItem | null>(() => (mode.value === 'queue' ? queue.currentItem : null))
+  const displayTitle = computed(
+    () => runTitle.value || currentQueueItem.value?.scriptName || live.run.value?.script_name || '运行监控',
+  )
+  const canStart = computed(() => !active.value && !starting.value && Boolean(serial.value))
+
+  /** 进入运行监控：清掉上一次的终态处理标记。 */
+  function beginRun(runMode: ConsoleRunMode, scriptId: string, scriptName: string): void {
+    mode.value = runMode
+    terminalHandledFor = null
+    runScriptId.value = scriptId
+    runTitle.value = scriptName
+    startError.value = null
+    stopRequested.value = false
+  }
+
+  function resetMonitor(): void {
+    runId.value = null
+    runScriptId.value = null
+    runTitle.value = ''
+    startError.value = null
+    stopRequested.value = false
+    live.ws.clear()
+  }
+
+  // ---------------------------------------------------------------- 队列执行
+  async function startQueue(): Promise<void> {
+    if (queue.items.length === 0) {
+      ElMessage.warning('先添加脚本到运行队列')
+      return
+    }
+    if (active.value || starting.value) {
+      ElMessage.warning('已有运行进行中，请先停止或等待结束')
+      return
+    }
+    if (!serial.value) {
+      ElMessage.warning('请先在控制台选择一台设备')
+      return
+    }
+    if (!queue.canEdit) {
+      ElMessage.warning('队列运行中，不能修改队列')
+      return
+    }
+    queue.resetStatuses()
+    queue.setStatus('running')
+    mode.value = 'queue'
+    await runNextQueueItem()
+  }
+
+  async function runNextQueueItem(): Promise<void> {
+    const item = nextPendingItem(queue.items)
+    if (!item) {
+      queue.setStatus('done')
+      queue.setCurrent(null)
+      if (runId.value === null) ElMessage.success('运行队列已完成')
+      return
+    }
+    queue.setItem(item.uid, 'running')
+    queue.setCurrent(item.uid)
+    beginRun('queue', item.scriptId, item.scriptName)
+    starting.value = true
+    startError.value = null
+
+    const variables = overridesOf(item.variables)
+    for (let attempt = 1; attempt <= START_ATTEMPTS; attempt += 1) {
+      try {
+        const run = await startMutation.mutateAsync({
+          script_id: item.scriptId,
+          serial: serial.value ?? undefined,
+          variables,
+        })
+        runId.value = run.id
+        starting.value = false
+        return
+      } catch (error) {
+        const apiError = toApiError(error)
+        const retryable = isRetryableStartError(apiError.code)
+        if (retryable && attempt < START_ATTEMPTS) {
+          startError.value = `设备占用中，正在重试（${attempt}/${START_ATTEMPTS - 1}）…`
+          await delay(RETRY_BASE_MS * attempt)
+          continue
+        }
+        starting.value = false
+        startError.value = describeApiError(error)
+        queue.setItem(item.uid, 'failed')
+        queue.setStatus('failed')
+        queue.skipPending()
+        queue.setCurrent(item.uid)
+        break
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- 单脚本
+  async function startSingleScript(script: Script, variables: Record<string, string> = {}): Promise<void> {
+    if (!serial.value) {
+      ElMessage.warning('请先在控制台选择一台设备')
+      return
+    }
+    if (active.value || starting.value) {
+      ElMessage.warning('已有运行进行中，请先停止或等待结束')
+      return
+    }
+    mode.value = 'single'
+    lastSingle = { script, variables }
+    beginRun('single', script.id, script.name || script.id)
+    starting.value = true
+    startError.value = null
+    try {
+      const run = await startMutation.mutateAsync({
+        script_id: script.id,
+        serial: serial.value ?? undefined,
+        variables: overridesOf(variables),
+      })
+      runId.value = run.id
+    } catch (error) {
+      startError.value = describeApiError(error)
+      mode.value = null
+      ElMessage.error(`启动运行失败：${startError.value}`)
+    } finally {
+      starting.value = false
+    }
+  }
+
+  // ---------------------------------------------------------------- 终态推进
+  async function handleTerminal(status: string): Promise<void> {
+    const id = runId.value
+    if (id === null || terminalHandledFor === id) return
+    terminalHandledFor = id
+    if (mode.value === 'single') {
+      if (status === 'succeeded') ElMessage.success(`运行 #${id} 已完成`)
+      else ElMessage.warning(`运行 #${id} 已结束`)
+      return
+    }
+    const currentUid = queue.currentUid
+    const item = currentQueueItem.value
+    if (!currentUid || !item || item.status !== 'running') return
+    const itemStatus = queueItemStatusFromRun(status)
+    queue.setItem(currentUid, itemStatus)
+    const advance = decideQueueAdvance(queue.items, itemStatus)
+    if (advance.continueNext) {
+      queue.setStatus('running')
+      await delay(600)
+      if (mode.value === 'queue' && !stopRequested.value) await runNextQueueItem()
+      return
+    }
+    if (advance.queueState === 'done') {
+      queue.setStatus('done')
+      ElMessage.success(`运行队列已完成（${queue.items.length} 个脚本）`)
+      return
+    }
+    queue.skipPending()
+    queue.setStatus(advance.queueState)
+    const failedItem = queue.items.find((entry) => entry.uid === currentUid)
+    ElMessage.warning(
+      advance.queueState === 'failed'
+        ? `队列已停止：${failedItem?.scriptName ?? '脚本'} 运行失败`
+        : '队列已停止',
+    )
+  }
+
+  watch(
+    () => live.liveStatus.value,
+    (status) => {
+      if (!status) return
+      if (mode.value === 'queue') {
+        if (status === 'paused') queue.setStatus('paused')
+        else if (status === 'running' || status === 'queued' || status === 'stopping') queue.setStatus('running')
+      }
+      if (isTerminalRunStatus(status)) void handleTerminal(status)
+    },
+  )
+
+  // 运行列表刷新后左侧监控/最近运行要能拿到终态与步骤结果。
+  watch(
+    () => live.runQuery.data.value?.status,
+    (status) => {
+      if (status && isTerminalRunStatus(status)) void handleTerminal(status)
+    },
+  )
+
+  // ---------------------------------------------------------------- 控制
+  function pause(): void {
+    if (runId.value === null || !live.isRunning.value) return
+    pauseMutation.mutate(undefined, {
+      onSuccess: () => {
+        if (mode.value === 'queue') queue.setStatus('paused')
+        ElMessage.success('已请求暂停')
+      },
+    })
+  }
+
+  function resume(): void {
+    if (runId.value === null || !live.isPaused.value) return
+    resumeMutation.mutate(
+      { ack: true },
+      {
+        onSuccess: () => {
+          if (mode.value === 'queue') queue.setStatus('running')
+          ElMessage.success('已请求继续运行')
+        },
+      },
+    )
+  }
+
+  async function stop(): Promise<void> {
+    const id = runId.value
+    if (id === null || !active.value) return
+    try {
+      await ElMessageBox.confirm(
+        mode.value === 'queue' ? '停止当前运行并终止整个队列？' : '停止当前运行？',
+        '停止运行',
+        { type: 'warning', confirmButtonText: '停止', cancelButtonText: '取消' },
+      )
+    } catch {
+      return
+    }
+    stopRequested.value = true
+    try {
+      await stopMutation.mutateAsync()
+      terminalHandledFor = id
+      if (mode.value === 'queue') {
+        const currentUid = queue.currentUid
+        if (currentUid) {
+          const item = queue.items.find((entry) => entry.uid === currentUid)
+          if (item?.status === 'running') queue.setItem(currentUid, 'stopped')
+        }
+        queue.skipPending()
+        queue.setStatus('stopped')
+      }
+      ElMessage.success('已请求停止')
+    } catch {
+      // 错误由全局提示处理
+    }
+  }
+
+  async function rerun(): Promise<void> {
+    if (!canStart.value) return
+    if (mode.value === 'queue' || (mode.value === null && queue.items.length > 0 && queue.currentUid)) {
+      queue.resetStatuses()
+      await startQueue()
+      return
+    }
+    const target = lastSingle
+    if (!target) return
+    await startSingleScript(target.script, target.variables)
+  }
+
+  function closeMonitor(): void {
+    if (active.value) return
+    resetMonitor()
+    mode.value = null
+    queue.setCurrent(null)
+    queue.setStatus('idle')
+  }
+
+  return {
+    queue,
+    get queueMode() {
+      return mode.value === 'queue'
+    },
+    runId,
+    monitorVisible,
+    active,
+    paused,
+    terminal,
+    starting: computed(() => starting.value),
+    startError,
+    runTitle: displayTitle,
+    runStatus,
+    runStatusMeta,
+    elapsedText: live.elapsedText,
+    currentStepLabel: live.currentStepLabel,
+    currentStepName: live.currentStepName,
+    stepRows: live.stepRows,
+    currentStepKey: live.currentStepKey,
+    progressPercent: live.percent,
+    counts: live.counts,
+    terminalTitle: live.terminalTitle,
+    progressTone: live.progressTone,
+    currentStepElapsedText: live.currentStepElapsedText,
+    deviceSerial: computed(() => serial.value),
+    stepStatus: live.stepStatus,
+    isRowRunning: live.isRowRunning,
+    withDuration: live.withDuration,
+    startQueue,
+    startSingleScript,
+    rerun,
+    pause,
+    resume,
+    stop,
+    closeMonitor,
+    canStart,
+  }
+}

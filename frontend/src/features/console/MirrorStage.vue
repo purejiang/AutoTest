@@ -16,6 +16,12 @@ import { useMirrorSession } from '../mirror/composables/useMirrorSession'
 import { usePointerGestures } from '../mirror/composables/usePointerGestures'
 import { useRunHintPlacement } from '../mirror/composables/useRunHintPlacement'
 import { describeConfigMismatch } from '../mirror/lib/configMismatch'
+import {
+  DISPLAY_PREF_DEFAULTS,
+  DISPLAY_PREF_KEYS,
+  SCRIPT_EFFECT_DEFAULT,
+  SCRIPT_EFFECT_PREF_KEY,
+} from '../mirror/lib/displayPrefs'
 import { boundsToBox, cropViewBox, geometryFromHello, normalizedToDevice } from '../mirror/lib/geometry'
 import { useLiveMarkersStore } from '@/stores/liveMarkers'
 import type { MirrorUiStatus } from '../mirror/types'
@@ -29,11 +35,6 @@ import UnsupportedNotice from '../mirror/components/UnsupportedNotice.vue'
 import '../mirror/mirror.css'
 import MirrorActionRail from './MirrorActionRail.vue'
 import MirrorDeviceHeader from './MirrorDeviceHeader.vue'
-
-const TOUCH_EFFECT_STORAGE_KEY = 'autotest.mirror.touch-effect'
-const TOUCH_SWIPE_STORAGE_KEY = 'autotest.mirror.swipe-effect'
-const TOUCH_RIPPLE_STORAGE_KEY = 'autotest.mirror.touch-ripple'
-const TOUCH_SCRIPT_STORAGE_KEY = 'autotest.mirror.script-effect'
 
 interface TouchEffectHandle {
   down: (clientX: number, clientY: number) => void
@@ -75,10 +76,14 @@ const touchEffectRef = ref<TouchEffectHandle | null>(null)
 const effectMenuRef = ref<HTMLDivElement | null>(null)
 const effectPopoverOpen = ref(false)
 
-const tapEffectEnabled = usePersistentFlag(TOUCH_EFFECT_STORAGE_KEY)
-const swipeEffectEnabled = usePersistentFlag(TOUCH_SWIPE_STORAGE_KEY)
-const rippleEnabled = usePersistentFlag(TOUCH_RIPPLE_STORAGE_KEY)
-const scriptEffectEnabled = usePersistentFlag(TOUCH_SCRIPT_STORAGE_KEY)
+const touchPositionEnabled = usePersistentFlag(
+  DISPLAY_PREF_KEYS.touchPosition,
+  DISPLAY_PREF_DEFAULTS.touchPosition,
+)
+const tapEffectEnabled = usePersistentFlag(DISPLAY_PREF_KEYS.touchEffect, DISPLAY_PREF_DEFAULTS.touchEffect)
+const swipeEffectEnabled = usePersistentFlag(DISPLAY_PREF_KEYS.swipeEffect, DISPLAY_PREF_DEFAULTS.swipeEffect)
+const rippleEnabled = usePersistentFlag(DISPLAY_PREF_KEYS.touchRipple, DISPLAY_PREF_DEFAULTS.touchRipple)
+const scriptEffectEnabled = usePersistentFlag(SCRIPT_EFFECT_PREF_KEY, SCRIPT_EFFECT_DEFAULT)
 const actionError = ref<string | null>(null)
 let errorTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -143,7 +148,7 @@ function onOverlayPointer(payload: { clientX: number; clientY: number; type: 'mo
 }
 
 function onCanvasPointer(event: PointerEvent): void {
-  if (hierarchyOpen.value) updatePointerReadout(event)
+  if (hierarchyOpen.value || touchPositionEnabled.value) updatePointerReadout(event)
 }
 const overlayBoxes = computed(() => {
   if (!hierarchyOpen.value || !hierarchyGeometry.value) return []
@@ -394,9 +399,17 @@ const fpsHint = computed(() => {
   const tail = '画面静止时设备不出新帧，两个数字都会变低，属正常。'
   return serverFps === undefined ? `${head}${tail}` : `${head}设备出帧 ${serverFps}fps。${tail}`
 })
-const showFps = computed(() => status.value !== 'idle')
+const hudVisible = computed(() => streaming.value)
+const resolutionText = computed(() => {
+  const hello = session.hello.value
+  if (!hello || !hello.width || !hello.height) return '—'
+  return `${hello.width}×${hello.height}`
+})
+const drawMs = computed(() => Math.round(session.stats.value.drawMs ?? 0))
+const droppedFrames = computed(() => session.stats.value.dropped ?? 0)
 const effectCount = computed(
   () =>
+    (touchPositionEnabled.value ? 1 : 0) +
     (tapEffectEnabled.value ? 1 : 0) +
     (tapEffectEnabled.value && rippleEnabled.value ? 1 : 0) +
     (swipeEffectEnabled.value ? 1 : 0) +
@@ -529,6 +542,7 @@ function sendKeySilent(key: string): void {
 }
 
 function toggleAllEffects(value: boolean): void {
+  touchPositionEnabled.value = value
   tapEffectEnabled.value = value
   swipeEffectEnabled.value = value
   rippleEnabled.value = value
@@ -586,13 +600,19 @@ defineExpose({
             :aria-expanded="effectPopoverOpen"
             @click="effectPopoverOpen = !effectPopoverOpen"
           >
-            特效
+            显示
             <span class="count" :class="{ on: effectCount > 0 }">{{ effectCount }}</span>
           </el-button>
-          <div v-if="effectPopoverOpen" class="effect-popover" role="dialog" aria-label="触控特效">
+          <div v-if="effectPopoverOpen" class="effect-popover" role="dialog" aria-label="显示设置">
             <div class="effect-head">
-              <strong>触控特效</strong>
+              <strong>显示</strong>
               <small>仅影响镜像上的视觉反馈，不改变实际点击</small>
+            </div>
+            <div class="effect-row">
+              <span class="effect-label"
+                ><strong>触控位置</strong><small>显示最近触点在设备上的坐标</small></span
+              >
+              <el-switch v-model="touchPositionEnabled" size="small" />
             </div>
             <div class="effect-row">
               <span class="effect-label"><strong>点击特效</strong><small>按下触点和长按呼吸环</small></span>
@@ -732,9 +752,17 @@ defineExpose({
             @start="session.startMirror()"
             @retry="session.reconnect()"
           />
-          <div v-if="showFps" class="stage-fps" aria-live="off" :title="fpsHint">
+          <div v-if="hudVisible" class="mirror-hud mirror-hud-left" aria-hidden="true">
+            {{ resolutionText }}
+          </div>
+          <div v-if="hudVisible" class="mirror-hud mirror-hud-right" :title="fpsHint">
             <span class="dot" :class="streaming ? 'live' : 'offline'" />
-            <span class="mono">{{ fps }} fps</span>
+            <span>{{ fps }} fps</span>
+            <span v-if="drawMs > 0">{{ drawMs }} ms</span>
+            <span>丢 {{ droppedFrames }}</span>
+          </div>
+          <div v-if="touchPositionEnabled && pointerReadout" class="mirror-touch-readout" aria-live="off">
+            {{ pointerReadout.x }}, {{ pointerReadout.y }}
           </div>
           <div v-if="hierarchyOpen && pointerReadout" class="hierarchy-cursor-readout">
             X {{ pointerReadout.x }} · Y {{ pointerReadout.y }}
