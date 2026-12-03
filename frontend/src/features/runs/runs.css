@@ -217,12 +217,6 @@
   word-break: break-all;
 }
 
-.run-var.override {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--ink);
-}
-
 .run-var-eq {
   color: var(--muted-2);
 }

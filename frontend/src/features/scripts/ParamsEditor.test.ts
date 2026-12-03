@@ -8,7 +8,7 @@ vi.mock('@/api/scripts', async () => {
     useScript: () => ({
       data: ref({
         data: {
-          variables: { name: 'x' },
+          variables: { name: 'x', account: '{{root.account}}' },
           settings: {
             retry: null,
             default_delay_before_ms: 0,
@@ -65,6 +65,7 @@ describe('ParamsEditor 子脚本配置说明', () => {
     const text = wrapper.text()
     expect(text).toContain('子脚本只接收这里显式传入的变量')
     expect(text).toContain('子脚本用到但未声明：missing')
+    expect(text).toContain('子脚本默认值引用了父脚本/根变量：root.account')
     expect(text).toContain('子脚本自身默认')
     expect(text).toContain('重试关')
     expect(text).toContain('本节点的重试/停顿/超时/失败策略作用于整段子脚本')

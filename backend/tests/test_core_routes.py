@@ -34,6 +34,8 @@ CRITICAL_HTTP: set[tuple[str, str]] = {
     ("GET", "/api/scripts/{script_id}"),
     ("GET", "/api/settings"),
     ("GET", "/api/settings/scrcpy/options"),
+    ("GET", "/api/variables"),
+    ("PUT", "/api/variables"),
 }
 
 CRITICAL_WS: set[str] = {

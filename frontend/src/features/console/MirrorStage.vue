@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Lock, VideoPause, VideoPlay } from '@element-plus/icons-vue'
+import { VideoPlay } from '@element-plus/icons-vue'
 import { onClickOutside } from '@vueuse/core'
 import { ElMessage } from 'element-plus'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -14,6 +14,7 @@ import { buildInspectorTree, labelOf, nodesWithinDepth } from '@/features/device
 import { useKeyboardInput } from '../mirror/composables/useKeyboardInput'
 import { useMirrorSession } from '../mirror/composables/useMirrorSession'
 import { usePointerGestures } from '../mirror/composables/usePointerGestures'
+import { useRunHintPlacement } from '../mirror/composables/useRunHintPlacement'
 import { describeConfigMismatch } from '../mirror/lib/configMismatch'
 import { boundsToBox, cropViewBox, geometryFromHello, normalizedToDevice } from '../mirror/lib/geometry'
 import { useLiveMarkersStore } from '@/stores/liveMarkers'
@@ -22,6 +23,7 @@ import MirrorStatusLine from '../mirror/components/MirrorStatusLine.vue'
 import MirrorStatusOverlay from '../mirror/components/MirrorStatusOverlay.vue'
 import LiveMarkersOverlay from '../mirror/components/LiveMarkersOverlay.vue'
 import MirrorOverlay from '../mirror/components/MirrorOverlay.vue'
+import MirrorRunHint from '../mirror/components/MirrorRunHint.vue'
 import TouchEffectOverlay from '../mirror/components/TouchEffectOverlay.vue'
 import UnsupportedNotice from '../mirror/components/UnsupportedNotice.vue'
 import '../mirror/mirror.css'
@@ -67,6 +69,7 @@ const emit = defineEmits<{
 }>()
 
 const rootRef = ref<HTMLDivElement | null>(null)
+const stageRef = ref<HTMLDivElement | null>(null)
 const canvasRef = ref<HTMLCanvasElement | null>(null)
 const touchEffectRef = ref<TouchEffectHandle | null>(null)
 const effectMenuRef = ref<HTMLDivElement | null>(null)
@@ -320,6 +323,11 @@ watch(
     effectPopoverOpen.value = false
   },
 )
+
+// 锁定/暂停提示：放大并让位到画面四周留白，放不下时移到舞台外整行横幅。
+const runHintActive = computed(() => props.runLocked || props.runPaused)
+const runHintMode = computed<'locked' | 'paused'>(() => (props.runLocked ? 'locked' : 'paused'))
+const runHintPlacement = useRunHintPlacement({ active: runHintActive, stageRef, canvasRef })
 
 watch(actionError, (value) => {
   if (errorTimer !== null) clearTimeout(errorTimer)
@@ -635,8 +643,14 @@ defineExpose({
         </span>
       </div>
 
+      <MirrorRunHint
+        v-if="runHintPlacement.kind === 'bar'"
+        :mode="runHintMode"
+        :placement="runHintPlacement"
+      />
+
       <div class="stage-wrap">
-        <div class="mirror-stage console-stage" @click="focusPanel">
+        <div ref="stageRef" class="mirror-stage console-stage" @click="focusPanel">
           <canvas
             ref="canvasRef"
             class="mirror-canvas"
@@ -725,19 +739,11 @@ defineExpose({
           <div v-if="hierarchyOpen && pointerReadout" class="hierarchy-cursor-readout">
             X {{ pointerReadout.x }} · Y {{ pointerReadout.y }}
           </div>
-          <div
-            v-if="runLocked || runPaused"
-            class="stage-run-hint"
-            :class="{ 'is-paused': runPaused && !runLocked }"
-            role="status"
-          >
-            <el-icon :size="12">
-              <Lock v-if="runLocked" />
-              <VideoPause v-else />
-            </el-icon>
-            <span v-if="runLocked">脚本运行中 · 镜像已锁定，暂停后可手动干预</span>
-            <span v-else>脚本已暂停 · 手动干预开启（操作会留痕）</span>
-          </div>
+          <MirrorRunHint
+            v-if="runHintPlacement.kind === 'pill' || runHintPlacement.kind === 'strip'"
+            :mode="runHintMode"
+            :placement="runHintPlacement"
+          />
         </div>
 
         <MirrorActionRail :locked="runLocked || frozen" @key="sendKeySilent" @screenshot="emit('screenshot')" />
@@ -1011,30 +1017,6 @@ defineExpose({
   font-family: var(--mono);
   font-size: 10px;
   pointer-events: none;
-}
-
-.stage-run-hint {
-  position: absolute;
-  bottom: 12px;
-  left: 50%;
-  z-index: 5;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: 12px;
-  background: rgba(10, 14, 20, 0.94);
-  color: #f8fafc;
-  font-size: 10.5px;
-  white-space: nowrap;
-  pointer-events: none;
-  transform: translateX(-50%);
-}
-
-.stage-run-hint.is-paused {
-  border-color: var(--amber);
-  color: var(--amber);
 }
 
 .stage-fps {

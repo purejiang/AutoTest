@@ -20,6 +20,7 @@ from typing import Any
 from ..android.resource_id import resource_id_matches
 from ..errors import ApiError
 from ..logs import logger
+from ..variables import missing_required_variables
 from .context import (
     MAX_SUB_DEPTH,
     PROTECTION_ERROR_CODES,
@@ -656,6 +657,15 @@ def execute_sub_script(ctx: RunContext, step: Any) -> dict[str, Any]:
         if str(value) != ""
     }
     child = ctx.child(snapshot, variables=variables)
+    missing_required = missing_required_variables(
+        snapshot.parsed.required_variables,
+        child.variables,
+    )
+    if missing_required:
+        raise NonRetryableError(
+            f"sub script {script_id} has empty required variables: "
+            f"{', '.join(missing_required)}"
+        )
 
     from .engine import run_script_with_context  # 延迟导入，避免 engine <-> executors 循环
 

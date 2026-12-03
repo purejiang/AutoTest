@@ -27,9 +27,12 @@ const switchStub = {
   template: '<button class="fake-switch" :data-disabled="String(disabled)" />',
 }
 
-function mountForm(data: ScriptData) {
+function mountForm(
+  data: ScriptData,
+  options: { props?: Record<string, unknown>; stubs?: Record<string, unknown> } = {},
+) {
   return mount(ScriptSettingsForm, {
-    props: { data },
+    props: { data, ...(options.props ?? {}) },
     global: {
       stubs: {
         'el-form': passthrough,
@@ -41,6 +44,7 @@ function mountForm(data: ScriptData) {
         'el-switch': switchStub,
         KeyValueEditor: true,
         RouterLink: true,
+        ...(options.stubs ?? {}),
       },
     },
   })
@@ -56,6 +60,41 @@ describe('ScriptSettingsForm 采集开关', () => {
     expect(wrapper.find('[data-test="script-screenshot"]').attributes('data-disabled')).toBe('false')
     expect(wrapper.find('[data-test="script-retry"]').attributes('data-disabled')).toBe('false')
     expect(wrapper.text()).toContain('不会继承这里的默认')
+  })
+})
+
+describe('ScriptSettingsForm 固定参数表与根变量', () => {
+  it('开启变量选择器、展示固定参数表说明，并提示不存在的根变量引用', () => {
+    const data = normalizeDraft({
+      steps: [],
+      variables: { account: '{{root.account}}' },
+      required_variables: ['account'],
+    })
+    const kvStub = {
+      props: {
+        variablePicker: { type: Boolean, default: false },
+        sourceLabel: { type: String, default: '' },
+        requiredKeys: { type: Array, default: () => [] },
+      },
+      template:
+        '<div class="kv" :data-picker="String(variablePicker)" :data-label="sourceLabel" :data-required="requiredKeys.join(\',\')" />',
+    }
+    const noticeStub = {
+      props: ['title'],
+      template: '<div class="notice">{{ title }}<slot /></div>',
+    }
+    const wrapper = mountForm(data, {
+      props: { rootVariables: {} },
+      stubs: { KeyValueEditor: kvStub, Notice: noticeStub },
+    })
+
+    expect(wrapper.find('.kv').attributes('data-picker')).toBe('true')
+    expect(wrapper.find('.kv').attributes('data-label')).toBe('根变量 / 脚本变量')
+    expect(wrapper.find('.kv').attributes('data-required')).toBe('account')
+    expect(wrapper.text()).toContain('固定参数表')
+    expect(wrapper.text()).toContain('必填')
+    expect(wrapper.text()).toContain('引用了不存在的变量')
+    expect(wrapper.text()).toContain('root.account')
   })
 })
 

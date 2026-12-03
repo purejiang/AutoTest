@@ -4,7 +4,7 @@ import { computed } from 'vue'
 import { useScript, useScripts } from '@/api/scripts'
 import type { NodeType, Target } from '@/types/api'
 import { numberOrNull } from '@/lib/format'
-import { collectUsedVariables } from '@/lib/scriptVars'
+import { collectUsedVariables, parseVariableNames } from '@/lib/scriptVars'
 
 import HelpTip from '@/components/HelpTip.vue'
 import Notice from '@/components/Notice.vue'
@@ -69,18 +69,37 @@ const childVariableDefaults = computed<Record<string, string>>(() => {
 
 const childUsedVariables = computed<string[]>(() => {
   const data = childScriptQuery.data.value?.data
-  return data ? collectUsedVariables(data) : []
+  // 只扫描 steps：子脚本变量默认值里的 {{root.x}} 不是“节点用了未声明变量”。
+  return data ? collectUsedVariables(data.steps ?? []) : []
 })
 
-// 只列子脚本真正用到的变量；声明了但没有任何 {{var}} 引用时不需要在父节点覆盖。
-const childVariableNames = computed<string[]>(() => childUsedVariables.value)
-
 const childDeclaredNames = computed<string[]>(() => Object.keys(childVariableDefaults.value))
+
+// 映射表展示子脚本的固定参数表：声明的全部变量 + 用到但未声明的变量。
+const childVariableNames = computed<string[]>(() => {
+  const out = [...childDeclaredNames.value]
+  for (const name of childUsedVariables.value) {
+    if (!out.includes(name)) out.push(name)
+  }
+  return out
+})
 
 // 子脚本用到但没声明的变量：显式传参模式下必须在这里填值，否则运行时会保留字面量并告警。
 const childUndeclaredVariables = computed<string[]>(() =>
   childUsedVariables.value.filter((name) => !childDeclaredNames.value.includes(name)),
 )
+
+// 子脚本默认值里引用了根变量/父脚本变量：子脚本运行时不解析这些名字，必须由父级映射传入。
+const childRootRefs = computed<string[]>(() => {
+  const declared = new Set(childDeclaredNames.value)
+  const out = new Set<string>()
+  for (const value of Object.values(childVariableDefaults.value)) {
+    for (const ref of parseVariableNames(String(value ?? ''))) {
+      if (!declared.has(ref)) out.add(ref)
+    }
+  }
+  return [...out].sort()
+})
 
 const parentVarExample = '{{父变量}}'
 
@@ -456,6 +475,10 @@ const needsAssertValue = computed(() => p.value.kind === 'text_contains' || p.va
     </div>
     <div v-if="childUndeclaredVariables.length > 0" class="hint sub-script-vars-warn">
       子脚本用到但未声明：{{ childUndeclaredVariables.join('、') }}；不填值会在运行时保持原样并告警。
+    </div>
+    <div v-if="childRootRefs.length > 0" class="hint sub-script-vars-warn">
+      子脚本默认值引用了父脚本/根变量：{{ childRootRefs.join('、') }}；子脚本运行时不解析这些名字，
+      请在左侧映射里显式传值。
     </div>
     <div v-else-if="childScriptQuery.isLoading.value" class="hint">正在读取子脚本变量…</div>
     <div v-if="childSettingsSummary" class="hint sub-script-defaults">

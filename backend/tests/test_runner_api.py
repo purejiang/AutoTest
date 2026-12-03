@@ -41,8 +41,16 @@ def api_client(runner_env):
         yield client
 
 
-def _create_script(settings: dict | None = None) -> tuple[str, dict]:
-    script = make_script([click_step("s1"), click_step("s2")], name="登录流程", settings=settings)
+def _create_script(
+    settings: dict | None = None,
+    variables: dict[str, str] | None = None,
+) -> tuple[str, dict]:
+    script = make_script(
+        [click_step("s1"), click_step("s2")],
+        name="登录流程",
+        settings=settings,
+        variables=variables,
+    )
     return insert_script(script), script
 
 
@@ -55,7 +63,7 @@ def _assert_error(response, code: str) -> dict:
 
 # ---------------------------------------------------------------- 创建
 def test_create_run_persists_and_starts(api_client, runner_env, monkeypatch):
-    script_id, _script = _create_script({"on_fail": "continue"})
+    script_id, _script = _create_script({"on_fail": "continue"}, variables={"user": ""})
     started: list[int] = []
     monkeypatch.setattr(engine, "start_run", started.append)
 
@@ -106,18 +114,186 @@ def test_run_variables_merge_script_defaults_with_overrides(api_client, runner_e
         json={"script_id": script_id, "serial": "fake-test", "variables": {"pkg": "com.example.override"}},
     ).json()
 
-    assert created["variables"] == {"pkg": "com.example.override"}
+    assert created["variables"] == {
+        "pkg": "com.example.override",
+        "user": "default-user",
+    }
     assert created["effective_variables"] == {
         "pkg": "com.example.override",
         "user": "default-user",
     }
 
     detail = api_client.get(f"/api/runs/{created['id']}").json()
-    assert detail["variables"] == {"pkg": "com.example.override"}
+    assert detail["variables"] == {
+        "pkg": "com.example.override",
+        "user": "default-user",
+    }
     assert detail["effective_variables"] == {"pkg": "com.example.override", "user": "default-user"}
 
     listing = api_client.get("/api/runs").json()
     assert listing["items"][0]["effective_variables"]["pkg"] == "com.example.override"
+
+
+def test_create_run_resolves_root_variables_into_fixed_table(api_client, runner_env, monkeypatch):
+    """根变量只在创建时作为引用源；解析后的固定参数表写入 runs.variables。"""
+    from app.services import variable_service
+
+    variable_service.save_root_variables({"root.account": "alice"})
+    script = make_script(
+        [click_step("s1")],
+        name="根变量脚本",
+        variables={
+            "account": "{{root.account}}",
+            "greeting": "nice {{root.account}}",
+        },
+    )
+    script_id = insert_script(script)
+    monkeypatch.setattr(engine, "start_run", lambda run_id: None)
+
+    created = api_client.post(
+        "/api/runs",
+        json={"script_id": script_id, "serial": "fake-test"},
+    ).json()
+
+    assert created["variables"] == {"account": "alice", "greeting": "nice alice"}
+    assert created["effective_variables"] == {"account": "alice", "greeting": "nice alice"}
+
+
+def test_create_run_rejects_unknown_variable_names(api_client, runner_env, monkeypatch):
+    """固定参数表：请求里出现未声明变量直接拒绝，不创建空跑。"""
+    script_id, _script = _create_script()
+    started: list[int] = []
+    monkeypatch.setattr(engine, "start_run", started.append)
+
+    response = api_client.post(
+        "/api/runs",
+        json={"script_id": script_id, "serial": "fake-test", "variables": {"x": "1"}},
+    )
+    error = _assert_error(response, "VALIDATION_ERROR")
+    assert error["details"]["unknown_variables"] == ["x"]
+    assert started == []
+
+
+def test_create_run_rejects_missing_root_reference(api_client, runner_env, monkeypatch):
+    script = make_script(
+        [click_step("s1")],
+        name="缺根变量",
+        variables={"account": "{{root.account}}"},
+    )
+    script_id = insert_script(script)
+    started: list[int] = []
+    monkeypatch.setattr(engine, "start_run", started.append)
+
+    response = api_client.post(
+        "/api/runs",
+        json={"script_id": script_id, "serial": "fake-test"},
+    )
+    error = _assert_error(response, "VALIDATION_ERROR")
+    assert error["details"]["unresolved"] == [{"name": "account", "ref": "root.account"}]
+    assert started == []
+
+
+def test_create_run_rejects_empty_required_variable(api_client, runner_env, monkeypatch):
+    """必填参数为空时在创建运行前拦截，不占用设备、不创建 Run。"""
+    script = make_script(
+        [click_step("s1")],
+        name="必填脚本",
+        variables={"account": "", "password": ""},
+        required_variables=["account", "password"],
+    )
+    script_id = insert_script(script)
+    started: list[int] = []
+    monkeypatch.setattr(engine, "start_run", started.append)
+
+    response = api_client.post(
+        "/api/runs",
+        json={"script_id": script_id, "serial": "fake-test"},
+    )
+    error = _assert_error(response, "VALIDATION_ERROR")
+    assert error["details"]["missing_required"] == ["account", "password"]
+    assert started == []
+    assert runner_env.acquisitions == []
+
+
+def test_create_run_accepts_required_variable_after_resolution(api_client, runner_env, monkeypatch):
+    from app.services import variable_service
+
+    variable_service.save_root_variables({"root.account": "alice"})
+    script = make_script(
+        [click_step("s1")],
+        name="必填脚本",
+        variables={"account": "{{root.account}}"},
+        required_variables=["account"],
+    )
+    script_id = insert_script(script)
+    monkeypatch.setattr(engine, "start_run", lambda run_id: None)
+
+    created = api_client.post(
+        "/api/runs",
+        json={"script_id": script_id, "serial": "fake-test"},
+    ).json()
+
+    assert created["variables"] == {"account": "alice"}
+
+
+def test_create_run_preflights_sub_script_required_variables(api_client, runner_env, monkeypatch):
+    """父脚本映射为空时，子脚本必填参数在创建 Run 前就被拦截。"""
+    child = make_script(
+        [click_step("c1")],
+        name="SDK新账号",
+        variables={"name": "", "ID": ""},
+        required_variables=["name", "ID"],
+    )
+    child_id = insert_script(child)
+    parent = make_script(
+        [make_step("s1", "sub_script", {"script_id": child_id, "variables": {}})],
+        name="全流程",
+        variables={"package_name": "com.example"},
+    )
+    parent_id = insert_script(parent)
+    started: list[int] = []
+    monkeypatch.setattr(engine, "start_run", started.append)
+
+    response = api_client.post(
+        "/api/runs",
+        json={"script_id": parent_id, "serial": "fake-test"},
+    )
+    error = _assert_error(response, "VALIDATION_ERROR")
+    issues = error["details"]["missing_sub_script_required"]
+    assert issues[0]["script_id"] == child_id
+    assert issues[0]["script_name"] == "SDK新账号"
+    assert issues[0]["missing"] == ["ID", "name"]
+    assert "子脚本「SDK新账号」" in error["message"]
+    assert started == []
+    assert runner_env.acquisitions == []
+
+
+def test_create_run_preflight_allows_mapped_sub_script_required(api_client, runner_env, monkeypatch):
+    child = make_script(
+        [click_step("c1")],
+        name="SDK新账号",
+        variables={"name": "", "ID": ""},
+        required_variables=["name", "ID"],
+    )
+    child_id = insert_script(child)
+    parent = make_script(
+        [
+            make_step(
+                "s1",
+                "sub_script",
+                {"script_id": child_id, "variables": {"name": "alice", "ID": "1"}},
+            )
+        ],
+        name="全流程",
+    )
+    parent_id = insert_script(parent)
+    monkeypatch.setattr(engine, "start_run", lambda run_id: None)
+
+    response = api_client.post(
+        "/api/runs",
+        json={"script_id": parent_id, "serial": "fake-test"},
+    )
+    assert response.status_code == 200, response.text
 
 
 def test_run_variables_interpolate_app_package_on_device(api_client, runner_env):
@@ -486,7 +662,7 @@ def test_control_endpoints_not_found(api_client):
 
 def test_create_run_plain_function_available_for_other_modules(api_client, runner_env, monkeypatch):
     """be-core 的 POST /api/scripts/{id}/run 直接调用 runs.create_run()（无 FastAPI 依赖）。"""
-    script_id, _script = _create_script()
+    script_id, _script = _create_script(variables={"a": ""})
     started: list[int] = []
     monkeypatch.setattr(engine, "start_run", started.append)
 
@@ -571,7 +747,7 @@ def test_delete_skips_artifact_outside_artifacts_dir(api_client, runner_env):
 
 
 def test_create_run_rejects_variable_cycles(api_client, runner_env, monkeypatch):
-    script_id, _script = _create_script()
+    script_id, _script = _create_script(variables={"name": "x"})
     started: list[int] = []
     monkeypatch.setattr(engine, "start_run", started.append)
 

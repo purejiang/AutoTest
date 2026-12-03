@@ -9,14 +9,14 @@ import { useRouter } from 'vue-router'
 import { describeApiError, get } from '@/api/client'
 import { runKeys, useActiveRun, useRuns, useStartRun } from '@/api/runs'
 import { useScripts } from '@/api/scripts'
+import { useRootVariables } from '@/api/variables'
 import type { Device, Run, Script } from '@/types/api'
-import { isActiveRunStatus, runStatusMeta, safeParseJson } from '@/lib/format'
+import { isActiveRunStatus, runStatusMeta } from '@/lib/format'
 import {
   collectUsedVariables,
   declaredVariables,
-  loadGlobalVarsText,
   loadRememberedRunVars,
-  saveGlobalVarsText,
+  missingVariables,
 } from '@/lib/scriptVars'
 import { useUiStore } from '@/stores/ui'
 import StatusTag from '@/components/StatusTag.vue'
@@ -24,8 +24,8 @@ import StatusTag from '@/components/StatusTag.vue'
 import RecentRunsCard from '@/features/runs/RecentRunsCard.vue'
 import RecentRunsList from '@/features/runs/RecentRunsList.vue'
 import RunMonitor from '@/features/runs/RunMonitor.vue'
-import VariableField from '@/components/VariableField.vue'
 
+import RootVariablesPanel from './RootVariablesPanel.vue'
 import RunParamsDialog from './RunParamsDialog.vue'
 import Notice from '@/components/Notice.vue'
 
@@ -72,59 +72,29 @@ function openScript(script: Script): void {
   void router.push(`/scripts/${encodeURIComponent(script.id)}`)
 }
 
-// ---------------------------------------------------------------- 变量面板（默认覆盖）
+// ---------------------------------------------------------------- 根变量 / 运行参数
 const varsOpen = ref(false)
-const variablesText = ref(loadGlobalVarsText())
-
-interface VarsParseOk {
-  ok: true
-  value: Record<string, string>
-}
-interface VarsParseFail {
-  ok: false
-  error: string
-}
-
-/** 全局面板 JSON -> 默认覆盖值；留空 = 不覆盖。 */
-function parseGlobalVariables(text: string): VarsParseOk | VarsParseFail {
-  const trimmed = text.trim()
-  if (!trimmed) return { ok: true, value: {} }
-  const parsed = safeParseJson<unknown>(trimmed)
-  if (!parsed.ok) return { ok: false, error: 'JSON 解析失败，请检查变量面板中的内容。' }
-  const value = parsed.value
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    return { ok: false, error: '变量必须是 JSON 对象，例如 {"user": "alice"}。' }
-  }
-  const result: Record<string, string> = {}
-  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-    result[key] = typeof item === 'string' ? item : String(item)
-  }
-  return { ok: true, value: result }
-}
-
-watch(variablesText, (value) => saveGlobalVarsText(value))
-
-const globalParse = computed(() => parseGlobalVariables(variablesText.value))
-const globalVariables = computed<Record<string, string>>(() =>
-  globalParse.value.ok ? globalParse.value.value : {},
+// 与 RootVariablesPanel 共用同一 query key；这里只用于运行参数弹窗的引用预填。
+const rootQuery = useRootVariables()
+const rootVariables = computed<Record<string, string>>(
+  () => rootQuery.data.value?.variables ?? {},
 )
-const varsError = computed(() => (globalParse.value.ok ? '' : globalParse.value.error))
+const rootVariablesCount = computed(() => Object.keys(rootVariables.value).length)
 
-// ---------------------------------------------------------------- 运行参数弹窗
 const paramsOpen = ref(false)
 const paramsScript = ref<Script | null>(null)
 const paramsStarting = ref(false)
 
-/** 脚本有默认变量 / 用到 {{x}} / 有上次记住的覆盖 / 有全局默认覆盖 -> 先弹运行参数。 */
-function needsRunParams(script: Script, global: Record<string, string>): boolean {
+/** 有声明变量 / 步骤里用到但未声明 / 有上次记住的覆盖 -> 先弹运行参数（根变量本身不弹窗）。 */
+function needsRunParams(script: Script): boolean {
   const defaults = declaredVariables(script.data?.variables)
-  const used = collectUsedVariables(script.data)
+  const used = collectUsedVariables(script.data?.steps ?? [])
+  const missing = missingVariables(defaults, used)
   const remembered = loadRememberedRunVars(script.id)
   return (
     Object.keys(defaults).length > 0 ||
-    used.length > 0 ||
-    Object.keys(remembered).length > 0 ||
-    Object.keys(global).length > 0
+    missing.length > 0 ||
+    Object.keys(remembered).length > 0
   )
 }
 
@@ -250,19 +220,13 @@ async function startScript(scriptId: string, variables: Record<string, string>):
   }
 }
 
-/** 点「运行」：需要参数就弹窗，否则直接用当前默认覆盖启动。 */
+/** 点「运行」：需要参数（声明/缺失/上次覆盖）就弹窗，否则直接启动；根变量由后端解析。 */
 async function requestRun(script: Script): Promise<boolean> {
-  const parsed = globalParse.value
-  if (!parsed.ok) {
-    varsOpen.value = true
-    ElMessage.error(parsed.error)
-    return false
-  }
-  if (needsRunParams(script, parsed.value)) {
+  if (needsRunParams(script)) {
     openRunParams(script)
     return true
   }
-  return startScript(script.id, parsed.value)
+  return startScript(script.id, {})
 }
 
 async function runScript(script: Script): Promise<void> {
@@ -379,7 +343,7 @@ watch(
         <span class="count-pill">{{ total }}</span>
         <span class="spacer" />
         <el-button size="small" text :class="{ active: varsOpen }" @click="varsOpen = !varsOpen"
-          >变量</el-button
+          >根变量<span v-if="rootVariablesCount > 0">（{{ rootVariablesCount }}）</span></el-button
         >
         <el-tooltip content="刷新脚本列表" placement="bottom">
           <el-button
@@ -403,22 +367,7 @@ watch(
         @clear="clearSearch"
       />
 
-      <div v-if="varsOpen" class="vars-panel">
-        <label class="vars-label">变量覆盖（JSON，可选）</label>
-        <VariableField
-          v-model="variablesText"
-          :variables="globalVariables"
-          multiline
-          :rows="4"
-          class="code-text"
-          placeholder='{ "user": "alice" }'
-        />
-        <div class="hint">
-          默认覆盖：对所有脚本生效；运行参数弹窗会基于它预填并允许逐次修改。留空表示不覆盖，值按字符串发送；
-          值里可用 <code v-pre>{{参数名}}</code> 引用其他全局参数。
-        </div>
-        <div v-if="varsError" class="inline-error vars-error">{{ varsError }}</div>
-      </div>
+      <RootVariablesPanel v-if="varsOpen" class="vars-panel" />
 
       <div v-if="runId !== null && isActiveRunStatus(runStatus)" class="active-run-bar">
         <StatusTag :tone="runMeta.tone">{{ runMeta.label }}</StatusTag>
@@ -525,7 +474,7 @@ watch(
       :open="paramsOpen"
       :script="paramsScript"
       :device-serial="serial"
-      :global-variables="globalVariables"
+      :root-variables="rootVariables"
       :starting="paramsStarting"
       @close="paramsOpen = false"
       @start="startFromParams"
@@ -583,22 +532,6 @@ watch(
   border: 1px solid var(--line);
   border-radius: 7px;
   background: var(--surface-2);
-}
-
-.vars-label {
-  display: block;
-  margin-bottom: 5px;
-  color: var(--muted);
-  font-size: 10.5px;
-  font-weight: 500;
-}
-
-.vars-panel .hint {
-  margin-top: 5px;
-}
-
-.vars-error {
-  margin-top: 5px;
 }
 
 .active-run-bar {

@@ -4,18 +4,52 @@ import { computed } from 'vue'
 import { useSettings } from '@/api/settings'
 import type { ScriptData, ScriptSettings } from '@/types/api'
 import { numberOrNull } from '@/lib/format'
+import {
+  declaredVariables,
+  findUnresolvedReferences,
+  findVariableCycle,
+} from '@/lib/scriptVars'
 
 import { describeFailureFlow } from './lib/failure'
 import { editRetry, normalizeScriptRetry, scriptRetryOn } from './lib/retry'
 import HelpTip from '@/components/HelpTip.vue'
+import Notice from '@/components/Notice.vue'
 import KeyValueEditor from './KeyValueEditor.vue'
 import { RERUN_SAFETY_OPTIONS } from './nodeDefaults'
 
-const props = defineProps<{ data: ScriptData }>()
+const props = withDefaults(
+  defineProps<{
+    data: ScriptData
+    /** 根变量：脚本变量默认值可用 {{root.xxx}} 引用。 */
+    rootVariables?: Record<string, string>
+  }>(),
+  { rootVariables: () => ({}) },
+)
 const emit = defineEmits<{ change: [data: ScriptData] }>()
 
 const settings = computed(() => props.data.settings)
 const retryOn = computed(() => scriptRetryOn(settings.value.retry))
+
+const scriptVariables = computed<Record<string, string>>(() =>
+  declaredVariables(props.data.variables),
+)
+const variableIssues = computed(() => {
+  const cycle = findVariableCycle(scriptVariables.value)
+  const rootSameName =
+    cycle && cycle.length >= 2 && cycle[0] === cycle[1] && cycle[0] in props.rootVariables
+  return {
+    cycle,
+    unresolved: findUnresolvedReferences(scriptVariables.value, props.rootVariables),
+    cycleHint: rootSameName
+      ? `根变量「${cycle[0]}」与脚本变量同名，建议给根变量加 root. 前缀换名。`
+      : '',
+  }
+})
+
+/** 值输入框可引用：根变量 + 本脚本其他变量（KeyValueEditor 会去掉当前 key）。 */
+function variableSources(): Record<string, string> {
+  return { ...props.rootVariables, ...scriptVariables.value }
+}
 
 // 采集类开关受全局能力约束：设置里没开，脚本里不允许开（开关置灰）。
 const settingsQuery = useSettings()
@@ -41,6 +75,11 @@ function patchData(partial: Partial<ScriptData>): void {
 
 function patchSettings(partial: Partial<ScriptSettings>): void {
   emit('change', { ...props.data, settings: { ...props.data.settings, ...partial } })
+}
+
+/** 变量名和必填名单必须一次更新，避免两次 patch 互相覆盖。 */
+function applyVariables(value: Record<string, string>, requiredKeys: string[]): void {
+  patchData({ variables: value, required_variables: requiredKeys })
 }
 
 function toggleScriptRetry(checked: boolean): void {
@@ -73,11 +112,48 @@ function setRetryInterval(value: number | null | undefined): void {
         />
       </el-form-item>
       <el-form-item label="脚本变量 variables" class="full">
-        <KeyValueEditor
-          :value="data.variables"
-          empty-hint="暂无脚本变量；步骤参数里支持变量插值"
-          @update:value="patchData({ variables: $event })"
-        />
+        <div class="script-vars-field">
+          <KeyValueEditor
+            :value="data.variables"
+            :required-keys="data.required_variables ?? []"
+            variable-picker
+            :variable-sources="variableSources"
+            source-label="根变量 / 脚本变量"
+            empty-hint="暂无脚本变量；节点/运行参数只能引用这里声明的名字"
+            @change="applyVariables"
+          />
+          <div class="hint script-vars-hint">
+            这些变量就是运行时的固定参数表；节点只能引用本脚本声明的变量。值可用
+            <code v-pre>{{root.xxx}}</code>
+            引用根变量（建议根变量加 <code>root.</code> 前缀，避免与脚本变量重名）。
+          </div>
+          <div class="hint script-vars-hint">
+            勾选「必填」的参数在开始运行前校验：解析后为空/纯空白会直接拦截，不会等到执行到节点。
+          </div>
+          <div class="hint script-vars-hint">
+            本脚本作为子脚本运行时看不到根变量；需要父脚本在「变量覆盖」里显式映射传值。
+          </div>
+          <Notice
+            v-if="variableIssues.cycle"
+            severity="danger"
+            variant="compact"
+            title="变量循环引用"
+          >
+            {{ variableIssues.cycle.join(' → ') }}：变量值不能引用自己。
+            <div v-if="variableIssues.cycleHint" class="hint">{{ variableIssues.cycleHint }}</div>
+          </Notice>
+          <Notice
+            v-else-if="variableIssues.unresolved.length > 0"
+            severity="warning"
+            variant="compact"
+            title="引用了不存在的变量"
+          >
+            <span v-for="item in variableIssues.unresolved" :key="`${item.name}-${item.ref}`">
+              {{ item.name }} → {{ item.ref }}
+            </span>
+            。请先在控制台「根变量」里补充，或修正变量值。
+          </Notice>
+        </div>
       </el-form-item>
     </div>
 
@@ -325,5 +401,17 @@ function setRetryInterval(value: number | null | undefined): void {
 
 .capture-field a:hover {
   text-decoration: underline;
+}
+
+.script-vars-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+}
+
+.script-vars-hint {
+  line-height: 1.5;
 }
 </style>

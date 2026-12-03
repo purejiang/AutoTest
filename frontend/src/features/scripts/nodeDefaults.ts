@@ -132,11 +132,19 @@ export function normalizeScriptData(script: Script): ScriptData {
 /** 宽松兜底：后端返回的 data 可能缺字段（导入/迁移），前端补齐到完整 ScriptData。 */
 export function normalizeDraft(raw: Partial<ScriptData>): ScriptData {
   const rawSafety = raw.settings?.default_rerun_safety
+  const variables = raw.variables ?? {}
+  const requiredVariables = Array.isArray(raw.required_variables)
+    ? raw.required_variables.filter(
+        (name) =>
+          typeof name === 'string' && Object.prototype.hasOwnProperty.call(variables, name),
+      )
+    : []
   return {
     schema_version: raw.schema_version ?? 1,
     name: raw.name ?? '未命名脚本',
     notes: raw.notes ?? '',
-    variables: raw.variables ?? {},
+    variables,
+    required_variables: requiredVariables,
     settings: {
       ...DEFAULT_SETTINGS,
       ...(raw.settings ?? {}),

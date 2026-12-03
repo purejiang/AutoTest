@@ -69,12 +69,14 @@ def make_script(
     name: str = "测试脚本",
     variables: dict[str, str] | None = None,
     settings: dict[str, Any] | None = None,
+    required_variables: list[str] | None = None,
 ) -> dict[str, Any]:
     return {
         "schema_version": 1,
         "name": name,
         "notes": "",
         "variables": dict(variables or {}),
+        "required_variables": list(required_variables or []),
         "settings": dict(settings or {}),
         "defaults": {"retry": None},
         "steps": steps,

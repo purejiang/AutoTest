@@ -1,31 +1,44 @@
 <script setup lang="ts">
-// 带「{{ }}」变量按钮的输入框：单行用 suffix，多行在下方右对齐。
-// 变量按钮插入到光标处（保留选区），无 provider 时按钮自动隐藏（退化成普通 el-input）。
-import { computed, nextTick, ref, useAttrs, type StyleValue } from 'vue'
+// 带「{{ }}」变量按钮的输入框：引用在输入框内显示为标签（名字 + ×），
+// 普通文字保持普通文字；变量按钮固定在输入框最右侧。
+// 不传 variables 时沿用上层 ScriptEditorPage 的变量上下文；传了则在本字段建立本地上下文。
+import { computed, ref } from 'vue'
 
-import { provideScriptVariables } from '@/composables/useScriptVariables'
-import { insertToken } from '@/lib/scriptVars'
+import { provideScriptVariables, useScriptVariables } from '@/composables/useScriptVariables'
 
+import VariableChipInput from './VariableChipInput.vue'
 import VariablePickerButton from './VariablePickerButton.vue'
-
-defineOptions({ inheritAttrs: false })
 
 const props = withDefaults(
   defineProps<{
     modelValue?: string
-    /** 多行（textarea）：变量按钮放输入框下方。 */
+    /** 多行（textarea）：变量按钮放右上角。 */
     multiline?: boolean
     disabled?: boolean
-    /**
-     * 显式提供可插入变量（运行参数弹窗/全局面板用）。
-     * 不传时沿用 ScriptEditorPage 的变量上下文；传了则在本字段内建立本地上下文。
-     */
+    /** 显式提供可插入变量（运行参数弹窗/根变量表单用）。 */
     variables?: Record<string, string>
+    /** 变量来源文案（根变量/脚本变量/可引用变量）。 */
+    sourceLabel?: string
+    placeholder?: string
+    rows?: number
+    size?: 'small' | 'default' | 'large'
+    ariaLabel?: string
   }>(),
-  { modelValue: '', multiline: false, disabled: false },
+  {
+    modelValue: '',
+    multiline: false,
+    disabled: false,
+    variables: undefined,
+    sourceLabel: '',
+    placeholder: '',
+    rows: 3,
+    size: 'default',
+    ariaLabel: '',
+  },
 )
 
-const localVariables = computed(() => props.variables ?? {})
+const ambient = useScriptVariables()
+const localVariables = computed<Record<string, string>>(() => props.variables ?? {})
 if (props.variables !== undefined) {
   provideScriptVariables({
     variables: localVariables,
@@ -34,105 +47,67 @@ if (props.variables !== undefined) {
     addVariable: () => {},
     openSettings: () => {},
     showManage: false,
+    label: props.sourceLabel || '可引用变量',
   })
 }
+
+const availableVariables = computed<Record<string, string>>(() =>
+  props.variables !== undefined ? localVariables.value : (ambient?.variables.value ?? {}),
+)
+const sourceLabel = computed(
+  () => props.sourceLabel || ambient?.label || (props.variables !== undefined ? '可引用变量' : '变量'),
+)
 
 const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
 
-const attrs = useAttrs()
-const boxRef = ref<HTMLElement | null>(null)
-// 点变量按钮时输入框会失焦，先记住最后一次光标/选区，插入时再用。
-let lastCaret: { start: number; end: number } | null = null
-
-function currentElement(): HTMLInputElement | HTMLTextAreaElement | null {
-  return boxRef.value?.querySelector<HTMLInputElement | HTMLTextAreaElement>('input, textarea') ?? null
-}
-
-function rememberCaret(): void {
-  const el = currentElement()
-  if (!el) return
-  const fallback = el.value.length
-  const start = el.selectionStart ?? fallback
-  lastCaret = { start, end: el.selectionEnd ?? start }
-}
-
-const rootClass = computed(() => attrs.class)
-const rootStyle = computed<StyleValue | undefined>(() => attrs.style as StyleValue | undefined)
-const innerAttrs = computed(() => {
-  const { class: _class, style: _style, ...rest } = attrs
-  return rest
-})
+const chipInput = ref<InstanceType<typeof VariableChipInput> | null>(null)
 
 function insert(name: string): void {
-  const el = currentElement()
-  const current = props.modelValue ?? ''
-  const focused = el !== null && document.activeElement === el
-  let start = current.length
-  let end = start
-  if (focused && el.selectionStart !== null) {
-    start = el.selectionStart
-    end = el.selectionEnd ?? start
-  } else if (lastCaret) {
-    start = lastCaret.start
-    end = lastCaret.end
-  }
-  const result = insertToken(current, name, start, end)
-  lastCaret = { start: result.caret, end: result.caret }
-  emit('update:modelValue', result.text)
-  void nextTick(() => {
-    if (!el) return
-    el.focus()
-    try {
-      el.setSelectionRange(result.caret, result.caret)
-    } catch {
-      // number/email 等 input type 不支持 setSelectionRange
-    }
-  })
+  chipInput.value?.insertVariable(name)
 }
 </script>
 
 <template>
-  <div
-    ref="boxRef"
-    class="variable-field"
-    :class="[rootClass, { 'is-multiline': multiline }]"
-    :style="rootStyle"
-    @mousedown="rememberCaret"
-    @keyup="rememberCaret"
-    @focusout="rememberCaret"
-  >
-    <el-input
-      v-bind="innerAttrs"
+  <div class="variable-field" :class="{ 'is-multiline': multiline }">
+    <VariableChipInput
+      ref="chipInput"
       :model-value="modelValue"
-      :type="multiline ? 'textarea' : 'text'"
+      :multiline="multiline"
       :disabled="disabled"
+      :placeholder="placeholder"
+      :rows="rows"
+      :size="size"
+      :variables="availableVariables"
+      :aria-label="ariaLabel || placeholder || `${sourceLabel}输入`"
       @update:model-value="emit('update:modelValue', $event)"
-    >
-      <template v-if="!multiline" #suffix>
-        <VariablePickerButton :disabled="disabled" @pick="insert" />
-      </template>
-    </el-input>
-    <div v-if="multiline" class="variable-field-foot">
-      <VariablePickerButton :disabled="disabled" placement="top-end" @pick="insert" />
+    />
+    <div class="variable-field-picker">
+      <VariablePickerButton :disabled="disabled" :placement="multiline ? 'top-end' : 'bottom-end'" @pick="insert" />
     </div>
   </div>
 </template>
 
 <style scoped>
 .variable-field {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 2px;
   min-width: 0;
-}
-
-.variable-field :deep(.el-input) {
   width: 100%;
 }
 
-.variable-field-foot {
+.variable-field-picker {
+  position: absolute;
+  z-index: 2;
+  top: 50%;
+  right: 4px;
   display: flex;
-  justify-content: flex-end;
-  min-height: 16px;
+  align-items: center;
+  transform: translateY(-50%);
+}
+
+.variable-field.is-multiline .variable-field-picker {
+  top: 4px;
+  transform: none;
 }
 </style>

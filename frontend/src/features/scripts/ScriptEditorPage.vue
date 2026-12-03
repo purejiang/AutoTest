@@ -7,6 +7,7 @@ import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 
 import { describeApiError, validationErrorsOf } from '@/api/client'
 import { useScript, useUpdateScript, useValidateScriptData } from '@/api/scripts'
+import { useRootVariables } from '@/api/variables'
 import { provideScriptVariables } from '@/composables/useScriptVariables'
 import {
   collectUsedVariables,
@@ -209,8 +210,13 @@ function patchNode(next: StepNode): void {
 }
 
 // 变量上下文：节点表单里的「{{ }}」按钮、未声明变量提示都从这里取（随草稿实时变化）。
+// 只扫描 steps：脚本变量默认值里的 {{root.xxx}} 是根变量引用，不是“节点用了未声明变量”。
+const rootVariablesQuery = useRootVariables()
+const rootVariables = computed<Record<string, string>>(
+  () => rootVariablesQuery.data.value?.variables ?? {},
+)
 const scriptVariables = computed<Record<string, string>>(() => declaredVariables(draft.value?.variables))
-const usedVariables = computed<string[]>(() => collectUsedVariables(draft.value))
+const usedVariables = computed<string[]>(() => collectUsedVariables(draft.value?.steps ?? []))
 const missingScriptVariables = computed<string[]>(() =>
   missingVariables(scriptVariables.value, usedVariables.value),
 )
@@ -219,6 +225,7 @@ provideScriptVariables({
   variables: scriptVariables,
   used: usedVariables,
   missing: missingScriptVariables,
+  label: '脚本变量',
   addVariable(name: string): void {
     const data = draft.value
     if (!data) return
@@ -708,7 +715,7 @@ function jumpToPath(path: string): void {
     </div>
 
     <el-drawer v-model="settingsDrawerOpen" title="脚本设置" :size="settingsDrawerSize" append-to-body class="settings-drawer">
-      <ScriptSettingsForm :data="draft" @change="applyDraft" />
+      <ScriptSettingsForm :data="draft" :root-variables="rootVariables" @change="applyDraft" />
       <div class="script-meta">
         <div><span>脚本 ID</span><code class="code-text">{{ id }}</code></div>
         <div><span>来源</span><StatusTag :tone="source.tone">{{ source.label }}</StatusTag></div>

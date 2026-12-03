@@ -11,8 +11,6 @@ export const VARIABLE_RE = new RegExp(VARIABLE_RE_SOURCE, 'g')
 /** 变量名允许的字符（与插值正则的捕获组一致）。 */
 export const VARIABLE_NAME_RE = /^[A-Za-z0-9_.-]+$/
 export const RUN_VARS_STORAGE_PREFIX = 'autotest.runVars.v1.'
-/** 控制台「变量覆盖」全局面板的原文；仅浏览器本地持久化，不写后端。 */
-export const GLOBAL_VARS_STORAGE_KEY = 'autotest.globalVars.v1'
 
 export function buildToken(name: string): string {
   return `{{${name}}}`
@@ -78,22 +76,86 @@ export function missingVariables(declared: Record<string, string>, used: Iterabl
 }
 
 /**
- * 运行参数弹窗要展示/允许覆盖的变量名：脚本声明的 ∪ 脚本用到的。
- *
- * 声明过的变量就是本次运行的参数（没填就是空），即使当前节点还没插值也应能填；
- * 只按“用到”过滤会让“先声明、再在节点/子脚本参数里引用”的参数在控制台里填不了。
+ * 从文本里找出所有 `{{name}}` 的位置（用于输入框内联标签）。
+ * 返回的 start/end 是原文本下标，raw 含花括号，name 是去掉空白后的变量名。
  */
-export function runParamNames(declared: Record<string, string>, used: Iterable<string>): Set<string> {
-  const names = new Set(Object.keys(declared))
-  for (const name of used) names.add(name)
-  return names
+export function tokenizeVariables(text: string): Array<{ start: number; end: number; name: string; raw: string }> {
+  const out: Array<{ start: number; end: number; name: string; raw: string }> = []
+  const re = new RegExp(VARIABLE_RE_SOURCE, 'g')
+  for (const match of text.matchAll(re)) {
+    const start = match.index ?? 0
+    out.push({ start, end: start + match[0].length, name: match[1] ?? '', raw: match[0] })
+  }
+  return out
 }
 
-/** 脚本默认值 + 覆盖值合并（覆盖优先）。 */
+/** 与后端同规则：`outer` 是外层作用域，`values` 同名优先。 */
+export function findUnresolvedReferences(
+  values: Record<string, string>,
+  outer: Record<string, string> = {},
+): Array<{ name: string; ref: string }> {
+  const scope = { ...outer, ...values }
+  const out: Array<{ name: string; ref: string }> = []
+  const seen = new Set<string>()
+  for (const [name, value] of Object.entries(values)) {
+    for (const ref of parseVariableNames(value)) {
+      if (ref in scope) continue
+      const key = `${name}\u0000${ref}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push({ name, ref })
+    }
+  }
+  return out
+}
+
+export interface VariableResolution {
+  /** 解析后的值（只含传入 values 的键）。 */
+  values: Record<string, string>
+  /** 循环路径，如 `['a','b','a']`。 */
+  cycle: string[] | null
+  /** 引用不到的名字。 */
+  unresolved: Array<{ name: string; ref: string }>
+}
+
 /**
- * 找出变量值之间的循环引用（含自引用），返回 cycle 路径：`['name','name']`。
- * 只检查 values 里存在的变量；未知引用留给运行时保留字面量，不算循环。
+ * 变量值层的递归解析（与后端 variables.resolve_variables 一致）：
+ * - 支持字符串内嵌引用：`nice {{A}}` → `nice great`；
+ * - 未知/循环引用保留字面量；
+ * - 只返回传入 values 的键，outer 只作为引用源。
  */
+export function resolveVariables(
+  values: Record<string, string>,
+  outer: Record<string, string> = {},
+): VariableResolution {
+  const scope = { ...outer, ...values }
+  const resolved: Record<string, string> = {}
+  let cycle: string[] | null = null
+
+  const resolve = (name: string, stack: string[]): string => {
+    if (name in resolved) return resolved[name]
+    if (stack.includes(name)) {
+      if (!cycle) cycle = [...stack.slice(stack.indexOf(name)), name]
+      return `{{${name}}}`
+    }
+    if (!(name in scope)) return `{{${name}}}`
+    const next = [...stack, name]
+    const out = scope[name].replace(new RegExp(VARIABLE_RE_SOURCE, 'g'), (_all, ref: string) =>
+      resolve(ref, next),
+    )
+    resolved[name] = out
+    return out
+  }
+
+  for (const name of Object.keys(values)) resolve(name, [])
+  return {
+    values: Object.fromEntries(Object.keys(values).map((name) => [name, resolved[name] ?? values[name]])),
+    cycle,
+    unresolved: findUnresolvedReferences(values, outer),
+  }
+}
+
+/** 找出变量值之间的循环引用（含自引用），返回 cycle 路径：`['name','name']`。 */
 export function findVariableCycle(values: Record<string, string>): string[] | null {
   const state = new Map<string, 1 | 2>()
   const stack: string[] = []
@@ -167,29 +229,6 @@ export function insertToken(value: string, name: string, start?: number, end?: n
 }
 
 // ---------------------------------------------------------------- 按脚本记忆
-
-/** 读取全局面板原文；没有/隐私模式返回空串。 */
-export function loadGlobalVarsText(): string {
-  const store = storage()
-  if (!store) return ''
-  try {
-    return store.getItem(GLOBAL_VARS_STORAGE_KEY) ?? ''
-  } catch {
-    return ''
-  }
-}
-
-/** 保存全局面板原文；留空清掉 key。原文保留（即使暂时是非法 JSON，避免编辑内容丢失）。 */
-export function saveGlobalVarsText(text: string): void {
-  const store = storage()
-  if (!store) return
-  try {
-    if (!text.trim()) store.removeItem(GLOBAL_VARS_STORAGE_KEY)
-    else store.setItem(GLOBAL_VARS_STORAGE_KEY, text)
-  } catch {
-    // 配额/禁用：忽略
-  }
-}
 
 function storage(): Storage | null {
   try {

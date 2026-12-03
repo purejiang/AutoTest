@@ -22,6 +22,8 @@ def isolated_data_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("AUTOTEST_DATA_DIR", str(tmp_path / "data"))
     # 脚本是 JSON 文件：测试绝不能读写 ~/.autotest/scripts
     monkeypatch.setenv("AUTOTEST_SCRIPTS_DIR", str(tmp_path / "scripts"))
+    # 根变量同属用户资产：默认在 ~/.autotest/variables.json，测试必须隔离。
+    monkeypatch.setenv("AUTOTEST_VARIABLES", str(tmp_path / "variables.json"))
     config.reset_to_defaults()
     yield
 

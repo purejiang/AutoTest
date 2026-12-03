@@ -5,18 +5,17 @@ import {
   collectUsedVariables,
   declaredVariables,
   diffOverrides,
+  findUnresolvedReferences,
   findVariableCycle,
   insertToken,
   loadRememberedRunVars,
   mergeVariableValues,
   missingVariables,
   parseVariableNames,
-  runParamNames,
+  resolveVariables,
   saveRememberedRunVars,
   clearRememberedRunVars,
-  GLOBAL_VARS_STORAGE_KEY,
-  loadGlobalVarsText,
-  saveGlobalVarsText,
+  tokenizeVariables,
   validVariableName,
 } from './scriptVars'
 
@@ -65,13 +64,6 @@ describe('variable helpers', () => {
   })
 })
 
-describe('runParamNames', () => {
-  it('keeps declared-but-unused variables so runs can override sub-script inheritance', () => {
-    const names = runParamNames({ package_name: '', ID: '' }, ['ID', 'name'])
-    expect([...names]).toEqual(['package_name', 'ID', 'name'])
-  })
-})
-
 describe('insertToken', () => {
   it('builds the token', () => {
     expect(buildToken('user')).toBe('{{user}}')
@@ -112,22 +104,64 @@ describe('remembered run vars', () => {
 })
 
 
-describe('global vars persistence', () => {
-  it('persists raw text and clears empty values', () => {
-    window.localStorage.removeItem(GLOBAL_VARS_STORAGE_KEY)
-    saveGlobalVarsText('{"base":"alice","full":"{{base}}/x"}')
-    expect(loadGlobalVarsText()).toBe('{"base":"alice","full":"{{base}}/x"}')
-    saveGlobalVarsText('   ')
-    expect(loadGlobalVarsText()).toBe('')
-  })
-})
-
-
 describe('findVariableCycle', () => {
   it('detects self references and multi-variable cycles', () => {
     expect(findVariableCycle({ name: '{{name}}' })).toEqual(['name', 'name'])
     expect(findVariableCycle({ a: '{{b}}', b: '{{a}}' })).toEqual(['a', 'b', 'a'])
     expect(findVariableCycle({ a: 'x', b: '{{a}}/y' })).toBeNull()
     expect(findVariableCycle({ a: '{{unknown}}' })).toBeNull()
+  })
+})
+
+describe('tokenizeVariables', () => {
+  it('finds embedded and repeated tokens with positions', () => {
+    expect(tokenizeVariables('nice {{A}}!')).toEqual([
+      { start: 5, end: 10, name: 'A', raw: '{{A}}' },
+    ])
+    expect(tokenizeVariables('{{ A }}{{root.b}}').map((item) => item.name)).toEqual(['A', 'root.b'])
+  })
+})
+
+describe('resolveVariables', () => {
+  it('supports embedded references and multiple tokens', () => {
+    const resolved = resolveVariables({ B: 'nice {{A}}', C: '{{B}}/{{A}}' }, { A: 'great' })
+    expect(resolved.values).toEqual({ B: 'nice great', C: 'nice great/great' })
+    expect(resolved.cycle).toBeNull()
+    expect(resolved.unresolved).toEqual([])
+  })
+
+  it('resolves strings with surrounding text and whitespace in braces', () => {
+    expect(resolveVariables({ value: 'x {{ A }} y' }, { A: '1' }).values.value).toBe('x 1 y')
+  })
+
+  it('keeps unknown literals and reports them', () => {
+    const resolved = resolveVariables({ value: 'nice {{nope}}' })
+    expect(resolved.values.value).toBe('nice {{nope}}')
+    expect(resolved.unresolved).toEqual([{ name: 'value', ref: 'nope' }])
+  })
+
+  it('detects cycles and keeps a literal', () => {
+    const resolved = resolveVariables({ a: '{{a}}' })
+    expect(resolved.values.a).toBe('{{a}}')
+    expect(resolved.cycle).toEqual(['a', 'a'])
+  })
+
+  it('lets the table shadow the outer scope', () => {
+    const resolved = resolveVariables({ a: '{{b}}', b: 'table' }, { b: 'root' })
+    expect(resolved.values.a).toBe('table')
+  })
+
+  it('resolves references between outer root variables', () => {
+    const resolved = resolveVariables({ a: '{{root.base}}/x' }, { 'root.base': 'alice' })
+    expect(resolved.values.a).toBe('alice/x')
+  })
+})
+
+describe('findUnresolvedReferences', () => {
+  it('respects the outer scope', () => {
+    expect(findUnresolvedReferences({ a: '{{root.x}}' }, { 'root.x': '1' })).toEqual([])
+    expect(findUnresolvedReferences({ a: '{{root.x}}' }, {})).toEqual([
+      { name: 'a', ref: 'root.x' },
+    ])
   })
 })

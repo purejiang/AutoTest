@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// 「{{ }}」变量按钮：从当前脚本声明的变量里选一个插入到输入框光标处。
-// 只有 ScriptEditorPage 提供变量上下文时才渲染（其他场景自动隐藏）。
+// 「{{ }}」变量按钮：从当前输入可引用的变量里选一个插入到光标处。
+// 只有上层提供了变量上下文（ScriptEditorPage / VariableField 本地来源）时才渲染。
 import { computed, ref } from 'vue'
 
 import { useScriptVariables } from '@/composables/useScriptVariables'
@@ -29,6 +29,13 @@ const variables = computed<Array<{ name: string; value: string }>>(() => {
 
 const missing = computed(() => store?.missing.value ?? [])
 const canManage = computed(() => store?.showManage !== false)
+const label = computed(() => store?.label ?? '脚本变量')
+const emptyText = computed(() => {
+  if (variables.value.length > 0) return '没有匹配的变量'
+  if (label.value.includes('根')) return '还没有根变量，先在控制台「根变量」面板添加。'
+  if (canManage.value) return '还没有脚本变量，先在脚本设置里添加。'
+  return '暂无可引用变量'
+})
 
 function matches(name: string, value = ''): boolean {
   const text = keyword.value.trim().toLowerCase()
@@ -73,8 +80,8 @@ function openSettings(): void {
         text
         size="small"
         :disabled="disabled"
-        title="插入脚本变量（{{ }}）"
-        aria-label="插入脚本变量"
+        :title="`插入${label}（{{ }}）`"
+        :aria-label="`插入${label}`"
       >
         <span class="var-trigger-braces" v-pre>{{}}</span>
       </el-button>
@@ -82,10 +89,10 @@ function openSettings(): void {
 
     <div class="var-pop">
       <div class="var-pop-head">
-        <strong>插入变量</strong>
-        <span class="hint">{{ variables.length }} 个已声明</span>
+        <strong>{{ label }}</strong>
+        <span class="hint">{{ variables.length }} 个可引用</span>
       </div>
-      <el-input v-model="keyword" size="small" placeholder="搜索变量名或默认值" clearable />
+      <el-input v-model="keyword" size="small" placeholder="搜索变量名或值" clearable />
 
       <div class="var-list">
         <button
@@ -99,13 +106,7 @@ function openSettings(): void {
           <span class="var-value" :title="item.value">{{ item.value || '（空）' }}</span>
         </button>
         <div v-if="shownVariables.length === 0" class="hint var-empty">
-          {{
-            variables.length === 0
-              ? canManage
-                ? '还没有脚本变量，先在脚本设置里添加。'
-                : '暂无可用变量'
-              : '没有匹配的变量'
-          }}
+          {{ emptyText }}
         </div>
       </div>
 

@@ -12,6 +12,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from .android.resource_id import canonical_resource_id
+from .variables import find_variable_cycle, valid_variable_name
 
 # ---------------------------------------------------------------- 基础
 
@@ -465,6 +466,8 @@ class ScriptData(LooseModel):
     name: str = Field(min_length=1, max_length=200)
     notes: str = ""
     variables: dict[str, str] = Field(default_factory=dict)
+    # 必填参数：名字必须在 variables 里；运行创建时解析后为空 → VALIDATION_ERROR。
+    required_variables: list[str] = Field(default_factory=list)
     settings: ScriptSettings = Field(default_factory=ScriptSettings)
     defaults: ScriptDefaults = Field(default_factory=ScriptDefaults)
     steps: list[Step] = Field(min_length=1, max_length=2000)
@@ -553,6 +556,50 @@ def validate_script(
             )
         return {"valid": False, "errors": errors, "warnings": warnings}
 
+    # 变量名必须能被 {{name}} 插值正则匹配，变量值内部也不能自引用/循环。
+    for name in script.variables:
+        if not valid_variable_name(str(name)):
+            errors.append(
+                {
+                    "path": f"variables.{name}",
+                    "code": "invalid_variable_name",
+                    "message": f"变量名不合法：{name}（只允许字母/数字/下划线/点/短横线）",
+                }
+            )
+    variable_cycle = find_variable_cycle(
+        {str(key): str(value) for key, value in script.variables.items()}
+    )
+    if variable_cycle:
+        errors.append(
+            {
+                "path": "variables",
+                "code": "variable_cycle",
+                "message": f"变量循环引用：{' → '.join(variable_cycle)}；变量值不能引用自己",
+            }
+        )
+
+    required_seen: set[str] = set()
+    for name in script.required_variables:
+        key = str(name)
+        if key in required_seen:
+            errors.append(
+                {
+                    "path": "required_variables",
+                    "code": "duplicate_required_variable",
+                    "message": f"必填参数重复：{key}",
+                }
+            )
+            continue
+        required_seen.add(key)
+        if key not in script.variables:
+            errors.append(
+                {
+                    "path": "required_variables",
+                    "code": "required_variable_undeclared",
+                    "message": f"必填参数必须在脚本变量中声明：{key}",
+                }
+            )
+
     seen: set[str] = set()
     duplicated: set[str] = set()
     for step in script.steps:
@@ -607,6 +654,7 @@ def empty_script(name: str = "未命名脚本") -> dict[str, Any]:
         "name": name,
         "notes": "",
         "variables": {},
+        "required_variables": [],
         "settings": {
             "default_timeout_ms": 8000,
             "default_delay_before_ms": 0,

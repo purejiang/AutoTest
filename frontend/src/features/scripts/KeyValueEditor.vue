@@ -13,6 +13,13 @@ const props = withDefaults(
     emptyHint?: string
     /** 值输入框是否提供「{{ }}」变量按钮（脚本设置里声明变量时不需要）。 */
     variablePicker?: boolean
+    /**
+     * 值输入框可引用的变量来源（根变量 + 同表其他变量等）。
+     * 不传时沿用上层 ScriptEditorPage 的脚本变量上下文（sub_script 映射用）。
+     */
+    variableSources?: Record<string, string> | ((key: string) => Record<string, string>)
+    /** 变量来源文案，如「根变量 / 脚本变量」。 */
+    sourceLabel?: string
     /** 固定展示的子变量名（如 sub_script 子脚本变量）；未覆盖时显示继承默认值。 */
     presetKeys?: string[]
     /** presetKeys 的默认值，用于占位提示。 */
@@ -21,22 +28,35 @@ const props = withDefaults(
     allowAdd?: boolean
     /** 空值是否等于“不设置”：为 true 时清空输入即删除该 key（sub_script 变量覆盖用）。 */
     emptyMeansUnset?: boolean
+    /**
+     * 必填参数名集合。传了（包括空数组）才显示每行的「必填」开关；
+     * 修改会通过 change 事件同时回传 value + requiredKeys，避免两次 patch 丢更新。
+     */
+    requiredKeys?: string[]
   }>(),
   {
     keyPlaceholder: '变量名',
     valuePlaceholder: '值（运行时可被请求覆盖）',
     emptyHint: '暂无变量',
     variablePicker: false,
+    variableSources: undefined,
+    sourceLabel: '',
     presetKeys: () => [],
     presetDefaults: () => ({}),
     allowAdd: true,
     emptyMeansUnset: false,
+    requiredKeys: undefined,
   },
 )
 
-const emit = defineEmits<{ 'update:value': [value: Record<string, string>] }>()
+const emit = defineEmits<{
+  'update:value': [value: Record<string, string>]
+  change: [value: Record<string, string>, requiredKeys: string[]]
+}>()
 
 const presetSet = computed(() => new Set(props.presetKeys))
+const requiredMode = computed(() => props.requiredKeys !== undefined)
+const requiredSet = computed(() => new Set(props.requiredKeys ?? []))
 const displayKeys = computed(() => {
   const seen = new Set<string>()
   const keys: string[] = []
@@ -59,6 +79,23 @@ function isPreset(key: string): boolean {
   return presetSet.value.has(key)
 }
 
+function isRequired(key: string): boolean {
+  return requiredSet.value.has(key)
+}
+
+/** 必填模式（脚本变量）用 change 一次回传 value+required；否则保持原有 update:value。 */
+function commit(value: Record<string, string>, requiredKeys = props.requiredKeys ?? []): void {
+  if (requiredMode.value) emit('change', value, requiredKeys)
+  else emit('update:value', value)
+}
+
+function toggleRequired(key: string, checked: boolean): void {
+  const next = new Set(props.requiredKeys ?? [])
+  if (checked) next.add(key)
+  else next.delete(key)
+  commit({ ...props.value }, [...next])
+}
+
 function placeholderFor(key: string): string {
   if (!isPreset(key)) return props.valuePlaceholder
   if (key in props.presetDefaults) {
@@ -66,6 +103,16 @@ function placeholderFor(key: string): string {
     return fallback ? `不传（子脚本默认：${fallback}）` : '不传（子脚本默认：空）'
   }
   return '脚本里用到但未声明；不传会保持原样'
+}
+
+/** 当前行可引用的变量：调用方给的来源里去掉当前变量本身，避免自引用。 */
+function variablesFor(key: string): Record<string, string> | undefined {
+  if (!props.variableSources) return undefined
+  const base =
+    typeof props.variableSources === 'function' ? props.variableSources(key) : props.variableSources
+  const next = { ...base }
+  delete next[key]
+  return next
 }
 
 function renameKey(oldKey: string, nextKey: string): void {
@@ -78,7 +125,9 @@ function renameKey(oldKey: string, nextKey: string): void {
   for (const [key, itemValue] of Object.entries(props.value)) {
     next[key === oldKey ? nextKey : key] = itemValue
   }
-  emit('update:value', next)
+  let nextRequired = (props.requiredKeys ?? []).filter((name) => name !== oldKey)
+  if (nextKey && isRequired(oldKey)) nextRequired = [...nextRequired, nextKey]
+  commit(next, nextRequired)
 }
 
 function setValue(key: string, nextValue: string): void {
@@ -87,13 +136,16 @@ function setValue(key: string, nextValue: string): void {
     removeKey(key)
     return
   }
-  emit('update:value', { ...props.value, [key]: nextValue })
+  commit({ ...props.value, [key]: nextValue })
 }
 
 function removeKey(key: string): void {
   const next = { ...props.value }
   delete next[key]
-  emit('update:value', next)
+  commit(
+    next,
+    (props.requiredKeys ?? []).filter((name) => name !== key),
+  )
 }
 
 function addKey(): void {
@@ -103,7 +155,7 @@ function addKey(): void {
     index += 1
     key = `var_${index}`
   }
-  emit('update:value', { ...props.value, [key]: '' })
+  commit({ ...props.value, [key]: '' })
 }
 </script>
 
@@ -122,6 +174,8 @@ function addKey(): void {
       <VariableField
         v-if="variablePicker"
         :model-value="value[key] ?? ''"
+        :variables="variablesFor(key)"
+        :source-label="sourceLabel"
         size="small"
         :placeholder="placeholderFor(key)"
         @update:model-value="setValue(key, $event)"
@@ -133,6 +187,19 @@ function addKey(): void {
         :placeholder="placeholderFor(key)"
         @update:model-value="setValue(key, $event)"
       />
+      <span
+        v-if="requiredMode"
+        class="kv-required"
+        title="必填：开始运行前会校验不能为空"
+      >
+        <el-switch
+          size="small"
+          :model-value="isRequired(key)"
+          aria-label="是否必填"
+          @update:model-value="toggleRequired(key, Boolean($event))"
+        />
+        <span>必填</span>
+      </span>
       <el-button
         v-if="isPreset(key)"
         size="small"
@@ -176,5 +243,16 @@ function addKey(): void {
 .kv-row .variable-field {
   flex: 1;
   min-width: 0;
+}
+
+.kv-required {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  color: var(--muted-2);
+  font-size: 10.5px;
+  white-space: nowrap;
+  cursor: pointer;
 }
 </style>

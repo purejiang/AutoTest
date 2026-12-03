@@ -29,8 +29,8 @@ from ..models import Artifact, Run, RunEvent, StepResult, now_iso
 from ..run_status import ACTIVE_RUN_STATUSES, TERMINAL_RUN_STATUSES
 from ..runner import controls, engine
 from ..schemas import validate_script
-from ..services import script_service
-from ..variables import find_variable_cycle
+from ..services import run_preflight, script_service, variable_service
+from ..variables import missing_required_variables, resolve_variables
 
 router = APIRouter(prefix="/api/runs", tags=["runs"])
 
@@ -67,17 +67,67 @@ def create_run(
             f"子脚本不存在，无法启动运行：{detail}{more}",
             {"missing_sub_scripts": missing_sub_scripts},
         )
-    merged_variables: dict[str, str] = {}
+    # 主脚本的 variables 就是本次运行的固定参数表：请求只能改值，不能临时加变量。
     raw_defaults = script["data"].get("variables") if isinstance(script["data"], dict) else None
+    declared: dict[str, str] = {}
     if isinstance(raw_defaults, dict):
-        merged_variables.update({str(key): str(value) for key, value in raw_defaults.items()})
-    merged_variables.update({str(key): str(value) for key, value in (variables or {}).items()})
-    cycle = find_variable_cycle(merged_variables)
-    if cycle:
+        declared = {str(key): str(value) for key, value in raw_defaults.items()}
+    raw_required = (
+        script["data"].get("required_variables") if isinstance(script["data"], dict) else None
+    )
+    required_names = [str(name) for name in raw_required] if isinstance(raw_required, list) else []
+    overrides = {str(key): str(value) for key, value in (variables or {}).items()}
+    unknown = sorted(set(overrides) - set(declared))
+    if unknown:
         raise ApiError(
             "VALIDATION_ERROR",
-            f"变量循环引用：{' → '.join(cycle)}；变量值不能引用自己",
-            {"cycle": cycle, "variables": merged_variables},
+            f"以下变量未在脚本中声明：{'、'.join(unknown)}；请先到脚本设置里添加",
+            {"unknown_variables": unknown, "declared_variables": sorted(declared)},
+        )
+    merged_variables = {**declared, **overrides}
+    # 根变量是参数表值的外层引用源；不自动进入参数表，也不会被节点直接看到。
+    root_variables = variable_service.load_root_variables()
+    resolved_variables, cycle, unresolved = resolve_variables(merged_variables, root_variables)
+    if cycle:
+        detail = f"变量循环引用：{' → '.join(cycle)}；变量值不能引用自己"
+        root_same_name = len(cycle) >= 2 and cycle[0] == cycle[1] and cycle[0] in root_variables
+        if root_same_name:
+            detail += f"。根变量「{cycle[0]}」与脚本变量同名，建议给根变量加 root. 前缀换名"
+        raise ApiError(
+            "VALIDATION_ERROR",
+            detail,
+            {"cycle": cycle, "variables": merged_variables, "root_same_name": root_same_name},
+        )
+    if unresolved:
+        pairs = "、".join(f"{item['name']} → {item['ref']}" for item in unresolved[:8])
+        more = f" 等 {len(unresolved)} 处" if len(unresolved) > 8 else ""
+        raise ApiError(
+            "VALIDATION_ERROR",
+            f"变量值引用了不存在的变量：{pairs}{more}；请先补充根变量或修正变量值",
+            {"unresolved": unresolved, "variables": merged_variables},
+        )
+    missing_required = missing_required_variables(required_names, resolved_variables)
+    if missing_required:
+        raise ApiError(
+            "VALIDATION_ERROR",
+            f"以下必填参数为空：{'、'.join(missing_required)}；请在运行参数里填写后再开始",
+            {"missing_required": missing_required, "variables": merged_variables},
+        )
+    sub_script_required = run_preflight.missing_required_in_sub_scripts(
+        script["data"],
+        resolved_variables,
+    )
+    if sub_script_required:
+        first = sub_script_required[0]
+        more = (
+            f" 等 {len(sub_script_required)} 处"
+            if len(sub_script_required) > 1
+            else ""
+        )
+        raise ApiError(
+            "VALIDATION_ERROR",
+            f"{run_preflight.format_issue(first)}{more}；请填写或修正子脚本映射后再开始",
+            {"missing_sub_script_required": sub_script_required},
         )
 
     resolved_serial = _resolve_serial(serial)
@@ -93,7 +143,7 @@ def create_run(
         script_name=str(snapshot.get("name") or script["name"]),
         snapshot=snapshot,
         serial=resolved_serial,
-        variables=dict(variables or {}),
+        variables=dict(resolved_variables),
         debug=dict(debug or {}),
     )
     try:
@@ -566,10 +616,11 @@ def _unlink_artifact(path: str) -> None:
 
 
 def _variables_of(run: Run) -> tuple[dict[str, str], dict[str, str]]:
-    """返回 (本次覆盖 variables, 生效 effective_variables)。
+    """返回 (本次运行参数, 生效 effective_variables)。
 
-    生效值 = 运行快照里的脚本 variables + 本次请求覆盖；只有覆盖项才是“这次运行改了什么”，
-    前端用它回显运行参数，避免把脚本默认值误当成覆盖。
+    当前版本起新运行的 ``variables`` 是创建时**完全解析后的固定参数表**（根变量已解析）；
+    旧运行仍是“本次请求覆盖项”。``effective_variables`` 统一为“脚本快照默认 + variables”，
+    新运行因此等于参数表，旧运行保持历史语义。
     """
     snapshot = run.script_snapshot if isinstance(run.script_snapshot, dict) else {}
     raw_defaults = snapshot.get("variables")

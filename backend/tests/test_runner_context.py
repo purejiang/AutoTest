@@ -246,6 +246,18 @@ def test_save_screenshot_writes_file_and_artifact(runner_env):
 
 
 # ---------------------------------------------------------------- 子上下文
+def test_root_reference_is_not_visible_in_node_fields(runner_env):
+    """节点只能看当前脚本变量表；根变量名不是表项，保持字面量并 warn。"""
+    ctx = make_ctx(
+        runner_env,
+        make_script([click_step("s1")], variables={"account": "alice"}),
+    )
+
+    assert ctx.interpolate("hello {{account}} / {{root.account}}") == "hello alice / {{root.account}}"
+    warnings = [event for event in get_events(ctx.run_id) if event["type"] == "log"]
+    assert any("root.account" in event["payload"]["message"] for event in warnings)
+
+
 def test_child_context_shares_shared_state_but_not_variables(runner_env):
     """子上下文共享 driver/取消等状态，但变量只来自子脚本声明 + 显式映射。"""
     parent = make_ctx(
@@ -254,13 +266,17 @@ def test_child_context_shares_shared_state_but_not_variables(runner_env):
         variables={"request": "2"},
     )
     child_snapshot = RunSnapshot.from_data(
-        make_script([click_step("c1")], name="子脚本", variables={"inner": "3"})
+        make_script(
+            [click_step("c1")],
+            name="子脚本",
+            variables={"inner": "3", "rootref": "{{root.account}}"},
+        )
     )
     child = parent.child(child_snapshot, variables={"param": "4"})
 
     assert child.depth == 1
     assert child._shared is parent._shared
-    assert child.variables == {"inner": "3", "param": "4"}
+    assert child.variables == {"inner": "3", "rootref": "{{root.account}}", "param": "4"}
     assert "outer" not in child.variables
     assert "request" not in child.variables
     assert parent.depth == 0

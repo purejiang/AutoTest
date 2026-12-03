@@ -9,7 +9,7 @@ import pytest
 
 from app.android.driver import CommandResult
 from app.runner import executors
-from app.runner.context import RunSnapshot
+from app.runner.context import NonRetryableError, RunSnapshot
 from tests.test_runner_kits import (
     click_step,
     get_events,
@@ -605,6 +605,24 @@ def test_sub_script_blank_mapping_uses_child_default(runner_env, monkeypatch):
     executors.execute_sub_script(ctx, parsed_step(parent_script))
 
     assert runner_env.driver.calls_of("input_text")[-1].kwargs == {"text": "child-default"}
+
+
+def test_sub_script_required_variable_must_be_non_empty(runner_env):
+    """子脚本必填参数为空：进入子脚本前失败，不执行任何子节点。"""
+    child_script = make_script(
+        [click_step("c1")],
+        name="子脚本",
+        variables={"account": ""},
+        required_variables=["account"],
+    )
+    child_id = insert_script(child_script)
+    parent_script = make_script([_sub_script_step(child_id)])
+    ctx = make_ctx(runner_env, parent_script, run_id=insert_run(parent_script))
+
+    with pytest.raises(NonRetryableError, match="required variables: account"):
+        executors.execute_sub_script(ctx, parsed_step(parent_script))
+
+    assert runner_env.driver.calls_of("click") == []
 
 
 def test_sub_script_depth_limit(runner_env):

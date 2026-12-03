@@ -49,6 +49,18 @@ describe('脚本默认重试来源折叠', () => {
   })
 })
 
+describe('必填参数归一', () => {
+  it('只保留仍存在的变量名，旧数据/删除变量后的陈旧名字丢弃', () => {
+    const data = normalizeDraft({
+      steps: [],
+      variables: { account: '', password: 'x' },
+      required_variables: ['account', 'removed'],
+    })
+    expect(data.required_variables).toEqual(['account'])
+    expect(normalizeDraft({ steps: [] }).required_variables).toEqual([])
+  })
+})
+
 describe('新建节点默认重跑安全性', () => {
   it('缺省为 safe，非法值回退 safe', () => {
     expect(DEFAULT_SCRIPT_SETTINGS.default_rerun_safety).toBe('safe')

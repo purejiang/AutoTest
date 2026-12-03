@@ -74,7 +74,8 @@ export function toApiError(error: unknown): ApiError {
 export function describeApiError(error: unknown): string {
   const apiError = toApiError(error)
   const hint = ERROR_HINTS[apiError.code]
-  let text = hint ?? (apiError.message || '请求失败')
+  const backendMessage = (apiError.message || '').trim()
+  let text = hint ?? (backendMessage || '请求失败')
   if (apiError.code === 'VALIDATION_ERROR') {
     const errors = apiError.details?.errors
     if (Array.isArray(errors) && errors.length > 0) {
@@ -83,6 +84,13 @@ export function describeApiError(error: unknown): string {
       if (firstMessage) {
         text = `${hint ?? '校验失败'}：${firstMessage}${errors.length > 1 ? `（共 ${errors.length} 项）` : ''}`
       }
+    } else if (
+      backendMessage &&
+      !/^(request )?validation failed$/i.test(backendMessage)
+    ) {
+      // 业务校验异常（如必填参数为空/子脚本映射问题）没有 details.errors，
+      // 但 message 已经是可读的中文原因，不能只显示“校验失败”。
+      text = `${hint ?? '校验失败'}：${backendMessage}`
     }
   }
   if (apiError.code !== 'NETWORK' && apiError.code !== 'INTERNAL' && !hint) {

@@ -47,12 +47,12 @@ const FOLLOW_IDLE_MS = 8000
 const followPaused = ref(false)
 let lastUserScrollAt = 0
 
-/** 本次运行的变量覆盖（只显示覆盖项，完整生效值在运行详情）。 */
-const runVariableOverrides = computed<Array<[string, string]>>(() =>
-  Object.entries(run.value?.variables ?? {}),
+/** 本次运行实际参数表（根变量已解析），完整值在运行详情。 */
+const runVariables = computed<Array<[string, string]>>(() =>
+  Object.entries(run.value?.effective_variables ?? run.value?.variables ?? {}),
 )
 const runVariableTitle = computed(() =>
-  runVariableOverrides.value.map(([name, value]) => `${name} = ${value || '（空）'}`).join('\n'),
+  runVariables.value.map(([name, value]) => `${name} = ${value || '（空）'}`).join('\n'),
 )
 const scriptQuery = useScript(computed(() => props.scriptId ?? run.value?.script_id ?? undefined))
 const ws = useRunEventsWs(computed(() => props.runId))
@@ -276,8 +276,8 @@ function openDetail(): void {
         <span class="run-device" :title="run.device_serial || ''">
           设备 <b>{{ run.device_serial || '—' }}</b>
         </span>
-        <span v-if="runVariableOverrides.length > 0" class="run-vars-chip" :title="runVariableTitle">
-          变量 <b>{{ runVariableOverrides.length }}</b>
+        <span v-if="runVariables.length > 0" class="run-vars-chip" :title="runVariableTitle">
+          参数 <b>{{ runVariables.length }}</b>
         </span>
         <span>{{ currentIndex }} / {{ totalSteps }}</span>
         <span
