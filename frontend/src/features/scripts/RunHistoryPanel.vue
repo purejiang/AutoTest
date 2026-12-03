@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { Delete, Search } from '@element-plus/icons-vue'
-import { useDebounceFn } from '@vueuse/core'
+import { Delete } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox, type TableInstance } from 'element-plus'
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
@@ -24,10 +23,14 @@ import StatusTag from '@/components/StatusTag.vue'
 
 const router = useRouter()
 const PAGE_SIZE = 20
+
+// 搜索框由父级 ScriptsPage 的工具栏持有（v0.3：切换在左、搜索在右）。
+// 这里只接收防抖后的关键字，避免面板内再出现一行搜索。
+const props = withDefaults(defineProps<{ search?: string }>(), { search: '' })
+
 const status = ref('')
 const page = ref(1)
-const searchInput = ref('')
-const search = ref('')
+const search = computed(() => props.search.trim().toLowerCase())
 
 // 无搜索时服务端分页；有脚本/设备搜索时拉最近 100 条做客户端过滤（后端未提供搜索参数）。
 const runsQuery = useRuns(
@@ -69,19 +72,13 @@ const paginationTotal = computed(() => (search.value ? filteredRuns.value.length
 const emptyDescription = computed(() =>
   status.value || search.value
     ? '没有匹配的运行记录'
-    : '还没有运行记录，去「脚本库」标签发起运行',
+    : '还没有运行记录，去「脚本」标签发起运行',
 )
 
-const updateSearch = useDebounceFn((value: string) => {
-  search.value = value.trim().toLowerCase()
+watch(search, () => {
   page.value = 1
   clearSelection()
-}, 200)
-
-function onSearchInput(value: string): void {
-  searchInput.value = value
-  void updateSearch(value)
-}
+})
 
 function canDeleteRun(run: Run): boolean {
   // stopping 可能是后端重启/线程丢失留下的僵尸；允许强制删除，运行中/暂停中仍禁止。
@@ -105,6 +102,8 @@ async function refreshRuns(): Promise<void> {
   clearSelection()
   await runsQuery.refetch()
 }
+
+defineExpose({ refresh: refreshRuns, clearSelection })
 
 async function bulkDeleteRuns(): Promise<void> {
   const ids = selectedRuns.value.map((run) => run.id)
@@ -186,14 +185,6 @@ function handleStatusChange(): void {
         <el-select v-model="status" clearable placeholder="全部状态" style="width: 140px" @change="handleStatusChange">
           <el-option v-for="option in RUN_STATUS_OPTIONS" :key="option.value" :value="option.value" :label="option.label" />
         </el-select>
-        <el-input
-          :model-value="searchInput"
-          placeholder="搜索脚本 / 设备"
-          clearable
-          :prefix-icon="Search"
-          style="width: 220px"
-          @update:model-value="onSearchInput"
-        />
         <span class="spacer" />
         <span class="hint">运行记录保留脚本快照，脚本修改后仍可回看。</span>
       </div>

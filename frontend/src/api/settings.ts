@@ -5,6 +5,7 @@ import { computed, toValue, type MaybeRefOrGetter } from 'vue'
 import type { HealthResponse, MaintenanceStats, SettingEntry, SettingsResponse } from '@/types/api'
 
 import { del, get, post, put } from './client'
+import { runKeys } from './runs'
 
 export interface CleanupPayload {
   retention_days?: number
@@ -133,6 +134,35 @@ export function useCleanup() {
   return useMutation({
     mutationFn: (payload: CleanupPayload) => post<CleanupResult>('/maintenance/cleanup', payload),
     onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: settingsKeys.maintenance })
+    },
+  })
+}
+
+// ---------------------------------------------------------------- 危险操作：清空运行记录
+// 复用运行域现有接口（GET /runs + POST /runs/bulk-delete），设置页只做批量编排，
+// 不新增后端端点；删除成功后同时刷新运行列表与维护统计。
+
+export interface RunIdPage {
+  items?: Array<{ id: number; status: string }>
+}
+
+export interface BulkDeleteRunsResult {
+  deleted: number
+  failed?: Array<{ id: number; code?: string; message?: string }>
+}
+
+/** 分页取运行 id/status，供「清除全部运行记录」筛选终态运行。 */
+export async function fetchRunIds(params: { limit: number; offset: number }): Promise<RunIdPage> {
+  return get<RunIdPage>('/runs', { query: params })
+}
+
+export function useBulkDeleteRunsForMaintenance() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (ids: number[]) => post<BulkDeleteRunsResult>('/runs/bulk-delete', { ids }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: runKeys.all })
       void queryClient.invalidateQueries({ queryKey: settingsKeys.maintenance })
     },
   })

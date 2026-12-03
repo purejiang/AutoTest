@@ -1,16 +1,24 @@
 <script setup lang="ts">
 // 录制回放：分段 mp4 自动续播 + 一条内容时间轴 + 事件刻度。
 // 段间空隙已压缩；事件墙钟通过 meta.video.segments 映射到内容时间。
-import { CaretRight, Delete, Download, VideoPause } from '@element-plus/icons-vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import type { Recording, RecordingEvent } from '@/types/api'
 import { usePersistentFlag } from '@/composables/usePersistentFlag'
 import { formatBytes, formatElapsedClock } from '@/lib/format'
+import SignalIcon from '@/components/SignalIcon.vue'
 import StatusTag from '@/components/StatusTag.vue'
 
 import EventMap from './EventMap.vue'
 import RecordingPathOverlay from './RecordingPathOverlay.vue'
+import {
+  clampPlaybackRate,
+  contentMsFromRatio,
+  neighbourPoint,
+  ratioFromContent,
+  togglePlaybackRate,
+  type PlaybackRate,
+} from './lib/timelineLink'
 import {
   buildRecordingTimeline,
   findEventPoint,
@@ -31,6 +39,8 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   'select-event': [seq: number]
+  /** 播放头经过的最新事件（null = 尚未开始/无事件），用于事件流"当前事件"高亮。 */
+  'active-event': [seq: number | null]
   'delete-video': []
 }>()
 
@@ -45,6 +55,8 @@ const currentUrl = computed(() => currentSegment.value?.url ?? null)
 const currentContentMs = ref(0)
 const playing = ref(false)
 const error = ref<string | null>(null)
+const playbackRate = ref<PlaybackRate>(1)
+const dragging = ref(false)
 const pendingSeekMs = ref<number | null>(null)
 const pendingPlay = ref(false)
 const stageRef = ref<HTMLElement | null>(null)
@@ -58,12 +70,13 @@ const statusText = computed(() => (meta.value ? formatVideoStatus(meta.value.sta
 const canDelete = computed(
   () => Boolean(meta.value && meta.value.segments.length > 0) && !['recording', 'paused', 'starting'].includes(meta.value?.status ?? ''),
 )
-const progressPercent = computed(() =>
-  totalMs.value > 0 ? Math.min(100, Math.max(0, (currentContentMs.value / totalMs.value) * 100)) : 0,
-)
+const progressPercent = computed(() => ratioFromContent(currentContentMs.value, totalMs.value) * 100)
 const segmentLabel = computed(() =>
   segments.value.length > 0 ? `第 ${currentIndex.value + 1} / ${segments.value.length} 段` : '',
 )
+const prevEvent = computed(() => neighbourPoint(timeline.value.events, props.selectedSeq, -1))
+const nextEvent = computed(() => neighbourPoint(timeline.value.events, props.selectedSeq, 1))
+const playLabel = computed(() => (playing.value ? '暂停回放' : '播放回放'))
 
 const currentSegmentEvents = computed(() => {
   const index = currentSegment.value?.index
@@ -180,6 +193,7 @@ function onLoadedMetadata(): void {
     }
     pendingSeekMs.value = null
   }
+  video.playbackRate = playbackRate.value
   updateContent()
   if (pendingPlay.value) {
     pendingPlay.value = false
@@ -206,6 +220,8 @@ function onEnded(): void {
 function onPlay(): void {
   playing.value = true
   error.value = null
+  const video = videoRef.value
+  if (video) video.playbackRate = playbackRate.value
 }
 
 function onPause(): void {
@@ -237,12 +253,64 @@ function seekContent(contentMs: number, autoplay = true): void {
   pendingPlay.value = autoplay
 }
 
-function seekFromBar(event: MouseEvent): void {
+function seekFromPointer(event: PointerEvent): void {
   const target = event.currentTarget as HTMLElement | null
   if (!target || totalMs.value <= 0) return
   const rect = target.getBoundingClientRect()
-  const percent = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
-  seekContent(percent * totalMs.value)
+  if (rect.width <= 0) return
+  const ratio = (event.clientX - rect.left) / rect.width
+  // 拖动时不自动播放，松手后保持原播放状态（播放中点进度条会继续播）。
+  seekContent(contentMsFromRatio(ratio, totalMs.value), !dragging.value)
+}
+
+function onTrackPointerDown(event: PointerEvent): void {
+  if (totalMs.value <= 0) return
+  dragging.value = true
+  const target = event.currentTarget as HTMLElement | null
+  target?.setPointerCapture?.(event.pointerId)
+  seekFromPointer(event)
+}
+
+function onTrackPointerMove(event: PointerEvent): void {
+  if (!dragging.value) return
+  seekFromPointer(event)
+}
+
+function onTrackPointerUp(event: PointerEvent): void {
+  if (!dragging.value) return
+  const target = event.currentTarget as HTMLElement | null
+  target?.releasePointerCapture?.(event.pointerId)
+  seekFromPointer(event)
+  dragging.value = false
+}
+
+function onTrackKeydown(event: KeyboardEvent): void {
+  if (totalMs.value <= 0) return
+  const step = event.shiftKey ? 5000 : 1000
+  let next = currentContentMs.value
+  if (event.key === 'ArrowLeft') next -= step
+  else if (event.key === 'ArrowRight') next += step
+  else if (event.key === 'Home') next = 0
+  else if (event.key === 'End') next = totalMs.value
+  else return
+  event.preventDefault()
+  seekContent(next, false)
+}
+
+function setPlaybackRate(rate: PlaybackRate): void {
+  const next = clampPlaybackRate(rate)
+  playbackRate.value = next
+  const video = videoRef.value
+  if (video) video.playbackRate = next
+}
+
+function toggleRate(): void {
+  setPlaybackRate(togglePlaybackRate(playbackRate.value))
+}
+
+function jumpToNeighbour(delta: number): void {
+  const point = neighbourPoint(timeline.value.events, props.selectedSeq, delta)
+  if (point) selectEvent(point.event.seq)
 }
 
 function selectEvent(seq: number): void {
@@ -326,6 +394,8 @@ watch(currentIndex, () => {
   void nextTick(scheduleOverlayRect)
 })
 
+watch(activeSeq, (seq) => emit('active-event', seq), { immediate: true })
+
 watch(
   () => currentUrl.value,
   () => {
@@ -354,10 +424,12 @@ defineExpose({ seekToSeq, seekContent, play: playVideo })
       <el-button v-if="hasVideo" size="small" text @click="showPaths = !showPaths">
         {{ showPaths ? '隐藏操作路径' : '显示操作路径' }}
       </el-button>
-      <el-button size="small" text :icon="Download" :disabled="!currentUrl" @click="redownloadCurrent">
+      <el-button size="small" text :disabled="!currentUrl" @click="redownloadCurrent">
+        <SignalIcon name="download" :size="13" />
         下载本段
       </el-button>
-      <el-button v-if="canDelete" size="small" text type="danger" :icon="Delete" @click="emit('delete-video')">
+      <el-button v-if="canDelete" size="small" text type="danger" @click="emit('delete-video')">
+        <SignalIcon name="trash" :size="13" />
         删除视频
       </el-button>
     </div>
@@ -387,17 +459,58 @@ defineExpose({ seekToSeq, seekContent, play: playVideo })
           :active-seq="activeSeq"
         />
         <div class="playback-controls">
-          <el-button size="small" circle :icon="playing ? VideoPause : CaretRight" @click="togglePlay" />
+          <el-button
+            size="small"
+            circle
+            :aria-label="playLabel"
+            :title="playLabel"
+            @click="togglePlay"
+          >
+            <SignalIcon :name="playing ? 'pause' : 'play'" :size="13" />
+          </el-button>
           <span class="mono playback-time">{{ formatElapsedClock(currentContentMs) }} / {{ formatElapsedClock(totalMs) }}</span>
           <span class="hint">{{ segmentLabel }}</span>
+          <div class="rate-group" role="group" aria-label="播放倍速">
+            <button
+              v-for="rate in [1, 2] as const"
+              :key="rate"
+              type="button"
+              class="rate-btn"
+              :class="{ active: playbackRate === rate }"
+              :aria-pressed="playbackRate === rate"
+              @click="setPlaybackRate(rate)"
+            >
+              {{ rate }}x
+            </button>
+          </div>
           <span class="spacer" />
+          <el-button size="small" text :disabled="!prevEvent" @click="jumpToNeighbour(-1)">
+            上一事件
+          </el-button>
+          <el-button size="small" text :disabled="!nextEvent" @click="jumpToNeighbour(1)">
+            下一事件
+          </el-button>
           <el-button size="small" text :disabled="currentIndex <= 0" @click="previousSegment">上一段</el-button>
           <el-button size="small" text :disabled="currentIndex >= segments.length - 1" @click="nextSegment">下一段</el-button>
         </div>
         <div v-if="error" class="playback-error">{{ error }}</div>
       </div>
 
-      <div class="content-track" role="slider" :aria-valuenow="Math.round(currentContentMs)" aria-valuemin="0" :aria-valuemax="totalMs" @click="seekFromBar">
+      <div
+        class="content-track"
+        :class="{ 'is-dragging': dragging }"
+        role="slider"
+        tabindex="0"
+        aria-label="回放进度（左右方向键微调，Shift 加速）"
+        :aria-valuenow="Math.round(currentContentMs)"
+        aria-valuemin="0"
+        :aria-valuemax="totalMs"
+        @pointerdown="onTrackPointerDown"
+        @pointermove="onTrackPointerMove"
+        @pointerup="onTrackPointerUp"
+        @pointercancel="onTrackPointerUp"
+        @keydown="onTrackKeydown"
+      >
         <div class="content-fill" :style="{ width: `${progressPercent}%` }" />
         <button
           v-for="point in timeline.events"
@@ -498,14 +611,56 @@ defineExpose({ seekToSeq, seekContent, play: playVideo })
   font-size: 10px;
 }
 
+.rate-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel-2);
+}
+
+.rate-btn {
+  height: 20px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.rate-btn:hover {
+  color: var(--ink);
+}
+
+.rate-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
 .content-track {
   position: relative;
   height: 16px;
   flex: none;
   margin: 2px 2px 0;
   border-radius: 8px;
-  background: var(--surface-3);
+  background: var(--panel-3);
   cursor: pointer;
+  touch-action: none;
+  outline: none;
+}
+
+.content-track:focus-visible {
+  box-shadow: 0 0 0 2px var(--accent-glow);
+}
+
+.content-track.is-dragging {
+  cursor: grabbing;
 }
 
 .content-fill {

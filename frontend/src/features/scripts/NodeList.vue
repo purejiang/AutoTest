@@ -7,6 +7,7 @@ import type { NodeType, StepNode } from '@/types/api'
 import StatusTag from '@/components/StatusTag.vue'
 
 import { NODE_TYPE_GROUPS, NODE_TYPE_META } from './nodeDefaults'
+import { describeWhen } from './lib/condition'
 import { describeNodeParams } from '@/lib/nodeSummary'
 
 type DropPosition = 'before' | 'after'
@@ -55,6 +56,13 @@ function nodeTitle(step: StepNode): string {
 
 function paramText(step: StepNode): string {
   return describeNodeParams(step)
+}
+
+/** 行 title：名称 + ID + 条件摘要，长列表里悬停即可确认配置。 */
+function rowTitle(step: StepNode): string {
+  const parts = [nodeTitle(step), step.id]
+  if (step.when) parts.push(describeWhen(step.when))
+  return parts.join(' · ')
 }
 
 const visibleSteps = computed(() => {
@@ -236,7 +244,7 @@ onBeforeUnmount(() => {
             'drop-after': dropTargetId === step.id && dropPosition === 'after',
           },
         ]"
-        :title="`${nodeTitle(step)} · ${step.id}`"
+        :title="rowTitle(step)"
         role="button"
         tabindex="0"
         :aria-current="step.id === selectedId ? 'true' : undefined"
@@ -266,12 +274,20 @@ onBeforeUnmount(() => {
           </svg>
         </span>
         <span class="node-num">{{ stepNumber(step.id) }}</span>
-        <StatusTag class="node-type-tag" :tone="metaOf(step).tone">
+        <StatusTag class="node-type-tag" :tone="metaOf(step).tone" mono :title="metaOf(step).subtitle">
           {{ metaOf(step).icon }} {{ metaOf(step).label }}
         </StatusTag>
         <span class="node-main">
           <span class="node-title">
             <span class="node-name">{{ nodeTitle(step) }}</span>
+            <StatusTag
+              v-if="step.when"
+              class="node-cond-tag"
+              tone="cyan"
+              :title="describeWhen(step.when)"
+            >
+              条件
+            </StatusTag>
           </span>
           <span v-if="paramText(step)" class="node-params" :title="paramText(step)">
             {{ paramText(step) }}
@@ -315,8 +331,8 @@ onBeforeUnmount(() => {
   grid-template-columns: 14px minmax(18px, max-content) max-content minmax(0, 1fr) 7px 24px;
   align-items: center;
   gap: 6px;
-  min-height: 54px;
-  padding: 6px 8px;
+  min-height: 48px;
+  padding: 5px 8px;
 }
 
 .node-row:focus-visible {
@@ -352,9 +368,11 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 
-.node-type-tag {
+.node-type-tag,
+.node-cond-tag {
   flex: none;
   white-space: nowrap;
+  font-size: 10px;
 }
 
 .node-delete {

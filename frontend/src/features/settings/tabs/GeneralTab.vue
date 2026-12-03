@@ -1,8 +1,16 @@
 <script setup lang="ts">
-// 设置 → 通用：外观（纯前端偏好）+ 语言（本版仅简体中文）。
+// 设置 → 通用：外观（本机偏好）+ 运行默认值（engine.*，新建脚本/运行参数初值）
+// + 访问与安全（访问令牌，改后需重启后端）。
 import { ref } from 'vue'
 
 import { useTheme, type ThemeChoice } from '@/composables/useTheme'
+import StatusTag from '@/components/StatusTag.vue'
+
+import RestartHint from '../RestartHint.vue'
+import SettingField from '../SettingField.vue'
+import { useSettingsDraftContext } from '../useSettingsDraft'
+
+const { values, entriesFor, sourceOf, configFile, setValue, deleteOverride } = useSettingsDraftContext()
 
 const { theme, setTheme } = useTheme()
 
@@ -21,7 +29,7 @@ const language = ref('zh-CN')
       <div class="card-head">
         <h2>外观</h2>
         <span class="card-hint" title="切换只影响当前浏览器，不写入后端配置；顶部栏主题按钮与此同步。">
-          即时预览
+          即时预览 · 仅本机
         </span>
       </div>
       <div class="card-body">
@@ -43,27 +51,59 @@ const language = ref('zh-CN')
             <small>{{ choice.note }}</small>
           </button>
         </div>
+        <div class="language-row">
+          <div class="field-label">
+            界面语言
+            <StatusTag tone="gray">仅简体中文</StatusTag>
+          </div>
+          <el-select v-model="language" size="small" class="language-select">
+            <el-option label="简体中文（zh-CN）" value="zh-CN" />
+            <el-option label="English（规划中）" value="en-US" disabled />
+          </el-select>
+          <div class="hint">完整中英双语需要抽取全站文案，放到后续版本；本版先保留入口。</div>
+        </div>
       </div>
     </section>
 
     <section class="card settings-card">
       <div class="card-head">
-        <h2>语言</h2>
-        <span
-          class="card-hint"
-          title="完整中英双语需要抽取全站文案，放到后续版本；本版先保留入口，不做半汉半英。"
-        >
-          仅简体中文 · 双语后续版本
+        <h2>运行默认值</h2>
+        <span class="card-hint" title="只作为新建脚本与运行参数弹窗的初值；已有脚本单独保存自己的设置。">
+          新建脚本与运行参数弹窗的初值
         </span>
       </div>
-      <div class="card-body">
-        <div class="field" style="max-width: 360px">
-          <span class="field-label">界面语言</span>
-          <el-select v-model="language" size="small" style="width: 100%">
-            <el-option label="简体中文（zh-CN）" value="zh-CN" />
-            <el-option label="English（规划中）" value="en-US" disabled />
-          </el-select>
-        </div>
+      <div class="card-body settings-rows">
+        <SettingField
+          v-for="entry in entriesFor('engine')"
+          :key="entry.key"
+          :entry="entry"
+          :model-value="values[entry.key]"
+          :source="sourceOf(entry)"
+          :readonly="entry.layer === 'bootstrap'"
+          :config-file="configFile"
+          @update:model-value="setValue(entry.key, $event)"
+          @clear="deleteOverride(entry)"
+        />
+      </div>
+    </section>
+
+    <section class="card settings-card">
+      <div class="card-head">
+        <h2>访问与安全</h2>
+        <RestartHint detail="访问令牌修改后需要重启后端；对外暴露服务时建议设置。" />
+      </div>
+      <div class="card-body settings-rows">
+        <SettingField
+          v-for="entry in entriesFor('security')"
+          :key="entry.key"
+          :entry="entry"
+          :model-value="values[entry.key]"
+          :source="sourceOf(entry)"
+          :readonly="entry.layer === 'bootstrap'"
+          :config-file="configFile"
+          @update:model-value="setValue(entry.key, $event)"
+          @clear="deleteOverride(entry)"
+        />
       </div>
     </section>
   </div>

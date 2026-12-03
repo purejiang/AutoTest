@@ -95,6 +95,8 @@ export const useRunQueueStore = defineStore('runQueue', () => {
   }
 
   function add(inputs: readonly QueueItemInput[]): QueueItem[] {
+    // 运行中锁队列：控制台 UI 已禁用入口，脚本页/编辑器跨页面调用时仍要兜底。
+    if (isActive.value) return []
     const before = new Set(items.value.map((item) => item.uid))
     items.value = addQueueItems(items.value, inputs)
     const added = items.value.filter((item) => !before.has(item.uid))

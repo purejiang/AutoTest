@@ -12,6 +12,14 @@ import HelpTip from '@/components/HelpTip.vue'
 import Notice from '@/components/Notice.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import RestartHint from './RestartHint.vue'
+import {
+  bitrateToMbps,
+  detectMirrorPreset,
+  mbpsToBitrate,
+  MIRROR_PRESETS,
+  presetPatch,
+  type MirrorPreset,
+} from './lib/mirrorPresets'
 
 type SettingSource = 'default' | 'file' | 'env'
 
@@ -35,40 +43,7 @@ const emit = defineEmits<{
 //   - 分辨率/码率决定清晰度与带宽，是“画质档位”；
 //   - 帧率决定跟手程度，与画质正交（scrcpy 自己的 --max-fps 默认就是 0 = 不限）。
 // 所以任何预设都可以单独把帧率设成 0；调帧率不会让预设变成“自定义”。
-const MIRROR_PRESETS = [
-  {
-    value: 'light',
-    label: '轻量',
-    detail: '70% · 6Mbps',
-    note: '省带宽 / 老电脑',
-    recommended: false,
-    scale: 70,
-    maxSize: 4096,
-    videoBitRate: 6_000_000,
-  },
-  {
-    value: 'standard',
-    label: '标准',
-    detail: '85% · 10Mbps',
-    note: '日常调试推荐',
-    recommended: true,
-    scale: 85,
-    maxSize: 4096,
-    videoBitRate: 10_000_000,
-  },
-  {
-    value: 'hd',
-    label: '高清',
-    detail: '100% 原生 · 16Mbps',
-    note: '看细节 / 截图核对',
-    recommended: false,
-    scale: 100,
-    maxSize: 4096,
-    videoBitRate: 16_000_000,
-  },
-] as const
-
-type MirrorPreset = (typeof MIRROR_PRESETS)[number]
+// 取值为纯逻辑（含批量填 draft 的 patch），见 ./lib/mirrorPresets.ts（可单测）。
 
 const scaleIsNative = computed(() => Number(props.values['scrcpy.scale']) >= 100)
 const fpsIsUnlimited = computed(() => Number(props.values['scrcpy.max_fps']) === 0)
@@ -99,15 +74,7 @@ const fpsOverkill = computed(() => {
   return displayHz.value
 })
 
-const mirrorPreset = computed<string>(() => {
-  const scale = Number(props.values['scrcpy.scale'])
-  const maxSize = Number(props.values['scrcpy.max_size'])
-  const videoBitRate = Number(props.values['scrcpy.video_bit_rate'])
-  const matched = MIRROR_PRESETS.find(
-    (preset) => preset.scale === scale && preset.maxSize === maxSize && preset.videoBitRate === videoBitRate,
-  )
-  return matched?.value ?? 'custom'
-})
+const mirrorPreset = computed<string>(() => detectMirrorPreset(props.values))
 
 // 预设模式 / 自定义模式：点「自定义」后详细配置才展开；即使之后数值又恰好等于某个预设，
 // 也保持展开（customPinned），否则用户刚改的输入框会突然消失。
@@ -123,9 +90,8 @@ function selectCustom(): void {
 
 function applyPreset(preset: MirrorPreset): void {
   customPinned.value = false
-  emit('change', 'scrcpy.scale', preset.scale)
-  emit('change', 'scrcpy.max_size', preset.maxSize)
-  emit('change', 'scrcpy.video_bit_rate', preset.videoBitRate)
+  // 预设只是把画质键批量填进草稿（仍由页面统一 PUT /api/settings），逐项触发 change。
+  for (const [key, value] of Object.entries(presetPatch(preset.value))) emit('change', key, value)
 }
 
 /** 帧率与预设解耦：这里只改 scrcpy.max_fps，画质档位保持不变。 */
@@ -177,17 +143,13 @@ function updateNumber(key: string, value: number | null | undefined): void {
   emit('change', key, num)
 }
 
-// 码率对用户按 Mbps 展示，对后端仍存 bps，避免新增 key。
-const bitrateMbps = computed<number | null>(() => {
-  const value = numeric('scrcpy.video_bit_rate')
-  if (value === null) return null
-  return Math.round((value / 1_000_000) * 10) / 10
-})
+// 码率对用户按 Mbps 展示，对后端仍存 bps，避免新增 key（换算见 lib/mirrorPresets）。
+const bitrateMbps = computed<number | null>(() => bitrateToMbps(numeric('scrcpy.video_bit_rate')))
 
 function updateBitrate(value: number | null | undefined): void {
-  const num = numberOrNull(value)
-  if (num === null) return
-  emit('change', 'scrcpy.video_bit_rate', Math.round(num * 1_000_000))
+  const bps = mbpsToBitrate(value)
+  if (bps === null) return
+  emit('change', 'scrcpy.video_bit_rate', bps)
 }
 
 // 当前组合一览：把四个数字拼成一句话，避免用户对着一堆输入框猜“现在到底跑什么”。
@@ -248,7 +210,7 @@ function defaultLabel(key: string): string {
 <template>
   <section class="card mirror-config-card">
     <div class="card-head">
-      <h2>镜像</h2>
+      <h2>显示与性能</h2>
       <RestartHint
         target="镜像"
         detail="预设按设备长边比例缩放，再受长边上限约束；实际分辨率在镜像启动时按设备计算。保存后需停止并重新启动镜像。"

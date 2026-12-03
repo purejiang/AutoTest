@@ -7,6 +7,7 @@ import { formatBytes, formatDateTime, formatElapsedClock } from '@/lib/format'
 import StatusTag from '@/components/StatusTag.vue'
 
 import { formatVideoStatus, recordingDurationMs } from './lib/recordingVideo'
+import { recordingKindCounts } from './lib/recordingState'
 
 const props = defineProps<{
   recording: Recording
@@ -20,6 +21,7 @@ const props = defineProps<{
 const emit = defineEmits<{ 'open-script': [scriptId: string] }>()
 
 const eventCount = computed(() => Number(props.recording.event_count ?? 0))
+const kindCounts = computed(() => recordingKindCounts(props.events))
 const loadedCount = computed(() => props.events.length)
 const screenshotCount = computed(
   () =>
@@ -99,6 +101,12 @@ const videoDuration = computed(() => {
     <div class="card-head">
       <h2>录制摘要</h2>
       <span class="hint">事件、截图、视频与关联脚本</span>
+      <span class="spacer" />
+      <div v-if="kindCounts.length > 0" class="summary-kinds" aria-label="事件类型计数">
+        <span v-for="item in kindCounts" :key="item.key" class="kind-chip">
+          {{ item.label }} <b>{{ item.count }}</b>
+        </span>
+      </div>
     </div>
     <div class="card-body summary-layout">
       <div class="summary-grid">
@@ -180,6 +188,28 @@ const videoDuration = computed(() => {
 </template>
 
 <style scoped>
+.summary-kinds {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.kind-chip {
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.kind-chip b {
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
 .summary-layout {
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr);
@@ -308,7 +338,29 @@ const videoDuration = computed(() => {
 }
 
 @media (max-width: 1000px) {
-  .summary-layout {
+  .summary-kinds {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.kind-chip {
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.kind-chip b {
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+.summary-layout {
     grid-template-columns: minmax(0, 1fr);
   }
 

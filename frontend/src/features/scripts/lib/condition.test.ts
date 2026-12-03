@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   cloneCondition,
+  collapsedConditionSummary,
   conditionTypeLabel,
   createAppCondition,
   createConditionNode,
@@ -121,5 +122,32 @@ describe('conditionTypeLabel', () => {
     expect(conditionTypeLabel(createTargetCondition())).toBe('目标 target')
     expect(conditionTypeLabel(createAppCondition())).toBe('应用 app')
     expect(conditionTypeLabel(createTimeCondition())).toBe('时间 time')
+  })
+})
+
+describe('collapsedConditionSummary', () => {
+  it('shows 始终执行 when the node has no condition', () => {
+    expect(collapsedConditionSummary(null)).toEqual({
+      enabled: false,
+      typeLabel: '始终执行',
+      hint: '未启用：节点无条件执行',
+      tone: 'gray',
+    })
+  })
+
+  it('only exposes the root type + mode hint when enabled', () => {
+    const when = createDefaultWhen()
+    expect(collapsedConditionSummary(when)).toMatchObject({
+      enabled: true,
+      typeLabel: 'AND 分组',
+      hint: '不满足则失败',
+      tone: 'blue',
+    })
+    const optional = { ...when, mode: 'optional' as const, condition: createAppCondition() }
+    expect(collapsedConditionSummary(optional)).toMatchObject({
+      typeLabel: '应用 app',
+      hint: '不满足则跳过',
+      tone: 'violet',
+    })
   })
 })

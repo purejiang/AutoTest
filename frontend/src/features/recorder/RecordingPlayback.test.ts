@@ -75,6 +75,20 @@ describe('RecordingPlayback', () => {
     expect(wrapper.emitted('select-event')).toBeUndefined()
   })
 
+  it('toggles 1x/2x playback rate', async () => {
+    const wrapper = mount(RecordingPlayback, {
+      props: { recording, events, selectedSeq: 1 },
+      global: { stubs: { 'el-button': { template: '<button><slot /></button>' } } },
+    })
+    let rates = wrapper.findAll('.rate-btn')
+    expect(rates).toHaveLength(2)
+    expect(rates[0].classes()).toContain('active')
+    await rates[1].trigger('click')
+    rates = wrapper.findAll('.rate-btn')
+    expect(rates[1].classes()).toContain('active')
+    expect(rates[0].classes()).not.toContain('active')
+  })
+
   it('falls back to coordinate map without segments', () => {
     const noVideo = {
       ...recording,

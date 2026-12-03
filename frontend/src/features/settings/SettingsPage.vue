@@ -1,33 +1,28 @@
 <script setup lang="ts">
-// 设置页容器：tab 与 URL 同步、草稿状态（provide 给各 tab）、未保存操作条、
-// 快捷键 / 离开确认。各 tab 的界面在 ./tabs/ 下，共用 ./settings.css。
+// 设置页容器：五分组 tab 与 URL 同步、草稿状态（provide 给各 tab）、页头操作、
+// 未保存操作条、快捷键 / 离开确认。各 tab 的界面在 ./tabs/ 下，共用 ./settings.css。
+// 分组：通用 / 镜像与性能 / 工具链 / 数据与危险区 / 关于；旧 ?tab= key 自动映射。
 import { Check, MoreFilled, Refresh, RefreshLeft } from '@element-plus/icons-vue'
 import { ElMessageBox } from 'element-plus'
-import { computed, onBeforeUnmount, onMounted } from 'vue'
+import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 
 import { describeApiError } from '@/api/client'
 import { useSettings } from '@/api/settings'
-import StatusTag from '@/components/StatusTag.vue'
 import AppTabs from '@/components/AppTabs.vue'
+import SignalIcon from '@/components/SignalIcon.vue'
+import StatusTag from '@/components/StatusTag.vue'
 
 import AboutTab from './tabs/AboutTab.vue'
-import ExecutionTab from './tabs/ExecutionTab.vue'
+import DataTab from './tabs/DataTab.vue'
 import GeneralTab from './tabs/GeneralTab.vue'
-import StorageTab from './tabs/StorageTab.vue'
+import MirrorTab from './tabs/MirrorTab.vue'
 import ToolchainTab from './tabs/ToolchainTab.vue'
+import { canonicalTabOf, resolveSettingsTab, SETTINGS_TABS, type SettingsTab } from './lib/settingsTabs'
 import { provideSettingsDraft, useSettingsDraft } from './useSettingsDraft'
 import './settings.css'
 
-type SettingsTab = 'general' | 'toolchain' | 'execution' | 'storage' | 'about'
-
-const TABS: Array<{ key: SettingsTab; label: string }> = [
-  { key: 'general', label: '通用' },
-  { key: 'toolchain', label: '工具链' },
-  { key: 'execution', label: '执行' },
-  { key: 'storage', label: '存储' },
-  { key: 'about', label: '关于' },
-]
+const TABS = SETTINGS_TABS
 
 const route = useRoute()
 const router = useRouter()
@@ -54,21 +49,29 @@ const {
 
 const settings = computed(() => settingsQuery.data.value ?? null)
 
-function isSettingsTab(value: unknown): value is SettingsTab {
-  return typeof value === 'string' && TABS.some((tab) => tab.key === value)
-}
-
 // tab 与 URL 同步，便于刷新/深链回测；非法值归一到通用。
 const activeTab = computed<SettingsTab>({
-  get: () => (isSettingsTab(route.query.tab) ? route.query.tab : 'general'),
+  get: () => resolveSettingsTab(route.query.tab),
   set: (tab) => {
     if (route.query.tab === tab) return
     void router.replace({ path: '/settings', query: { ...route.query, tab } })
   },
 })
 
+// 旧深链（?tab=execution / toolchain / storage）规范化成新 key，
+// 跨页面已有的「设置 → 执行 → 采集」链接不需要改也能落到正确分组。
+watch(
+  () => route.query.tab,
+  (raw) => {
+    const canonical = canonicalTabOf(raw)
+    if (!canonical) return
+    void router.replace({ path: '/settings', query: { ...route.query, tab: canonical } })
+  },
+  { immediate: true },
+)
+
 function onTabChange(key: string): void {
-  if (isSettingsTab(key)) activeTab.value = key
+  activeTab.value = resolveSettingsTab(key)
 }
 
 function onGlobalKeydown(event: KeyboardEvent): void {
@@ -113,7 +116,7 @@ onBeforeRouteLeave(async () => {
   <div class="page">
     <h1 class="visually-hidden">设置</h1>
     <div class="settings-actions">
-      <span class="settings-priority">配置优先级：默认 &lt; 配置文件 &lt; 环境变量</span>
+      <span class="settings-subtitle">仅保存在本机 · 修改后即时生效（镜像与后端部分项需重启）</span>
       <span class="spacer" />
       <StatusTag v-if="showSavedTag" tone="green" dot>已保存</StatusTag>
       <el-tooltip
@@ -124,6 +127,10 @@ onBeforeRouteLeave(async () => {
       >
         <StatusTag tone="blue">{{ overrideCount }} 项使用覆盖值</StatusTag>
       </el-tooltip>
+      <el-button size="small" :loading="resetPending" @click="resetSettings">
+        <SignalIcon name="refresh" :size="12" />
+        恢复默认
+      </el-button>
       <el-dropdown trigger="click" placement="bottom-end" @command="onMoreCommand">
         <el-button
           size="small"
@@ -167,15 +174,15 @@ onBeforeRouteLeave(async () => {
           @update:model-value="onTabChange"
         />
         <div class="settings-note" title="配置优先级：默认 &lt; 配置文件 &lt; 环境变量">
-          外观仅本机 · 其余保存后生效
+          默认 &lt; 配置文件 &lt; 环境变量
         </div>
       </aside>
 
       <div class="settings-main" :class="{ 'has-unsaved': showSavebar }">
         <GeneralTab v-show="activeTab === 'general'" />
-        <ToolchainTab v-show="activeTab === 'toolchain'" />
-        <ExecutionTab v-show="activeTab === 'execution'" />
-        <StorageTab v-show="activeTab === 'storage'" />
+        <MirrorTab v-show="activeTab === 'mirror'" />
+        <ToolchainTab v-show="activeTab === 'tools'" />
+        <DataTab v-show="activeTab === 'data'" />
         <AboutTab v-show="activeTab === 'about'" />
 
         <!-- ============================================================ 未保存操作条 -->
@@ -248,9 +255,15 @@ onBeforeRouteLeave(async () => {
   flex: 1;
 }
 
-.settings-priority {
+.settings-actions .el-button > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.settings-subtitle {
   color: var(--muted-2);
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.4;
 }
 
@@ -281,6 +294,8 @@ onBeforeRouteLeave(async () => {
   flex-direction: column;
   gap: 14px;
   min-width: 0;
+  /* 两列表单行（标签左 / 控件右）需要可读宽度：过宽会让标签和控件隔太远。 */
+  max-width: 840px;
 }
 
 .settings-main.has-unsaved {
@@ -360,6 +375,10 @@ onBeforeRouteLeave(async () => {
     grid-template-columns: 1fr;
   }
 
+  .settings-main {
+    max-width: none;
+  }
+
   .settings-nav {
     position: static;
     display: flex;
@@ -374,7 +393,7 @@ onBeforeRouteLeave(async () => {
 }
 
 @media (max-width: 640px) {
-  .settings-priority {
+  .settings-subtitle {
     display: none;
   }
 

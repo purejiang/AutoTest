@@ -45,6 +45,12 @@ const noticeStub = {
   props: ['title'],
   template: '<div class="notice"><slot /></div>',
 }
+const switchStub = {
+  props: ['modelValue'],
+  emits: ['update:modelValue'],
+  template: '<button class="switch-stub"></button>',
+}
+const customEditorStub = { template: '<div class="custom-editor-stub"><slot /></div>' }
 
 function mountDialog(props: Record<string, unknown> = {}) {
   return mount(ConvertToScriptDialog, {
@@ -66,7 +72,9 @@ function mountDialog(props: Record<string, unknown> = {}) {
         'el-radio-button': radioButtonStub,
         'el-input-number': numberStub,
         'el-button': buttonStub,
+        'el-switch': switchStub,
         Notice: noticeStub,
+        CustomNodesEditor: customEditorStub,
       },
     },
   })
@@ -136,6 +144,26 @@ describe('ConvertToScriptDialog', () => {
     await numbers[1]!.vm.$emit('update:modelValue', 3)
     await nextTick()
     expect(wrapper.text()).toContain('起始 seq 不能大于结束 seq')
+    expect(primaryButton(wrapper)!.attributes('disabled')).toBeDefined()
+  })
+
+  it('submits custom nodes and the open-editor choice as separate options', async () => {
+    const customNodes = [
+      { id: 'c1', type: 'assert', name: '检查会员标识', target: '会员', anchorSeq: null },
+    ] as const
+    const wrapper = mountDialog({ customNodes: [...customNodes] })
+    await primaryButton(wrapper)!.trigger('click')
+    const [payload, options] = wrapper.emitted('submit')?.[0] ?? []
+    // to_script 请求体不变：自定义节点只在前端后处理。
+    expect(payload).toEqual({ name: '录制 1 脚本', target_mode: 'point' })
+    expect(options).toMatchObject({ openEditor: true })
+    expect((options as { customNodes: unknown[] }).customNodes).toEqual([...customNodes])
+  })
+
+  it('disables submit when a custom node is invalid', () => {
+    const wrapper = mountDialog({
+      customNodes: [{ id: 'c1', type: 'assert', name: '检查会员标识', target: '', anchorSeq: null }],
+    })
     expect(primaryButton(wrapper)!.attributes('disabled')).toBeDefined()
   })
 

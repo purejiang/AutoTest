@@ -1,7 +1,7 @@
 /* 脚本页 / 编辑器样式：从 styles/index.css 迁出，只被 features/scripts 使用。 */
 .editor-grid {
   display: grid;
-  grid-template-columns: 282px minmax(0, 1fr);
+  grid-template-columns: 300px minmax(0, 1fr) 286px;
   gap: 12px;
   flex: 1;
   min-height: 0;
@@ -303,35 +303,6 @@
 .editor-validation .validation-item .code-text {
   flex: none;
   max-width: 240px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* 脚本设置抽屉：表单下方的来源信息 */
-.script-meta {
-  display: grid;
-  grid-template-columns: 64px minmax(0, 1fr);
-  gap: 7px 10px;
-  margin-top: 16px;
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
-  color: var(--muted);
-  font-size: 11.5px;
-}
-
-.script-meta > div {
-  display: contents;
-}
-
-.script-meta code {
-  color: var(--ink);
-  overflow-wrap: anywhere;
-}
-
-.script-meta .cell-link {
-  justify-self: start;
-  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

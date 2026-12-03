@@ -141,3 +141,45 @@ export function conditionTypeLabel(node: ConditionNode): string {
       return '时间 time'
   }
 }
+
+export type ConditionTypeTone = 'gray' | 'blue' | 'green' | 'violet' | 'cyan'
+
+function conditionTypeTone(node: ConditionNode): ConditionTypeTone {
+  switch (node.type) {
+    case 'group':
+      return 'blue'
+    case 'not':
+      return 'violet'
+    case 'target':
+      return 'cyan'
+    case 'app':
+      return 'violet'
+    case 'time':
+      return 'green'
+  }
+}
+
+export interface CollapsedConditionSummary {
+  enabled: boolean
+  /** 折叠时只显示类型摘要（始终执行 / AND 分组 / 应用 app …）。 */
+  typeLabel: string
+  /** 右侧一句行为提示，不放具体字段值。 */
+  hint: string
+  tone: ConditionTypeTone
+}
+
+/**
+ * 执行条件折叠态摘要：默认折叠时 NodeForm 只展示这一行，
+ * 展开后才渲染 WhenEditor 的模式 / 超时 / 递归条件编辑。
+ */
+export function collapsedConditionSummary(when: When | null | undefined): CollapsedConditionSummary {
+  if (!when) {
+    return { enabled: false, typeLabel: '始终执行', hint: '未启用：节点无条件执行', tone: 'gray' }
+  }
+  return {
+    enabled: true,
+    typeLabel: conditionTypeLabel(when.condition),
+    hint: when.mode === 'require' ? '不满足则失败' : '不满足则跳过',
+    tone: conditionTypeTone(when.condition),
+  }
+}

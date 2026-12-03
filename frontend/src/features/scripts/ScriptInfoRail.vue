@@ -1,0 +1,392 @@
+<script setup lang="ts">
+// 编辑器右信息栏：脚本信息 / 最近运行 / 变量。
+// ≤1080 时同一个组件放进「信息」抽屉里渲染，不改数据结构。
+import { ElMessage } from 'element-plus'
+import { computed } from 'vue'
+
+import { useRuns } from '@/api/runs'
+import { formatDateTime, formatRelative, runStatusMeta, sourceMeta } from '@/lib/format'
+import type { Script, ScriptData } from '@/types/api'
+import SignalIcon from '@/components/SignalIcon.vue'
+import StatusTag from '@/components/StatusTag.vue'
+
+import { scriptMetaCounts } from './lib/scriptList'
+
+const props = defineProps<{
+  script: Script
+  draft: ScriptData
+  /** 已加载的运行列表最多展示几条。 */
+  runLimit?: number
+}>()
+
+const emit = defineEmits<{
+  'open-settings': []
+  'open-run': [runId: number]
+  'open-origin': [recordingId: string]
+}>()
+
+const runLimit = computed(() => props.runLimit ?? 5)
+const recentRunsQuery = useRuns(
+  computed(() => ({ script_id: props.script.id, limit: runLimit.value })),
+  { refetchInterval: false },
+)
+const recentRuns = computed(() => recentRunsQuery.data.value?.items ?? [])
+
+const counts = computed(() => scriptMetaCounts({ data: props.draft }))
+const variableKeys = computed(() => Object.keys(props.draft.variables ?? {}))
+const requiredKeys = computed(() => new Set(props.draft.required_variables ?? []))
+const source = computed(() => sourceMeta(props.script.source))
+
+function isRequired(key: string): boolean {
+  return requiredKeys.value.has(key)
+}
+
+function openOrigin(): void {
+  const recordingId = props.script.origin_recording_id
+  if (recordingId) emit('open-origin', recordingId)
+}
+
+async function copyScriptId(): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(props.script.id)
+    ElMessage.success('脚本 ID 已复制')
+  } catch {
+    ElMessage.error('复制失败，请检查浏览器剪贴板权限')
+  }
+}
+</script>
+
+<template>
+  <div class="info-rail">
+    <section class="rail-card">
+      <div class="rail-card-head">
+        <h3><SignalIcon name="script" :size="12" />脚本信息</h3>
+        <button
+          class="icon-btn rail-head-btn"
+          type="button"
+          title="脚本设置"
+          aria-label="打开脚本设置"
+          @click="emit('open-settings')"
+        >
+          <SignalIcon name="settings" :size="14" />
+        </button>
+      </div>
+      <dl class="rail-kv">
+        <div>
+          <dt>名称</dt>
+          <dd :title="draft.name || ''">{{ draft.name || '—' }}</dd>
+        </div>
+        <div>
+          <dt>备注</dt>
+          <dd class="rail-ellipsis" :title="draft.notes || ''">{{ draft.notes || '—' }}</dd>
+        </div>
+        <div>
+          <dt>来源</dt>
+          <dd><StatusTag :tone="source.tone">{{ source.label }}</StatusTag></dd>
+        </div>
+        <div>
+          <dt>节点 / 变量</dt>
+          <dd class="rail-mono">{{ counts.steps }} / {{ counts.variables }}</dd>
+        </div>
+        <div v-if="script.origin_recording_id">
+          <dt>来源录制</dt>
+          <dd>
+            <button
+              type="button"
+              class="rail-link rail-mono"
+              :title="`查看来源录制 ${script.origin_recording_id}`"
+              @click="openOrigin"
+            >
+              {{ script.origin_recording_id }}
+            </button>
+          </dd>
+        </div>
+        <div>
+          <dt>Schema</dt>
+          <dd class="rail-mono">v{{ script.schema_version }}</dd>
+        </div>
+        <div>
+          <dt>更新</dt>
+          <dd :title="formatDateTime(script.updated_at)">
+            {{ formatRelative(script.updated_at) }}
+          </dd>
+        </div>
+        <div>
+          <dt>脚本 ID</dt>
+          <dd class="rail-id">
+            <code class="rail-mono" :title="script.id">{{ script.id }}</code>
+            <button
+              class="icon-btn rail-copy"
+              type="button"
+              title="复制脚本 ID"
+              aria-label="复制脚本 ID"
+              @click="copyScriptId"
+            >
+              <SignalIcon name="copy" :size="12" />
+            </button>
+          </dd>
+        </div>
+      </dl>
+    </section>
+
+    <section class="rail-card">
+      <div class="rail-card-head">
+        <h3><SignalIcon name="clock" :size="12" />最近运行</h3>
+        <span v-if="recentRuns.length > 0" class="tag gray">{{ recentRuns.length }}</span>
+      </div>
+      <div v-if="recentRunsQuery.isLoading.value" class="hint rail-empty">加载中…</div>
+      <div v-else-if="recentRunsQuery.isError.value" class="hint rail-empty">运行记录加载失败</div>
+      <div v-else-if="recentRuns.length === 0" class="hint rail-empty">
+        尚未运行；在控制台队列里发起。
+      </div>
+      <ul v-else class="rail-runs">
+        <li v-for="run in recentRuns" :key="run.id">
+          <button type="button" class="rail-run" :title="`查看运行 #${run.id}`" @click="emit('open-run', run.id)">
+            <span class="rail-mono rail-run-id">#{{ run.id }}</span>
+            <span class="rail-run-time">{{ formatRelative(run.started_at ?? run.created_at) }}</span>
+            <StatusTag :tone="runStatusMeta(run.status).tone">
+              {{ runStatusMeta(run.status).label }}
+            </StatusTag>
+          </button>
+        </li>
+      </ul>
+    </section>
+
+    <section class="rail-card">
+      <div class="rail-card-head">
+        <h3><SignalIcon name="layers" :size="12" />变量 <span class="tag gray">{{ variableKeys.length }}</span></h3>
+        <button type="button" class="rail-link" @click="emit('open-settings')">管理</button>
+      </div>
+      <div v-if="variableKeys.length === 0" class="hint rail-empty">
+        暂无脚本变量；在「脚本设置」中声明。
+      </div>
+      <ul v-else class="rail-vars">
+        <li v-for="key in variableKeys" :key="key">
+          <code class="rail-mono rail-var-key" :title="key">{{ key }}</code>
+          <span class="rail-var-value" :title="draft.variables[key] || ''">
+            {{ draft.variables[key] || '（空）' }}
+          </span>
+          <StatusTag v-if="isRequired(key)" class="rail-var-required" tone="amber">必填</StatusTag>
+        </li>
+      </ul>
+      <div class="hint rail-vars-hint">
+        节点输入框用 <code v-pre>{{变量}}</code> 引用；必填变量在运行前校验，外部传入会覆盖这里的默认值。
+      </div>
+    </section>
+  </div>
+</template>
+
+<style scoped>
+.info-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+.rail-card {
+  flex: none;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.rail-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--surface-alt);
+}
+
+.rail-card-head h3 {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 650;
+}
+
+.rail-head-btn {
+  width: 22px;
+  height: 22px;
+  margin-left: auto;
+}
+
+.rail-kv {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 7px 8px;
+}
+
+.rail-kv > div {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  font-size: 11px;
+}
+
+.rail-kv dt {
+  flex: none;
+  width: 56px;
+  color: var(--muted-2);
+  font-size: 10.5px;
+}
+
+.rail-kv dd {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--ink-2);
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rail-ellipsis {
+  max-width: 100%;
+}
+
+.rail-mono {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+}
+
+.rail-id {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  justify-content: flex-end;
+}
+
+.rail-id .rail-mono {
+  overflow: hidden;
+  color: var(--muted-2);
+  text-overflow: ellipsis;
+}
+
+.rail-copy {
+  width: 20px;
+  height: 20px;
+  flex: none;
+}
+
+.rail-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.rail-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.rail-runs {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+}
+
+.rail-run {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.rail-run:hover {
+  background: var(--surface-hover);
+}
+
+.rail-run-id {
+  flex: none;
+  color: var(--muted);
+}
+
+.rail-run-time {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted-2);
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rail-empty {
+  padding: 8px;
+  margin: 0;
+}
+
+.rail-vars {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  padding: 5px 8px;
+  list-style: none;
+}
+
+.rail-vars > li {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11px;
+}
+
+.rail-var-key {
+  flex: none;
+  max-width: 46%;
+  overflow: hidden;
+  color: var(--ink-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rail-var-value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rail-var-required {
+  flex: none;
+  font-size: 9.5px;
+}
+
+.rail-vars-hint {
+  padding: 0 8px 8px;
+  margin: 0;
+}
+</style>

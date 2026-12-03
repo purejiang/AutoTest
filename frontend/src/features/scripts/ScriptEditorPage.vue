@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowLeft, Close, Document, EditPen, Plus, Refresh, Setting, VideoPlay } from '@element-plus/icons-vue'
+import { Close, EditPen } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useWindowSize } from '@vueuse/core'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -18,19 +18,21 @@ import {
 import type { NodeType, Script, ScriptData, ScriptValidation, StepNode } from '@/types/api'
 import {
   formatRelative,
-  formatShortDateTime,
   prettyJson,
   runStatusMeta,
   safeParseJson,
   sourceMeta,
 } from '@/lib/format'
+import { useRunQueueStore } from '@/stores/runQueue'
 import PageHead from '@/components/PageHead.vue'
 import Notice from '@/components/Notice.vue'
+import SignalIcon from '@/components/SignalIcon.vue'
 import StatusTag from '@/components/StatusTag.vue'
 
 import JsonSourcePanel from './JsonSourcePanel.vue'
 import NodeForm from './NodeForm.vue'
 import NodeList from './NodeList.vue'
+import ScriptInfoRail from './ScriptInfoRail.vue'
 import ScriptSettingsForm from './ScriptSettingsForm.vue'
 import {
   applyNewNodeDefaults,
@@ -72,6 +74,15 @@ const nameInputRef = ref<{ focus: () => void } | null>(null)
 const { width: windowWidth } = useWindowSize()
 const jsonDrawerSize = computed(() => (windowWidth.value <= 900 ? '100%' : '560px'))
 const settingsDrawerSize = computed(() => (windowWidth.value <= 900 ? '100%' : '520px'))
+const infoDrawerSize = computed(() => (windowWidth.value <= 720 ? '100%' : '340px'))
+/** ≤1080 三栏会挤，右侧信息栏收进「信息」抽屉（不新增路由）。 */
+const wideLayout = computed(() => windowWidth.value > 1080)
+const infoDrawerOpen = ref(false)
+const runQueue = useRunQueueStore()
+
+watch(wideLayout, (wide) => {
+  if (wide) infoDrawerOpen.value = false
+})
 
 const hasUnsavedChanges = computed(() => dirty.value || jsonDirty.value)
 const script = computed<Script | null>(() => scriptQuery.data.value ?? null)
@@ -132,6 +143,7 @@ const selectedNode = computed(() => {
 })
 
 const stepCount = computed(() => draft.value?.steps.length ?? 0)
+const variableCount = computed(() => Object.keys(draft.value?.variables ?? {}).length)
 
 const stepIssues = computed<Record<string, { errors: number; warnings: number }>>(() => {
   const result: Record<string, { errors: number; warnings: number }> = {}
@@ -363,17 +375,32 @@ onBeforeRouteLeave(async () => {
   }
 })
 
+/** v0.3 运行入口统一到控制台队列：先把当前脚本放进队列，再切到自动控制。 */
 function handleRun(): void {
   if (editingName.value) commitName()
   if (hasUnsavedChanges.value) {
     ElMessage.warning('脚本有未保存修改，请先保存后再运行')
     return
   }
-  goRun()
-}
-
-function goRun(): void {
-  void router.push({ path: '/console', query: { tab: 'auto', script: id.value } })
+  const data = draft.value
+  const current = script.value
+  if (!data || !current) return
+  if (runQueue.isActive) {
+    ElMessage.warning('运行队列正在执行，先停止或等待结束再运行')
+    void router.push({ path: '/console', query: { tab: 'auto' } })
+    return
+  }
+  const added = runQueue.add([
+    {
+      scriptId: current.id,
+      scriptName: data.name || current.name,
+      stepCount: data.steps.length,
+      variableCount: Object.keys(data.variables ?? {}).length,
+    },
+  ])
+  runQueue.selectScript(current.id)
+  if (added.length === 0) ElMessage.info('该脚本已在运行队列中，已切到控制台')
+  void router.push({ path: '/console', query: { tab: 'auto' } })
 }
 
 function deleteNode(nodeId: string): void {
@@ -556,7 +583,7 @@ function jumpToPath(path: string): void {
 
   <div v-else class="page-fill script-editor-page">
     <PageHead :title="draft.name || '脚本编辑器'" @back="router.push('/scripts')">
-      <template #back><el-icon><ArrowLeft /></el-icon></template>
+      <template #back><SignalIcon name="arrow-left" :size="15" /></template>
       <template #title>
         <div class="script-title">
           <el-input
@@ -581,7 +608,19 @@ function jumpToPath(path: string): void {
         </div>
       </template>
       <template #below-title>
-        <p v-if="draft.notes" class="script-notes" :title="draft.notes">备注：{{ draft.notes }}</p>
+        <div class="script-meta-line">
+          <span>{{ stepCount }} 个节点</span>
+          <span class="sep">·</span>
+          <span>{{ variableCount }} 个变量</span>
+          <template v-if="script">
+            <span class="sep">·</span>
+            <span>v{{ script.schema_version }}</span>
+            <span class="sep">·</span>
+            <span :title="`最后编辑：${script.updated_at ?? '未知'}`">
+              最后编辑 {{ formatRelative(script.updated_at) }}
+            </span>
+          </template>
+        </div>
       </template>
       <template #title-extra>
         <StatusTag v-if="script" :tone="source.tone">{{ source.label }}</StatusTag>
@@ -603,25 +642,30 @@ function jumpToPath(path: string): void {
         <StatusTag v-else tone="gray">未运行</StatusTag>
       </template>
       <template #actions>
-        <el-button :icon="Setting" @click="settingsDrawerOpen = true">设置</el-button>
-        <el-button :icon="Document" @click="jsonOpen = true">JSON</el-button>
+        <el-button v-if="!wideLayout" @click="infoDrawerOpen = true">
+          <span class="btn-with-icon"><SignalIcon name="layers" :size="14" />信息</span>
+        </el-button>
+        <el-button @click="settingsDrawerOpen = true">
+          <span class="btn-with-icon"><SignalIcon name="settings" :size="14" />设置</span>
+        </el-button>
+        <el-button @click="jsonOpen = true">
+          <span class="btn-with-icon"><SignalIcon name="code" :size="14" />JSON</span>
+        </el-button>
         <el-button
-          :icon="VideoPlay"
           :disabled="stepCount === 0 || updateMutation.isPending.value"
-          :title="hasUnsavedChanges ? '请先保存后再运行' : '运行脚本'"
+          :title="hasUnsavedChanges ? '请先保存后再运行' : '运行脚本（加入控制台队列）'"
           @click="handleRun"
         >
-          运行
+          <span class="btn-with-icon"><SignalIcon name="play" :size="14" />运行</span>
         </el-button>
         <el-button
           type="primary"
-          :icon="Refresh"
           :loading="updateMutation.isPending.value"
           :disabled="!hasUnsavedChanges"
           title="保存（⌘S / Ctrl+S）"
           @click="handleSave"
         >
-          保存
+          <span class="btn-with-icon"><SignalIcon name="check" :size="14" />保存</span>
         </el-button>
       </template>
     </PageHead>
@@ -704,33 +748,27 @@ function jumpToPath(path: string): void {
               @delete="deleteSelected"
             />
             <el-empty v-else description="选择左侧节点进行编辑" :image-size="64">
-              <el-button size="small" type="primary" plain :icon="Plus" @click="addNode('click')">
-                新增点击节点
+              <el-button size="small" type="primary" plain @click="addNode('click')">
+                <span class="btn-with-icon"><SignalIcon name="plus" :size="13" />新增点击节点</span>
               </el-button>
             </el-empty>
           </div>
         </div>
       </div>
 
+      <ScriptInfoRail
+        v-if="script && wideLayout"
+        class="editor-rail"
+        :script="script"
+        :draft="draft"
+        @open-settings="settingsDrawerOpen = true"
+        @open-run="openRun"
+        @open-origin="openOriginRecording"
+      />
     </div>
 
     <el-drawer v-model="settingsDrawerOpen" title="脚本设置" :size="settingsDrawerSize" append-to-body class="settings-drawer">
       <ScriptSettingsForm :data="draft" :root-variables="rootVariables" @change="applyDraft" />
-      <div class="script-meta">
-        <div><span>脚本 ID</span><code class="code-text">{{ id }}</code></div>
-        <div><span>来源</span><StatusTag :tone="source.tone">{{ source.label }}</StatusTag></div>
-        <template v-if="script">
-          <div v-if="script.origin_recording_id">
-            <span>来源录制</span>
-            <button type="button" class="cell-link code-text" @click="openOriginRecording">
-              {{ script.origin_recording_id }}
-            </button>
-          </div>
-          <div><span>Schema</span><span>v{{ script.schema_version }}</span></div>
-          <div><span>创建</span><span>{{ formatShortDateTime(script.created_at) }}</span></div>
-          <div><span>更新</span><span>{{ formatShortDateTime(script.updated_at) }}</span></div>
-        </template>
-      </div>
       <template #footer>
         <el-button @click="settingsDrawerOpen = false">关闭</el-button>
         <el-button
@@ -742,6 +780,17 @@ function jumpToPath(path: string): void {
           保存脚本
         </el-button>
       </template>
+    </el-drawer>
+
+    <el-drawer v-model="infoDrawerOpen" title="脚本信息" :size="infoDrawerSize" append-to-body class="info-drawer">
+      <ScriptInfoRail
+        v-if="script"
+        :script="script"
+        :draft="draft"
+        @open-settings="settingsDrawerOpen = true"
+        @open-run="openRun"
+        @open-origin="openOriginRecording"
+      />
     </el-drawer>
 
     <el-drawer v-model="jsonOpen" title="JSON 源码" :size="jsonDrawerSize" append-to-body class="json-drawer">
@@ -763,32 +812,52 @@ function jumpToPath(path: string): void {
 </template>
 
 <style scoped>
+/* 三栏：步骤列表 / 节点表单 / 信息栏；≤1240 右栏收窄，≤1080 右栏收进「信息」抽屉。 */
 .script-editor-page .editor-grid {
-  grid-template-columns: 320px minmax(0, 1fr);
+  grid-template-columns: 300px minmax(0, 1fr) 286px;
 }
 
+.editor-rail {
+  align-self: stretch;
+  min-height: 0;
+}
 
-.script-notes {
-  display: -webkit-box;
-  margin: 0;
-  max-width: min(72ch, 100%);
-  overflow: hidden;
-  color: var(--muted);
-  font-size: 11.5px;
-  line-height: 1.45;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+.script-meta-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  color: var(--muted-2);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.script-meta-line .sep {
+  color: var(--line-2);
+}
+
+.btn-with-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 
 @media (max-width: 1360px) {
   .script-editor-page .editor-grid {
-    grid-template-columns: 300px minmax(0, 1fr);
+    grid-template-columns: 286px minmax(0, 1fr) 272px;
   }
 }
 
-@media (max-width: 1180px) {
+@media (max-width: 1240px) {
   .script-editor-page .editor-grid {
-    grid-template-columns: 280px minmax(0, 1fr);
+    grid-template-columns: 272px minmax(0, 1fr) 248px;
+  }
+}
+
+@media (max-width: 1080px) {
+  .script-editor-page .editor-grid {
+    grid-template-columns: 272px minmax(0, 1fr);
   }
 }
 

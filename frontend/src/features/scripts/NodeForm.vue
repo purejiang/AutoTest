@@ -250,11 +250,6 @@ function delayPlaceholder(defaultValue: number): string {
         </el-form-item>
       </div>
 
-      <div class="section-label">
-        执行条件 when
-        <span class="tag gray">可选</span>
-        <span class="hint">不满足时 require=失败 / optional=跳过</span>
-      </div>
       <WhenEditor :model-value="node.when" @update:model-value="setWhen" />
 
       <div class="section-label">执行</div>

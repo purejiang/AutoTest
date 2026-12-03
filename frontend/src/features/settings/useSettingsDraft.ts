@@ -15,38 +15,11 @@ import {
 } from '@/api/settings'
 import type { SettingEntry, SettingsResponse } from '@/types/api'
 
+import { GROUP_KEYS, type KeyGroup } from './lib/settingsGroups'
+
 export type SettingSource = 'default' | 'file' | 'env'
 
-// 每个 key 只出现在一个分组里；只渲染后端 SETTINGS_SCHEMA 里已有的 key。
-export type KeyGroup = 'adb' | 'scrcpyJar' | 'engine' | 'recording' | 'capture' | 'security' | 'storage'
-
-export const GROUP_KEYS: Record<KeyGroup, string[]> = {
-  adb: ['adb.path', 'adb.connect_timeout_s'],
-  scrcpyJar: ['scrcpy.jar'],
-  engine: [
-    'engine.poll_interval_ms',
-    'engine.default_timeout_ms',
-    'engine.screenshot_timeout_ms',
-    'engine.default_delay_before_ms',
-    'engine.default_delay_after_ms',
-    'engine.default_on_fail',
-    'engine.max_total_ms',
-    'engine.max_steps',
-  ],
-  recording: [
-    'recording.click_dump',
-    'recording.confirm_before_save',
-    'recording.target_mode',
-    'recording.screenshot',
-    'recording.video',
-    'recording.video_bit_rate',
-    'recording.video_max_minutes',
-    'recording.video_min_free_mb',
-  ],
-  capture: ['capture.logcat_auto_attach', 'capture.network.enabled', 'capture.network.port'],
-  security: ['security.token'],
-  storage: ['retention.days', 'retention.report_exclude_video', 'retention.report_max_mb'],
-}
+export type { KeyGroup }
 
 export interface SettingsDraft {
   /** 本地编辑值（保存前不落盘）。 */
@@ -243,11 +216,11 @@ export function useSettingsDraft(): SettingsDraft {
 
   async function resetSettings(): Promise<void> {
     try {
-      await ElMessageBox.confirm('清空 DB/文件层覆盖，所有配置回到代码默认值。', '恢复默认设置', {
-        type: 'warning',
-        confirmButtonText: '恢复默认',
-        cancelButtonText: '取消',
-      })
+      await ElMessageBox.confirm(
+        '清空配置文件里的覆盖值，所有设置回到代码默认值；脚本、运行记录与产物不受影响。此操作不可撤销。',
+        '恢复默认设置',
+        { type: 'warning', confirmButtonText: '恢复默认', cancelButtonText: '取消' },
+      )
     } catch {
       return
     }

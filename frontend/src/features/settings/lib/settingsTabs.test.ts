@@ -1,0 +1,32 @@
+import { describe, expect, it } from 'vitest'
+
+import { canonicalTabOf, isSettingsTab, LEGACY_TAB_ALIASES, resolveSettingsTab, SETTINGS_TABS } from './settingsTabs'
+
+describe('settingsTabs', () => {
+  it('五分组按顺序固定，且 key 都是合法 tab', () => {
+    expect(SETTINGS_TABS.map((tab) => tab.key)).toEqual(['general', 'mirror', 'tools', 'data', 'about'])
+    expect(SETTINGS_TABS.map((tab) => tab.label)).toEqual([
+      '通用',
+      '镜像与性能',
+      '工具链',
+      '数据与危险区',
+      '关于',
+    ])
+    expect(isSettingsTab('mirror')).toBe(true)
+    expect(isSettingsTab('execution')).toBe(false)
+  })
+
+  it('旧 ?tab= key 映射到新 key，并标记需要重写 URL', () => {
+    expect(LEGACY_TAB_ALIASES).toEqual({ execution: 'mirror', toolchain: 'tools', storage: 'data' })
+    expect(resolveSettingsTab('execution')).toBe('mirror')
+    expect(resolveSettingsTab('toolchain')).toBe('tools')
+    expect(resolveSettingsTab('storage')).toBe('data')
+    expect(canonicalTabOf('execution')).toBe('mirror')
+    // 已是新 key / 非法值 / 缺省：不重写 URL
+    expect(canonicalTabOf('mirror')).toBeNull()
+    expect(canonicalTabOf(undefined)).toBeNull()
+    expect(canonicalTabOf(['data'])).toBeNull()
+    expect(resolveSettingsTab('nope')).toBe('general')
+    expect(resolveSettingsTab(undefined)).toBe('general')
+  })
+})

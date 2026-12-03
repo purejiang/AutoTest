@@ -169,7 +169,10 @@ export function cloneScriptData(data: ScriptData): ScriptData {
   return JSON.parse(JSON.stringify(data)) as ScriptData
 }
 
-export function scriptStepCount(script: Script): number {
+export function scriptStepCount(script: {
+  step_count?: number
+  data?: { steps?: unknown } | null
+}): number {
   if (typeof script.step_count === 'number') return script.step_count
   return Array.isArray(script.data?.steps) ? script.data.steps.length : 0
 }
