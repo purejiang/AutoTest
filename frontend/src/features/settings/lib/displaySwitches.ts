@@ -26,8 +26,8 @@ export const DISPLAY_SWITCHES: readonly DisplaySwitchDef[] = [
   {
     id: 'touchPosition',
     key: DISPLAY_PREF_KEYS.touchPosition,
-    label: '跟随显示坐标',
-    hint: '鼠标在镜像上移动时，在右侧跟随显示点击位置的设备坐标。',
+    label: '显示触控坐标',
+    hint: '鼠标在镜像上移动时，在右上角显示最近一次触控位置的设备坐标。',
     defaultValue: DISPLAY_PREF_DEFAULTS.touchPosition,
   },
   {

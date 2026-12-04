@@ -106,8 +106,6 @@ const onlyClickable = ref(false)
 const selectedHierarchyKey = ref<string | null>(null)
 const hoveredHierarchyKey = ref<string | null>(null)
 const pointerReadout = ref<{ x: number; y: number } | null>(null)
-/** 鼠标在舞台内的像素位置（让坐标跟随鼠标右侧显示）。 */
-const pointerReadoutPx = ref<{ x: number; y: number; width: number; height: number } | null>(null)
 
 const liveMarkers = useLiveMarkersStore()
 const liveMarkerItems = computed(() => liveMarkers.markersFor(props.serial))
@@ -135,22 +133,10 @@ function updatePointerReadout(event: { clientX: number; clientY: number }): void
   const ny = (event.clientY - rect.top) / rect.height
   if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return
   pointerReadout.value = normalizedToDevice(nx, ny, geometry)
-  pointerReadoutPx.value = {
-    x: event.clientX - rect.left,
-    y: event.clientY - rect.top,
-    width: rect.width,
-    height: rect.height,
-  }
 }
 
 function onOverlayPointer(payload: { clientX: number; clientY: number; type: 'move' | 'click' }): void {
   updatePointerReadout(payload)
-}
-
-/** 鼠标离开舞台就清掉坐标，避免上次的值一直挂在画面上。 */
-function onStagePointerLeave(): void {
-  if (hierarchyOpen.value) return
-  clearPointerReadout()
 }
 
 function onCanvasPointer(event: PointerEvent): void {
@@ -396,18 +382,8 @@ const landscape = computed(() => {
   return Boolean(device && device.screen_width > device.screen_height)
 })
 
-const touchReadoutStyle = computed(() => {
-  const pos = pointerReadoutPx.value
-  if (!pos) return {}
-  // 跟随鼠标右侧；靠近右/下边缘时往回收，避免溢出舞台。
-  const left = Math.max(8, Math.min(pos.x + 16, pos.width - 96))
-  const top = Math.max(8, Math.min(pos.y + 16, pos.height - 30))
-  return { left: `${left}px`, top: `${top}px` }
-})
-
 function clearPointerReadout(): void {
   pointerReadout.value = null
-  pointerReadoutPx.value = null
 }
 
 // 关闭「触控位置」时清掉上一次坐标，避免残留显示或与层级树光标混淆。
@@ -651,7 +627,6 @@ defineExpose({
         ref="stageRef"
         :class="['mirror-stage', 'console-stage', { 'is-landscape': landscape }]"
         @click="focusPanel"
-        @pointerleave="onStagePointerLeave"
       >
         <canvas
           ref="canvasRef"
@@ -739,12 +714,7 @@ defineExpose({
           <span class="hsep" />
           <span>掉帧 {{ droppedFrames }}</span>
         </div>
-        <div
-          v-if="touchPositionEnabled && pointerReadout"
-          class="mirror-touch-readout mirror-touch-readout--follow"
-          :style="touchReadoutStyle"
-          aria-live="off"
-        >
+        <div v-if="touchPositionEnabled && pointerReadout" class="mirror-touch-readout" aria-live="off">
           {{ pointerReadout.x }}, {{ pointerReadout.y }}
         </div>
         <div v-if="hierarchyOpen && pointerReadout" class="hierarchy-cursor-readout">

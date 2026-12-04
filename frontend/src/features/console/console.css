@@ -1244,8 +1244,8 @@
 
 .mirror-touch-readout {
   position: absolute;
+  top: 48px;
   right: 14px;
-  bottom: 14px;
   z-index: 3;
   padding: 3px 8px;
   border: 1px solid rgba(255, 255, 255, 0.09);
@@ -1256,13 +1256,6 @@
   font-size: 10px;
   pointer-events: none;
   backdrop-filter: blur(12px);
-}
-
-/* 坐标跟随鼠标：left/top 由内联 style 给出，取消右下固定定位，避免被拉满宽度。 */
-.mirror-touch-readout--follow {
-  right: auto;
-  bottom: auto;
-  white-space: nowrap;
 }
 
 /* ------------------------------------------------------ 运行控制条（mockup） */
