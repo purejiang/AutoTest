@@ -7,7 +7,14 @@ import { ref } from 'vue'
 import SignalIcon from '@/components/SignalIcon.vue'
 import type { SignalIconName } from '@/components/icons'
 
-defineProps<{ locked: boolean }>()
+withDefaults(
+  defineProps<{
+    locked: boolean
+    /** 镜像台处于横屏时动作条改到底部（横排），不挡画面。 */
+    landscape?: boolean
+  }>(),
+  { landscape: false },
+)
 const emit = defineEmits<{
   key: [key: string]
   screenshot: []
@@ -51,7 +58,7 @@ function pickKey(key: string): void {
 </script>
 
 <template>
-  <aside class="action-rail" aria-label="设备系统快捷键">
+  <aside :class="['action-rail', { 'is-landscape': landscape }]" aria-label="设备系统快捷键">
     <button type="button" class="rail-btn" aria-label="返回" title="返回" :disabled="locked" @click="emit('key', 'back')">
       <SignalIcon name="arrow-left" :size="17" />
       <span>返回</span>
@@ -225,10 +232,45 @@ function pickKey(key: string): void {
   color: #fff;
 }
 
+/* 横屏：贴底横排、靠右，避开左下角的运行传输条与画面中心。 */
+.action-rail.is-landscape {
+  top: auto;
+  right: 16px;
+  bottom: 12px;
+  flex-direction: row;
+  width: auto;
+  padding: 5px;
+  transform: none;
+}
+
+.action-rail.is-landscape .rail-btn {
+  width: 46px;
+  height: 42px;
+}
+
+.action-rail.is-landscape .rail-divider {
+  width: 1px;
+  height: 24px;
+  margin: auto 2px;
+}
+
+.action-rail.is-landscape .more-menu {
+  top: auto;
+  right: 0;
+  bottom: calc(100% + 8px);
+}
+
 @media (max-width: 640px) {
   .action-rail {
     right: 8px;
     width: 48px;
+  }
+
+  .action-rail.is-landscape {
+    right: 8px;
+    bottom: 8px;
+    width: auto;
+    flex-direction: row;
   }
 
   .rail-btn {

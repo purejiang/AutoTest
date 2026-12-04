@@ -1,10 +1,11 @@
 <script setup lang="ts">
 // 控制台右栏「自动控制」（v0.3 mockup）：运行队列 + 运行变量 + 最近运行 + 环境行 + AI 占位。
 // 队列执行全部走 ConsolePage 注入的 runner，不在组件里重复创建运行/WS。
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 
+import { get } from '@/api/client'
 import { useRuns } from '@/api/runs'
-import { useScript } from '@/api/scripts'
+import { useScript, useScripts } from '@/api/scripts'
 import type { Script } from '@/types/api'
 import { formatRelative, runStatusMeta } from '@/lib/format'
 import StatusTag from '@/components/StatusTag.vue'
@@ -13,9 +14,16 @@ import SignalIcon from '@/components/SignalIcon.vue'
 import RootVariablesPanel from '../RootVariablesPanel.vue'
 import AddScriptsDialog from './AddScriptsDialog.vue'
 import QueueItemParamsDialog from './QueueItemParamsDialog.vue'
+import QueueParamsDialog from './QueueParamsDialog.vue'
 import { useConsoleRunner } from '../lib/consoleContext'
 import type { QueueItem } from '../lib/queue'
-import { displayVariableValue, scriptVariableDefaults } from '../lib/runParams'
+import {
+  displayVariableValue,
+  mergeQueueParamDraft,
+  queueParamGaps,
+  scriptVariableDefaults,
+  type QueueParamGap,
+} from '../lib/runParams'
 
 const props = defineProps<{
   serial: string | null
@@ -44,6 +52,98 @@ const {
 const addOpen = ref(false)
 const varsOpen = ref(false)
 const paramsOpen = ref(false)
+
+// ---- 必填参数预检（只校验 required_variables，不改 stores/runQueue.ts） ----
+const queueParamsOpen = ref(false)
+const paramGaps = ref<QueueParamGap[]>([])
+const resolvingParams = ref(false)
+const missingParamCount = computed(() => paramGaps.value.length)
+
+// 列表接口带 data，可一次建 map；超过 500 条或恢复队列里的老脚本再用单条 GET 兜底。
+const scriptsQuery = useScripts({ limit: 500, offset: 0 })
+
+async function loadScriptMap(): Promise<Map<string, Script | null>> {
+  if (!scriptsQuery.data.value && typeof scriptsQuery.refetch === 'function') {
+    try {
+      await scriptsQuery.refetch()
+    } catch {
+      // 列表失败时退回逐条拉取（下面会处理）
+    }
+  }
+  const map = new Map<string, Script | null>()
+  for (const item of scriptsQuery.data.value?.items ?? []) map.set(item.id, item)
+  const unknownIds = [...new Set(queue.items.map((item) => item.scriptId))].filter(
+    (id) => !map.has(id),
+  )
+  await Promise.all(
+    unknownIds.map(async (id) => {
+      try {
+        map.set(id, await get<Script>(`/scripts/${encodeURIComponent(id)}`))
+      } catch {
+        // 脚本已删除 / 拉取失败：跳过该项，交给运行时后端报错
+        map.set(id, null)
+      }
+    }),
+  )
+  return map
+}
+
+async function refreshParamGaps(): Promise<void> {
+  if (queue.items.length === 0) {
+    paramGaps.value = []
+    return
+  }
+  const map = await loadScriptMap()
+  paramGaps.value = queueParamGaps(queue.items, map)
+}
+
+/** 队列内容或覆盖值变化时重算缺口（运行中不反复请求）。 */
+watch(
+  () => queue.items.map((item) => `${item.uid}:${JSON.stringify(item.variables)}`).join('|'),
+  () => {
+    if (queue.isActive) return
+    void refreshParamGaps()
+  },
+  { immediate: true },
+)
+
+/** 运行队列：先预检必填参数，有缺失先弹窗，补齐后再启动。 */
+async function handleRunQueue(): Promise<void> {
+  if (!canRun.value || resolvingParams.value) return
+  resolvingParams.value = true
+  try {
+    await refreshParamGaps()
+    if (paramGaps.value.length > 0) {
+      queueParamsOpen.value = true
+      return
+    }
+    await startQueue()
+  } finally {
+    resolvingParams.value = false
+  }
+}
+
+function openParamDialog(): void {
+  if (paramGaps.value.length === 0) {
+    void refreshParamGaps().then(() => {
+      if (paramGaps.value.length > 0) queueParamsOpen.value = true
+    })
+    return
+  }
+  queueParamsOpen.value = true
+}
+
+/** 弹窗保存：写入队列项变量；选择「保存并运行」时重新走一次预检再启动。 */
+function applyQueueParams(values: Record<string, Record<string, string>>, run: boolean): void {
+  for (const [uid, draft] of Object.entries(values)) {
+    const item = queue.items.find((entry) => entry.uid === uid)
+    if (!item) continue
+    queue.setItemVariables(uid, mergeQueueParamDraft(item.variables, draft))
+  }
+  queueParamsOpen.value = false
+  if (run) void handleRunQueue()
+  else void refreshParamGaps()
+}
 
 const selectedItem = computed<QueueItem | null>(() => queue.selectedItem)
 const selectedScript = useScript(computed(() => selectedItem.value?.scriptId))
@@ -114,7 +214,7 @@ function itemStatus(item: QueueItem): { label: string; tone: 'gray' | 'blue' | '
 }
 
 function addScripts(scripts: Script[]): void {
-  queue.add(
+  const added = queue.add(
     scripts.map((script) => ({
       scriptId: script.id,
       scriptName: script.name || script.id,
@@ -122,6 +222,14 @@ function addScripts(scripts: Script[]): void {
       variableCount: Object.keys(script.data?.variables ?? {}).length,
     })),
   )
+  // 入队即预检：新增脚本若必填变量为空，直接弹窗一次列全，避免排到一半才失败。
+  if (added.length === 0) return
+  const map = new Map<string, Script | null>(scripts.map((script) => [script.id, script]))
+  const addedGaps = queueParamGaps(added, map)
+  if (addedGaps.length > 0) {
+    paramGaps.value = addedGaps
+    queueParamsOpen.value = true
+  }
 }
 
 function removeItem(item: QueueItem): void {
@@ -211,8 +319,8 @@ function openRun(runId: number): void {
           type="primary"
           size="small"
           :disabled="!canRun"
-          :loading="starting"
-          @click="startQueue()"
+          :loading="starting || resolvingParams"
+          @click="handleRunQueue()"
         >
           <SignalIcon v-if="!queue.isActive" name="play" :size="13" />
           <span v-else class="dot" :class="paused ? 'paused' : 'live'" />
@@ -229,6 +337,14 @@ function openRun(runId: number): void {
         </el-button>
       </div>
       <p v-if="startError" class="inline-error" style="margin-top: 6px">{{ startError }}</p>
+      <p
+        v-if="!queue.isActive && missingParamCount > 0"
+        class="console-param-warn"
+        aria-live="polite"
+      >
+        {{ missingParamCount }} 个脚本缺少必填运行参数
+        <button type="button" class="console-inline-link" @click="openParamDialog">去补齐</button>
+      </p>
       <p class="console-hint" aria-live="polite">{{ queueHint }}</p>
     </section>
 
@@ -339,6 +455,12 @@ function openRun(runId: number): void {
       :variables="selectedItem?.variables ?? {}"
       @close="paramsOpen = false"
       @save="saveParams"
+    />
+    <QueueParamsDialog
+      :open="queueParamsOpen"
+      :gaps="paramGaps"
+      @close="queueParamsOpen = false"
+      @save="applyQueueParams"
     />
   </div>
 </template>

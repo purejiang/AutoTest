@@ -1268,6 +1268,12 @@
   backdrop-filter: blur(12px);
 }
 
+/* 横屏动作条在右下角：触控坐标 chip 让到右上，避免压住动作条。 */
+.console-stage.is-landscape .mirror-touch-readout {
+  top: 48px;
+  bottom: auto;
+}
+
 /* ------------------------------------------------------ 运行控制条（mockup） */
 /* 叠在镜像台左下角；深色区域保留半透明裸色。 */
 .console-transport {
@@ -1454,10 +1460,37 @@
   font-size: 9.5px;
 }
 
-/* 控制面板 mode 切换：mockup 的 28px 高度与 12px 字号 */
+/* 控制面板 mode 切换：mockup 的 28px 高度与 12px 字号；
+   图标 + 文案必须 inline-flex 居中（AppTabs 共享组件不动，只在 console 作用域修）。 */
 .console-mode-head .app-tabs__tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   height: 28px;
+  padding: 0 10px;
   font-size: 12px;
+  line-height: 1;
+}
+
+.console-mode-head .app-tabs__tab .el-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 14px;
+  margin: 0;
+  line-height: 1;
+}
+
+.console-mode-head .app-tabs__label {
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
+}
+
+.console-mode-head .app-tabs__badge {
+  align-self: center;
+  line-height: 1;
 }
 
 .console-mode-head .app-tabs {
@@ -1622,4 +1655,29 @@
   flex: none;
   margin: 0 10px 6px;
   font-size: 10.5px;
+}
+
+/* 队列必填参数预检提示（自动控制） */
+.console-param-warn {
+  margin-top: 7px;
+  color: var(--warn);
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+.console-param-warn .console-inline-link {
+  margin-left: 2px;
+}
+
+.console-inline-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: inherit;
+  cursor: pointer;
+}
+
+.console-inline-link:hover {
+  text-decoration: underline;
 }

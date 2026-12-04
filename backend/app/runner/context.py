@@ -204,7 +204,8 @@ class RunContext:
         self._address_prefix: str = ""
         self.current_node_address: str | None = None
         self.step_timeout_ms: int | None = None
-        self._step_deadline: float | None = None
+        # 节点超时按「活跃时长」计（暂停时间不计入），与引擎 watchdog / 总超时口径一致。
+        self._step_started_active_ms: int | None = None
         # 节点级取消：thread-local 保存"本线程正在执行的那次 attempt"，
         # 引擎线程置位后，旧 worker 即使下一次 attempt 已开始也仍能看到自己的取消。
         self._attempt_local = threading.local()
@@ -332,7 +333,10 @@ class RunContext:
         return self.controls is not None and self.controls.stop_event.is_set()
 
     def step_expired(self) -> bool:
-        return self._step_deadline is not None and time.monotonic() >= self._step_deadline
+        """节点是否超时（暂停时长不计入；由 run 级共享的 paused_total 统一计算）。"""
+        if self._step_started_active_ms is None or self.step_timeout_ms is None:
+            return False
+        return self.active_elapsed_ms() - self._step_started_active_ms >= self.step_timeout_ms
 
     def abort_requested(self) -> bool:
         """传给 selectors 的 should_abort：stop / 节点超时 / 引擎强切都尽快打断轮询。"""
@@ -372,7 +376,7 @@ class RunContext:
     def begin_step(self, timeout_ms: int, attempt: StepAttempt | None = None) -> StepAttempt:
         self._step_cancel.clear()
         self.step_timeout_ms = int(timeout_ms)
-        self._step_deadline = time.monotonic() + max(0, int(timeout_ms)) / 1000.0
+        self._step_started_active_ms = self.active_elapsed_ms()
         self._active_attempt = attempt or StepAttempt()
         return self._active_attempt
 
@@ -385,7 +389,7 @@ class RunContext:
 
     def end_step(self) -> None:
         self.step_timeout_ms = None
-        self._step_deadline = None
+        self._step_started_active_ms = None
         self._active_attempt = None
 
     def ensure_actionable(self) -> None:
@@ -429,7 +433,7 @@ class RunContext:
             raise RunStopped("stop requested")
         if self.cancelled_by_ancestor():
             raise ParentStepCancelled("parent step cancelled")
-        if self._step_deadline is not None and (self.step_cancelled() or self.step_expired()):
+        if self.step_timeout_ms is not None and (self.step_cancelled() or self.step_expired()):
             raise StepTimeout("step cancelled during wait")
         self.check_total_timeout()
 

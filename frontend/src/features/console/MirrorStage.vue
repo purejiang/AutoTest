@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { ElMessage } from 'element-plus'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
-import { useDeviceHierarchy, useDevices, useDeviceKey, useDeviceSnapshot } from '@/api/devices'
+import { useDeviceHierarchy, useDevices, useDeviceKey } from '@/api/devices'
 import { useSettings } from '@/api/settings'
 import SignalIcon from '@/components/SignalIcon.vue'
 import { usePersistentFlag } from '@/composables/usePersistentFlag'
@@ -55,8 +55,10 @@ const props = withDefaults(
     runLocked?: boolean
     /** 脚本已暂停：干预模式开启，手动操作允许并留痕。 */
     runPaused?: boolean
+    /** 运行中且未暂停（含启动中）：隐藏动作条，避免误触设备按键。 */
+    runBusy?: boolean
   }>(),
-  { token: undefined, runLocked: false, runPaused: false },
+  { token: undefined, runLocked: false, runPaused: false, runBusy: false },
 )
 
 const emit = defineEmits<{
@@ -96,14 +98,12 @@ const session = useMirrorSession({
 const keyMutation = useDeviceKey(props.serial)
 const devicesQuery = useDevices({ refetchInterval: 5000 })
 
-// ---------------------------------------------------------------- 层级叠加/冻结检查
+// ---------------------------------------------------------------- 层级叠加（实时树）
 const hierarchyOpen = ref(false)
 const hierarchyDepth = ref(3)
 const onlyClickable = ref(false)
 const selectedHierarchyKey = ref<string | null>(null)
 const hoveredHierarchyKey = ref<string | null>(null)
-const frozen = ref(false)
-const frozenNonce = ref(0)
 const pointerReadout = ref<{ x: number; y: number } | null>(null)
 
 const liveMarkers = useLiveMarkersStore()
@@ -111,18 +111,12 @@ const liveMarkerItems = computed(() => liveMarkers.markersFor(props.serial))
 
 const liveHierarchy = useDeviceHierarchy(computed(() => props.serial), {
   raw: true,
-  enabled: computed(() => hierarchyOpen.value && !frozen.value),
+  enabled: computed(() => hierarchyOpen.value),
   suppressError: true,
-})
-const snapshot = useDeviceSnapshot(computed(() => props.serial), {
-  enabled: computed(() => frozen.value),
-  raw: true,
-  nonce: computed(() => frozenNonce.value),
 })
 
 const liveTree = computed(() => buildInspectorTree(liveHierarchy.data.value?.node))
-const frozenTree = computed(() => buildInspectorTree(snapshot.hierarchy.value?.node))
-const hierarchyTree = computed(() => (frozen.value ? frozenTree.value : liveTree.value))
+const hierarchyTree = computed(() => liveTree.value)
 const hierarchyGeometry = computed(() => geometryFromHello(session.hello.value))
 const hierarchyViewBox = computed(() =>
   hierarchyGeometry.value ? cropViewBox(hierarchyGeometry.value) : '0 0 1 1',
@@ -171,17 +165,13 @@ const overlayBoxes = computed(() => {
       ]
     })
 })
-const hierarchyLoading = computed(() =>
-  frozen.value ? snapshot.isFetching.value : liveHierarchy.isFetching.value,
-)
+const hierarchyLoading = computed(() => liveHierarchy.isFetching.value)
 const hierarchyError = computed(() => {
-  const error = frozen.value ? snapshot.error.value : liveHierarchy.error.value
+  const error = liveHierarchy.error.value
   if (!error) return null
   return error instanceof Error ? error.message : String(error)
 })
-const hierarchyRaw = computed(() =>
-  frozen.value ? snapshot.hierarchy.value?.raw ?? null : liveHierarchy.data.value?.raw ?? null,
-)
+const hierarchyRaw = computed(() => liveHierarchy.data.value?.raw ?? null)
 
 function openHierarchy(): void {
   hierarchyOpen.value = true
@@ -189,33 +179,19 @@ function openHierarchy(): void {
 
 function closeHierarchy(): void {
   hierarchyOpen.value = false
-  frozen.value = false
   selectedHierarchyKey.value = null
   hoveredHierarchyKey.value = null
   pointerReadout.value = null
 }
 
 function onHierarchyDrawerClosed(): void {
-  frozen.value = false
   selectedHierarchyKey.value = null
   hoveredHierarchyKey.value = null
   pointerReadout.value = null
 }
 
-async function freezeInspect(): Promise<void> {
-  hierarchyOpen.value = true
-  frozen.value = true
-  await nextTick()
-  await snapshot.refetch()
-}
-
-function unfreeze(): void {
-  frozen.value = false
-}
-
 function refreshHierarchy(): void {
-  if (frozen.value) void snapshot.refetch()
-  else void liveHierarchy.refetch()
+  void liveHierarchy.refetch()
 }
 
 function selectHierarchy(key: string): void {
@@ -239,12 +215,6 @@ watch(hierarchyTree, (tree) => {
     selectedHierarchyKey.value = null
   }
   if (hierarchyDepth.value > tree.maxDepth) hierarchyDepth.value = tree.maxDepth
-})
-
-watch(frozen, (value) => {
-  if (!value) return
-  gestures.abortGesture()
-  touchEffectRef.value?.clear()
 })
 
 watch(
@@ -300,7 +270,7 @@ async function restartMirrorForConfig(): Promise<void> {
 const gestures = usePointerGestures({
   serial: computed(() => props.serial),
   canvasRef,
-  enabled: computed(() => session.status.value === 'streaming' && !props.runLocked && !frozen.value),
+  enabled: computed(() => session.status.value === 'streaming' && !props.runLocked),
   onError: (message) => {
     actionError.value = message
   },
@@ -310,7 +280,7 @@ const gestures = usePointerGestures({
 const keyboard = useKeyboardInput({
   serial: computed(() => props.serial),
   enabled: computed(
-    () => session.status.value === 'streaming' && session.isSupported && !props.runLocked && !frozen.value,
+    () => session.status.value === 'streaming' && session.isSupported && !props.runLocked,
   ),
   onError: (message) => {
     actionError.value = message
@@ -402,6 +372,15 @@ const displayResolution = computed(() => {
   if (!hello || !hello.width || !hello.height) return '— × —'
   return `${hello.width} × ${hello.height}`
 })
+// 横竖屏：rotation 优先（90/270 即横屏），其次看 hello / 设备自然分辨率。
+const landscape = computed(() => {
+  const device = props.selectedDevice
+  if (device && device.rotation % 180 !== 0) return true
+  const hello = session.hello.value
+  if (hello?.width && hello?.height) return hello.width > hello.height
+  return Boolean(device && device.screen_width > device.screen_height)
+})
+
 const displayPrefs = computed<Record<DisplayPrefName, boolean>>(() => ({
   touchPosition: touchPositionEnabled.value,
   touchRipple: rippleEnabled.value,
@@ -414,11 +393,6 @@ function setDisplayPref(name: DisplayPrefName, value: boolean): void {
   else if (name === 'touchRipple') rippleEnabled.value = value
   else if (name === 'swipeEffect') swipeEffectEnabled.value = value
   else if (name === 'touchEffect') tapEffectEnabled.value = value
-}
-
-function toggleFreezeFromMenu(): void {
-  if (frozen.value) unfreeze()
-  else void freezeInspect()
 }
 
 function focusPanel(): void {
@@ -435,7 +409,7 @@ function getCanvas(): HTMLCanvasElement | null {
 
 function handlePointerDown(event: PointerEvent): void {
   onCanvasPointer(event)
-  if (props.runLocked || frozen.value) return
+  if (props.runLocked) return
   focusPanel()
   touchEffectRef.value?.down(event.clientX, event.clientY)
   gestures.handlers.onPointerDown(event)
@@ -523,13 +497,13 @@ function refreshDevices(): void {
 
 function refreshMirror(): void {
   refreshDevices()
+  // 「重连」是唯一恢复入口：空闲时启动，其余情况重建流（不再单独请求关键帧）。
   if (idle.value) void session.startMirror()
-  else if (streaming.value) session.requestKeyframe()
   else session.reconnect()
 }
 
 function sendKeySilent(key: string): void {
-  if (props.runLocked || frozen.value) return
+  if (props.runLocked) return
   keyMutation.mutate({ key })
 }
 
@@ -612,15 +586,11 @@ defineExpose({
         :idle="idle"
         :starting="starting"
         :streaming="streaming"
-        :frozen="frozen"
-        :hierarchy-open="hierarchyOpen"
         :display-prefs="displayPrefs"
         :script-effect="scriptEffectEnabled"
         @update-pref="setDisplayPref"
         @update-script-effect="scriptEffectEnabled = $event"
         @preview-effects="previewEffects"
-        @request-keyframe="session.requestKeyframe()"
-        @toggle-freeze="toggleFreezeFromMenu"
         @open-settings="emit('open-settings')"
         @open-device-drawer="emit('open-device-drawer')"
         @refresh-mirror="refreshMirror"
@@ -643,7 +613,11 @@ defineExpose({
         :placement="runHintPlacement"
       />
 
-      <div ref="stageRef" class="mirror-stage console-stage" @click="focusPanel">
+      <div
+        ref="stageRef"
+        :class="['mirror-stage', 'console-stage', { 'is-landscape': landscape }]"
+        @click="focusPanel"
+      >
         <canvas
           ref="canvasRef"
           class="mirror-canvas"
@@ -668,13 +642,6 @@ defineExpose({
           :view-box="hierarchyViewBox"
           :target="canvasRef"
         />
-        <img
-          v-if="frozen && snapshot.imageUrl.value"
-          class="mirror-freeze-img"
-          :src="snapshot.imageUrl.value"
-          alt="冻结检查画面"
-        />
-        <div v-if="frozen && snapshot.isFetching.value" class="mirror-freeze-loading">读取快照…</div>
         <MirrorOverlay
           v-if="hierarchyOpen"
           :boxes="overlayBoxes"
@@ -713,10 +680,6 @@ defineExpose({
             @close="closeHierarchy"
           />
         </el-drawer>
-        <div v-if="frozen" class="stage-freeze-hint">
-          <span>冻结检查 · 画面与层级来自同一快照</span>
-          <el-button size="small" text @click="unfreeze">继续</el-button>
-        </div>
         <MirrorStatusOverlay
           :status="status"
           :error="session.error.value"
@@ -750,7 +713,13 @@ defineExpose({
           :placement="runHintPlacement"
         />
 
-        <MirrorActionRail :locked="runLocked || frozen" @key="sendKeySilent" @screenshot="emit('screenshot')" />
+        <MirrorActionRail
+          v-if="!runBusy"
+          :locked="runLocked"
+          :landscape="landscape"
+          @key="sendKeySilent"
+          @screenshot="emit('screenshot')"
+        />
         <slot name="stage-overlay" />
       </div>
 
@@ -811,48 +780,6 @@ defineExpose({
   min-width: 180px;
 }
 
-.mirror-freeze-img {
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  pointer-events: none;
-}
-
-.mirror-freeze-loading {
-  position: absolute;
-  top: 10px;
-  left: 10px;
-  z-index: 5;
-  padding: 4px 8px;
-  border-radius: 5px;
-  background: rgba(15, 23, 42, 0.72);
-  color: #e2e8f0;
-  font-size: 10px;
-}
-
-.stage-freeze-hint {
-  position: absolute;
-  bottom: 10px;
-  left: 10px;
-  z-index: 5;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 6px 3px 9px;
-  border: 1px solid rgba(245, 158, 11, 0.5);
-  border-radius: 6px;
-  background: rgba(15, 23, 42, 0.78);
-  color: #fcd34d;
-  font-size: 10px;
-}
-
-.stage-freeze-hint .el-button {
-  color: #fcd34d;
-}
-
 /* 镜像台始终是深色区域：裸色来自原型（--stage / --stage-grid 也是深色 token）。 */
 .console-stage {
   position: relative;
@@ -895,6 +822,11 @@ defineExpose({
 /* 脚本运行中：镜像锁定，鼠标显示禁止。 */
 .mirror-canvas.is-locked {
   cursor: not-allowed;
+}
+
+/* 横屏：底部留出动作条横排的空间，画面不被动条压住。 */
+.console-stage.is-landscape .mirror-canvas {
+  max-height: calc(100% - 64px);
 }
 
 .hierarchy-cursor-readout {

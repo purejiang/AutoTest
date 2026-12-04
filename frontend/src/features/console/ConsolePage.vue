@@ -114,6 +114,8 @@ provideConsoleRunner(runner)
 const { active: runActive, paused: runPaused, starting: runStarting, monitorVisible } = runner
 
 const runLocked = computed(() => runActive.value && !runPaused.value)
+// 运行中（启动/执行，不含暂停）隐藏镜像动作条：暂停后要允许手动干预。
+const runBusy = computed(() => (runActive.value && !runPaused.value) || runStarting.value)
 
 // 开始运行（队列或单脚本）时把右栏切到自动控制，和 mockup / 原型一致；
 // 暂停后用户可自由切回手动干扰，不再强制切回。
@@ -423,6 +425,7 @@ function openMirrorSettings(): void {
           :selected-device="selectedDevice"
           :run-locked="runLocked"
           :run-paused="runPaused"
+          :run-busy="runBusy"
           @refresh-devices="refreshDevices"
           @status="handleMirrorStatus"
           @screenshot="openScreenshot"

@@ -1,4 +1,4 @@
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed, ref } from 'vue'
@@ -17,9 +17,23 @@ vi.mock('@/api/runs', async () => {
 
 vi.mock('@/api/scripts', async () => {
   const { ref } = await import('vue')
+  const scripts = [
+    {
+      id: 's1',
+      name: '下单主流程',
+      step_count: 8,
+      data: { variables: {}, required_variables: [], steps: [] },
+    },
+    {
+      id: 's2',
+      name: '登录冒烟',
+      step_count: 8,
+      data: { variables: { account: '' }, required_variables: ['account'], steps: [] },
+    },
+  ]
   return {
     useScript: () => ({ data: ref(null) }),
-    useScripts: () => ({ data: ref({ items: [], total: 0 }), isPending: ref(false) }),
+    useScripts: () => ({ data: ref({ items: scripts, total: scripts.length }), isPending: ref(false) }),
   }
 })
 
@@ -94,12 +108,28 @@ describe('AutoControlPanel', () => {
     expect(wrapper.text()).toContain('按添加顺序执行 · 失败即停')
   })
 
-  it('starts the queue from the run button', async () => {
+  it('starts the queue from the run button after a clean preflight', async () => {
     const { wrapper, runner } = mountPanel()
     const runButton = wrapper.findAll('button').find((button) => button.text().includes('运行队列'))
     expect(runButton).toBeTruthy()
     await runButton!.trigger('click')
+    await flushPromises()
     expect(runner.startQueue).toHaveBeenCalledTimes(1)
+  })
+
+  it('blocks the run and opens the params dialog when required variables are missing', async () => {
+    const { wrapper, queue, runner } = mountPanel(false)
+    queue.add([{ scriptId: 's2', scriptName: '登录冒烟', stepCount: 8, variableCount: 1 }])
+    await flushPromises()
+    expect(wrapper.text()).toContain('1 个脚本缺少必填运行参数')
+
+    const runButton = wrapper.findAll('button').find((button) => button.text().includes('运行队列'))
+    await runButton!.trigger('click')
+    await flushPromises()
+    expect(runner.startQueue).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('以下队列项声明的必填变量')
+    expect(wrapper.text()).toContain('account')
+    expect(wrapper.text()).toContain('保存并运行队列')
   })
 
   it('removes the selected item through the queue store', async () => {

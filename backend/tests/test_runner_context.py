@@ -219,6 +219,18 @@ def test_step_deadline_marks_abort_requested(runner_env):
     ctx.end_step()
     assert not ctx.step_expired()
 
+def test_step_timeout_excludes_paused_time(runner_env):
+    """暂停期间不应把一个正在执行的节点拖到超时（继续后直接失败）。"""
+    ctx = make_ctx(runner_env, make_script([click_step("s1")]))
+    ctx.begin_step(120)
+    ctx.mark_pause_started()
+    time.sleep(0.2)
+    ctx.mark_pause_ended()
+    assert not ctx.step_expired()  # 200ms 暂停不计入 120ms 节点超时
+    time.sleep(0.15)
+    assert ctx.step_expired()  # 恢复后正常计活跃时间
+    ctx.end_step()
+
 
 # ---------------------------------------------------------------- 截图产物
 def test_save_screenshot_writes_file_and_artifact(runner_env):

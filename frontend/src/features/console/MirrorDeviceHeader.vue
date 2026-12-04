@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // 镜像台单行头部（对齐 v0.3 mockup 42px）：
 // 左「设备状态点 + 名称 + serial + 实时镜像」，右「设备（窄窗）/ 显示 / 重连 / 断开」。
-// 设备切换只走左列（或 ≤1080 的设备抽屉）；显示菜单收纳四个高频特效开关 +
-// 预览特效、更多显示设置，以及从旧 toolbar 移进来的「请求关键帧 / 冻结检查」。
+// 设备切换只走左列（或 ≤1080 的设备抽屉）；显示菜单只放四个高频特效开关、
+// 脚本触控回显、预览特效与更多显示设置。「重连」是镜像恢复的唯一入口。
 import { onClickOutside, useEventListener } from '@vueuse/core'
 import { computed, ref } from 'vue'
 
@@ -18,8 +18,6 @@ const props = withDefaults(
     idle: boolean
     starting: boolean
     streaming: boolean
-    frozen: boolean
-    hierarchyOpen: boolean
     displayPrefs: Record<DisplayPrefName, boolean>
     scriptEffect: boolean
   }>(),
@@ -30,8 +28,6 @@ const emit = defineEmits<{
   'update-pref': [name: DisplayPrefName, value: boolean]
   'update-script-effect': [value: boolean]
   'preview-effects': []
-  'request-keyframe': []
-  'toggle-freeze': []
   'open-settings': []
   'open-device-drawer': []
   'refresh-mirror': []
@@ -93,16 +89,6 @@ function previewEffects(): void {
 function openSettings(): void {
   displayOpen.value = false
   emit('open-settings')
-}
-
-function requestKeyframe(): void {
-  displayOpen.value = false
-  emit('request-keyframe')
-}
-
-function toggleFreeze(): void {
-  displayOpen.value = false
-  emit('toggle-freeze')
 }
 </script>
 
@@ -169,23 +155,6 @@ function toggleFreeze(): void {
             @update:model-value="emit('update-script-effect', $event)"
           />
         </div>
-        <button
-          type="button"
-          class="dp-btn"
-          :disabled="!streaming"
-          @click="requestKeyframe"
-        >
-          请求关键帧
-        </button>
-        <button
-          type="button"
-          class="dp-btn"
-          :disabled="!streaming && !frozen"
-          @click="toggleFreeze"
-        >
-          {{ frozen ? '继续（取消冻结）' : '冻结检查' }}
-        </button>
-        <p v-if="hierarchyOpen" class="dp-hint">冻结后画面与层级来自同一快照。</p>
       </div>
     </div>
 
