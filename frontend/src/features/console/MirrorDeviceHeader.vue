@@ -49,8 +49,8 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
 })
 
 const DISPLAY_ROWS: ReadonlyArray<{ name: DisplayPrefName; label: string }> = [
-  { name: 'touchPosition', label: '显示触控位置' },
-  { name: 'touchRipple', label: '显示点击波纹' },
+  { name: 'touchPosition', label: '跟随显示坐标' },
+  { name: 'touchRipple', label: '显示点击位置' },
   { name: 'swipeEffect', label: '显示滑动轨迹' },
   { name: 'touchEffect', label: '显示长按脉冲' },
 ]

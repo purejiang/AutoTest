@@ -79,9 +79,10 @@ const touchPositionEnabled = usePersistentFlag(
   DISPLAY_PREF_KEYS.touchPosition,
   DISPLAY_PREF_DEFAULTS.touchPosition,
 )
-const tapEffectEnabled = usePersistentFlag(DISPLAY_PREF_KEYS.touchEffect, DISPLAY_PREF_DEFAULTS.touchEffect)
+// 点击位置（圆圈）沿用旧「点击波纹」key；长按脉冲沿用旧「长按脉冲」key。
+const longPressEnabled = usePersistentFlag(DISPLAY_PREF_KEYS.touchEffect, DISPLAY_PREF_DEFAULTS.touchEffect)
 const swipeEffectEnabled = usePersistentFlag(DISPLAY_PREF_KEYS.swipeEffect, DISPLAY_PREF_DEFAULTS.swipeEffect)
-const rippleEnabled = usePersistentFlag(DISPLAY_PREF_KEYS.touchRipple, DISPLAY_PREF_DEFAULTS.touchRipple)
+const clickPositionEnabled = usePersistentFlag(DISPLAY_PREF_KEYS.touchRipple, DISPLAY_PREF_DEFAULTS.touchRipple)
 const scriptEffectEnabled = usePersistentFlag(SCRIPT_EFFECT_PREF_KEY, SCRIPT_EFFECT_DEFAULT)
 const actionError = ref<string | null>(null)
 let errorTimer: ReturnType<typeof setTimeout> | null = null
@@ -105,6 +106,8 @@ const onlyClickable = ref(false)
 const selectedHierarchyKey = ref<string | null>(null)
 const hoveredHierarchyKey = ref<string | null>(null)
 const pointerReadout = ref<{ x: number; y: number } | null>(null)
+/** 鼠标在舞台内的像素位置（让坐标跟随鼠标右侧显示）。 */
+const pointerReadoutPx = ref<{ x: number; y: number; width: number; height: number } | null>(null)
 
 const liveMarkers = useLiveMarkersStore()
 const liveMarkerItems = computed(() => liveMarkers.markersFor(props.serial))
@@ -132,10 +135,22 @@ function updatePointerReadout(event: { clientX: number; clientY: number }): void
   const ny = (event.clientY - rect.top) / rect.height
   if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return
   pointerReadout.value = normalizedToDevice(nx, ny, geometry)
+  pointerReadoutPx.value = {
+    x: event.clientX - rect.left,
+    y: event.clientY - rect.top,
+    width: rect.width,
+    height: rect.height,
+  }
 }
 
 function onOverlayPointer(payload: { clientX: number; clientY: number; type: 'move' | 'click' }): void {
   updatePointerReadout(payload)
+}
+
+/** 鼠标离开舞台就清掉坐标，避免上次的值一直挂在画面上。 */
+function onStagePointerLeave(): void {
+  if (hierarchyOpen.value) return
+  clearPointerReadout()
 }
 
 function onCanvasPointer(event: PointerEvent): void {
@@ -181,13 +196,13 @@ function closeHierarchy(): void {
   hierarchyOpen.value = false
   selectedHierarchyKey.value = null
   hoveredHierarchyKey.value = null
-  pointerReadout.value = null
+  clearPointerReadout()
 }
 
 function onHierarchyDrawerClosed(): void {
   selectedHierarchyKey.value = null
   hoveredHierarchyKey.value = null
-  pointerReadout.value = null
+  clearPointerReadout()
 }
 
 function refreshHierarchy(): void {
@@ -381,23 +396,37 @@ const landscape = computed(() => {
   return Boolean(device && device.screen_width > device.screen_height)
 })
 
+const touchReadoutStyle = computed(() => {
+  const pos = pointerReadoutPx.value
+  if (!pos) return {}
+  // 跟随鼠标右侧；靠近右/下边缘时往回收，避免溢出舞台。
+  const left = Math.max(8, Math.min(pos.x + 16, pos.width - 96))
+  const top = Math.max(8, Math.min(pos.y + 16, pos.height - 30))
+  return { left: `${left}px`, top: `${top}px` }
+})
+
+function clearPointerReadout(): void {
+  pointerReadout.value = null
+  pointerReadoutPx.value = null
+}
+
 // 关闭「触控位置」时清掉上一次坐标，避免残留显示或与层级树光标混淆。
 watch(touchPositionEnabled, (enabled) => {
-  if (!enabled) pointerReadout.value = null
+  if (!enabled) clearPointerReadout()
 })
 
 const displayPrefs = computed<Record<DisplayPrefName, boolean>>(() => ({
   touchPosition: touchPositionEnabled.value,
-  touchRipple: rippleEnabled.value,
+  touchRipple: clickPositionEnabled.value,
   swipeEffect: swipeEffectEnabled.value,
-  touchEffect: tapEffectEnabled.value,
+  touchEffect: longPressEnabled.value,
 }))
 
 function setDisplayPref(name: DisplayPrefName, value: boolean): void {
   if (name === 'touchPosition') touchPositionEnabled.value = value
-  else if (name === 'touchRipple') rippleEnabled.value = value
+  else if (name === 'touchRipple') clickPositionEnabled.value = value
   else if (name === 'swipeEffect') swipeEffectEnabled.value = value
-  else if (name === 'touchEffect') tapEffectEnabled.value = value
+  else if (name === 'touchEffect') longPressEnabled.value = value
 }
 
 function focusPanel(): void {
@@ -622,6 +651,7 @@ defineExpose({
         ref="stageRef"
         :class="['mirror-stage', 'console-stage', { 'is-landscape': landscape }]"
         @click="focusPanel"
+        @pointerleave="onStagePointerLeave"
       >
         <canvas
           ref="canvasRef"
@@ -634,10 +664,13 @@ defineExpose({
         />
         <TouchEffectOverlay
           ref="touchEffectRef"
-          :enabled="streaming && (tapEffectEnabled || swipeEffectEnabled || scriptEffectEnabled)"
-          :tap-enabled="tapEffectEnabled"
+          :enabled="
+            streaming &&
+            (clickPositionEnabled || longPressEnabled || swipeEffectEnabled || scriptEffectEnabled)
+          "
+          :tap-enabled="clickPositionEnabled"
+          :long-press-enabled="longPressEnabled"
           :swipe-enabled="swipeEffectEnabled"
-          :ripple-enabled="rippleEnabled"
           :script-enabled="scriptEffectEnabled"
           :target="canvasRef"
         />
@@ -706,7 +739,12 @@ defineExpose({
           <span class="hsep" />
           <span>掉帧 {{ droppedFrames }}</span>
         </div>
-        <div v-if="touchPositionEnabled && pointerReadout" class="mirror-touch-readout" aria-live="off">
+        <div
+          v-if="touchPositionEnabled && pointerReadout"
+          class="mirror-touch-readout mirror-touch-readout--follow"
+          :style="touchReadoutStyle"
+          aria-live="off"
+        >
           {{ pointerReadout.x }}, {{ pointerReadout.y }}
         </div>
         <div v-if="hierarchyOpen && pointerReadout" class="hierarchy-cursor-readout">

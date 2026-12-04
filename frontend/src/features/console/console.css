@@ -1258,10 +1258,11 @@
   backdrop-filter: blur(12px);
 }
 
-/* 横屏动作条在右下角：触控坐标 chip 让到右上，避免压住动作条。 */
-.console-stage.is-landscape .mirror-touch-readout {
-  top: 48px;
+/* 坐标跟随鼠标：left/top 由内联 style 给出，取消右下固定定位，避免被拉满宽度。 */
+.mirror-touch-readout--follow {
+  right: auto;
   bottom: auto;
+  white-space: nowrap;
 }
 
 /* ------------------------------------------------------ 运行控制条（mockup） */

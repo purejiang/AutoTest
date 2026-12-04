@@ -4,15 +4,15 @@
 //
 // 注意：这些偏好只影响本地叠加层的视觉反馈，不改变实际注入到设备的点击/滑动。
 
-/** 四个高频开关：触控位置 / 点击波纹 / 滑动轨迹 / 长按脉冲。 */
+/** 四个高频开关：跟随显示坐标 / 点击位置（圆圈） / 滑动轨迹 / 长按脉冲。 */
 export const DISPLAY_PREF_KEYS = {
   /** v0.3 新增：在镜像上显示最近一次触控的位置与设备坐标。 */
   touchPosition: 'autotest.mirror.touch-position',
-  /** 点击波纹：按下/松手的扩散水波。 */
+  /** 显示点击位置：点击处的圆圈标记（key 沿用旧「点击波纹」）。 */
   touchRipple: 'autotest.mirror.touch-ripple',
   /** 滑动轨迹：拖动时画轨迹线与终点圆点。 */
   swipeEffect: 'autotest.mirror.swipe-effect',
-  /** 长按脉冲：按下触点与长按蓄力环（沿用 v0.2「点击特效」的 key）。 */
+  /** 长按脉冲：按住不动时的呼吸环（沿用 v0.2「点击特效」的 key）。 */
   touchEffect: 'autotest.mirror.touch-effect',
 } as const
 

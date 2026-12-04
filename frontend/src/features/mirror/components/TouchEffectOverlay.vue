@@ -11,18 +11,25 @@ const props = withDefaults(
   defineProps<{
     /** 关闭后立即清空覆盖层，后续 pointer 事件不再绘制 */
     enabled?: boolean
-    /** 点击特效：按下触点、长按呼吸环（波纹另由 rippleEnabled 控制） */
+    /** 点击位置：按下/点击处的圆圈标记 */
     tapEnabled?: boolean
+    /** 长按脉冲：按住不动时的呼吸环 */
+    longPressEnabled?: boolean
     /** 滑动特效：拖动轨迹与跟随终点圆点 */
     swipeEnabled?: boolean
-    /** 只控制按下/松手的扩散波纹；关闭后仍保留触点和滑动轨迹 */
-    rippleEnabled?: boolean
     /** 脚本执行触控回显开关（与用户手势特效独立） */
     scriptEnabled?: boolean
     /** 需要对齐的镜像 canvas（父组件的 canvasRef） */
     target?: HTMLCanvasElement | null
   }>(),
-  { enabled: true, tapEnabled: true, swipeEnabled: true, rippleEnabled: true, scriptEnabled: true, target: null },
+  {
+    enabled: true,
+    tapEnabled: true,
+    longPressEnabled: true,
+    swipeEnabled: true,
+    scriptEnabled: true,
+    target: null,
+  },
 )
 
 const overlayRef = ref<HTMLCanvasElement | null>(null)
@@ -121,8 +128,8 @@ onMounted(() => {
   renderer = new TouchEffectRenderer(canvas)
   renderer.setEnabled(props.enabled)
   renderer.setTapEnabled(props.tapEnabled)
+  renderer.setLongPressEnabled(props.longPressEnabled)
   renderer.setSwipeEnabled(props.swipeEnabled)
-  renderer.setRippleEnabled(props.rippleEnabled)
   renderer.setScriptEnabled(props.scriptEnabled)
   bindTarget(props.target)
   window.addEventListener('resize', refreshLayout)
@@ -153,8 +160,8 @@ watch(
 )
 
 watch(
-  () => props.rippleEnabled,
-  (rippleEnabled) => renderer?.setRippleEnabled(rippleEnabled),
+  () => props.longPressEnabled,
+  (longPressEnabled) => renderer?.setLongPressEnabled(longPressEnabled),
 )
 
 watch(

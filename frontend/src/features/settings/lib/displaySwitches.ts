@@ -26,15 +26,15 @@ export const DISPLAY_SWITCHES: readonly DisplaySwitchDef[] = [
   {
     id: 'touchPosition',
     key: DISPLAY_PREF_KEYS.touchPosition,
-    label: '触控位置',
-    hint: '在镜像上显示最近一次触控的位置与设备坐标。',
+    label: '跟随显示坐标',
+    hint: '鼠标在镜像上移动时，在右侧跟随显示点击位置的设备坐标。',
     defaultValue: DISPLAY_PREF_DEFAULTS.touchPosition,
   },
   {
     id: 'touchRipple',
     key: DISPLAY_PREF_KEYS.touchRipple,
-    label: '点击波纹',
-    hint: '按下 / 松手时在落点扩散水波。',
+    label: '显示点击位置',
+    hint: '在点击位置画一个圆圈标记（不再显示扩散水波）。',
     defaultValue: DISPLAY_PREF_DEFAULTS.touchRipple,
   },
   {
@@ -48,7 +48,7 @@ export const DISPLAY_SWITCHES: readonly DisplaySwitchDef[] = [
     id: 'touchEffect',
     key: DISPLAY_PREF_KEYS.touchEffect,
     label: '长按脉冲',
-    hint: '长按触点的蓄力环反馈，松开后消失。',
+    hint: '按住不动时在触点显示蓄力呼吸环，松开后消失。',
     defaultValue: DISPLAY_PREF_DEFAULTS.touchEffect,
   },
   {
