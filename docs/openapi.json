@@ -335,6 +335,19 @@
         "title": "LongPressRequest",
         "type": "object"
       },
+      "MaintenanceOrphansRequest": {
+        "additionalProperties": false,
+        "description": "清理无主文件（reports/artifacts 目录里 DB 已无引用的文件）。",
+        "properties": {
+          "dry_run": {
+            "default": true,
+            "title": "Dry Run",
+            "type": "boolean"
+          }
+        },
+        "title": "MaintenanceOrphansRequest",
+        "type": "object"
+      },
       "MirrorDiagSample": {
         "description": "浏览器侧镜像诊断采样（每 5s 一条，落盘 JSONL 用于事后分析）。\n\n- 字段都取自前端已经算好的值；``session_id`` 用来把同一次镜像会话的样本归组；\n- **允许未知字段**：埋点/遥测要向前兼容——前端先更新（多带 display_hz/phase）而\n  后端还没重启时，不能因为 ``extra=\"forbid\"`` 把整条样本 422 掉（本轮就踩了这个坑：\n  新前端 + 旧后端 → 全部 422 → 日志里一条客户端样本都没有，完全静默）。",
         "properties": {
@@ -4075,6 +4088,57 @@
         ]
       }
     },
+    "/api/maintenance/orphans": {
+      "post": {
+        "description": "清理 DB 已无引用的报告 / 产物文件（历史删除运行记录留下的孤儿文件）。\n\ndry_run=true 只统计并返回前 10 个样例，不改任何文件/行。",
+        "operationId": "maintenance_orphans_api_maintenance_orphans_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/MaintenanceOrphansRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Maintenance Orphans Api Maintenance Orphans Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Maintenance Orphans",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
     "/api/maintenance/stats": {
       "get": {
         "operationId": "maintenance_stats_api_maintenance_stats_get",
@@ -4093,6 +4157,30 @@
           }
         },
         "summary": "Maintenance Stats",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/maintenance/vacuum": {
+      "post": {
+        "description": "整理数据库：checkpoint WAL + VACUUM 回收空闲页（危险操作，前端二次确认）。",
+        "operationId": "maintenance_vacuum_api_maintenance_vacuum_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Maintenance Vacuum Api Maintenance Vacuum Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Maintenance Vacuum",
         "tags": [
           "settings"
         ]

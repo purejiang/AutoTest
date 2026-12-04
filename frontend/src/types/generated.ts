@@ -595,6 +595,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/maintenance/orphans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Maintenance Orphans
+         * @description 清理 DB 已无引用的报告 / 产物文件（历史删除运行记录留下的孤儿文件）。
+         *
+         *     dry_run=true 只统计并返回前 10 个样例，不改任何文件/行。
+         */
+        post: operations["maintenance_orphans_api_maintenance_orphans_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/maintenance/stats": {
         parameters: {
             query?: never;
@@ -606,6 +628,26 @@ export interface paths {
         get: operations["maintenance_stats_api_maintenance_stats_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/maintenance/vacuum": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Maintenance Vacuum
+         * @description 整理数据库：checkpoint WAL + VACUUM 回收空闲页（危险操作，前端二次确认）。
+         */
+        post: operations["maintenance_vacuum_api_maintenance_vacuum_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1546,6 +1588,17 @@ export interface components {
             x?: number | null;
             /** Y */
             y?: number | null;
+        };
+        /**
+         * MaintenanceOrphansRequest
+         * @description 清理无主文件（reports/artifacts 目录里 DB 已无引用的文件）。
+         */
+        MaintenanceOrphansRequest: {
+            /**
+             * Dry Run
+             * @default true
+             */
+            dry_run: boolean;
         };
         /**
          * MirrorDiagSample
@@ -3567,7 +3620,64 @@ export interface operations {
             };
         };
     };
+    maintenance_orphans_api_maintenance_orphans_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["MaintenanceOrphansRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     maintenance_stats_api_maintenance_stats_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    maintenance_vacuum_api_maintenance_vacuum_post: {
         parameters: {
             query?: never;
             header?: never;

@@ -502,12 +502,21 @@ POST /api/recordings/{id}/to_script {name?,include_kinds?,exclude_seqs?,include_
 ### 7.5 报告与维护（be-report）
 POST /api/runs/{id}/report {include_video?}；GET /api/reports?run_id=；
 GET /api/reports/{id}/download（zip，支持 Range）；DELETE /api/reports/{id}；
-GET /api/maintenance/stats；POST /api/maintenance/cleanup {retention_days?,dry_run?}。
+GET /api/maintenance/stats；POST /api/maintenance/cleanup {retention_days?,dry_run?}；
+POST /api/maintenance/orphans {dry_run?}；POST /api/maintenance/vacuum。
 - `GET /api/maintenance/stats` 字段（只读）：`db_size`（db + -wal + -shm 实际文件大小）、
   `db_free_bytes`（SQLite freelist 可回收空间，VACUUM 后释放）、`artifacts_size`（artifacts 目录实际占用）、
   `reports_size`（reports 目录）、`data_dir_size`（data_dir 递归总占用）、`scripts_dir_size`
   （scripts_dir 递归，含 `.trash`）、`trash_scripts`（回收站脚本数）、`runs`/`artifacts`（DB 行数）、
   `oldest_run_at`、`retention_days`。
+- `POST /api/maintenance/orphans {dry_run?=true}`：清理 reports/artifacts 目录中 DB 已无引用的
+  文件（历史删除运行记录遗留的孤儿报告/产物）→ `{dry_run, report_files, report_bytes,
+  report_rows, artifact_files, artifact_bytes, artifact_rows, freed_bytes, items}`；
+  dry_run 只统计并返回前 10 个样例，不改文件/行；仍被引用的文件绝不动。
+- `POST /api/maintenance/vacuum`：`PRAGMA wal_checkpoint(TRUNCATE)` + `VACUUM` + 再 checkpoint，
+  回收 SQLite 空闲页/WAL → `{before_bytes, after_bytes, freed_bytes}`；会短暂锁库，前端需二次确认。
+- 删除运行（单删/批量/清空运行记录）现在会同时删除该运行的 report 行与 reports_dir 下文件，
+  不再产生新的孤儿报告；历史遗留孤儿用上面的 orphans 接口清理。
 报告 zip：`index.html` / `junit.xml` / `steps.json` / `screenshots/` /（可选）`videos/`；
 节点证据按 `artifact.step_result_id` 关联：失败节点的 logcat 与域名清单进 `evidence/`，并在
 `index.html` 节点详情的「失败现场文件」、`steps.json[].evidence`、junit `<system-out>` 中呈现；

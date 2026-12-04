@@ -139,6 +139,54 @@ export function useCleanup() {
   })
 }
 
+// ---------------------------------------------------------------- 无主文件 / 数据库整理
+export interface OrphanFileItem {
+  name: string
+  path: string
+  size: number
+}
+
+export interface OrphanCleanupResult {
+  dry_run: boolean
+  report_files: number
+  report_bytes: number
+  report_rows: number
+  artifact_files: number
+  artifact_bytes: number
+  artifact_rows: number
+  freed_bytes: number
+  items: { reports: OrphanFileItem[]; artifacts: OrphanFileItem[] }
+}
+
+/** 清理 DB 已无引用的报告/产物文件（dry_run 只统计）。 */
+export function useOrphanCleanup() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (dryRun: boolean) =>
+      post<OrphanCleanupResult>('/maintenance/orphans', { dry_run: dryRun }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: settingsKeys.maintenance })
+    },
+  })
+}
+
+export interface VacuumResult {
+  before_bytes: number
+  after_bytes: number
+  freed_bytes: number
+}
+
+/** checkpoint WAL + VACUUM（会短暂锁库）。 */
+export function useVacuumDatabase() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: () => post<VacuumResult>('/maintenance/vacuum'),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: settingsKeys.maintenance })
+    },
+  })
+}
+
 // ---------------------------------------------------------------- 危险操作：清空运行记录
 // 复用运行域现有接口（GET /runs + POST /runs/bulk-delete），设置页只做批量编排，
 // 不新增后端端点；删除成功后同时刷新运行列表与维护统计。

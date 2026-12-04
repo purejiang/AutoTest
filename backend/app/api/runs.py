@@ -25,7 +25,7 @@ from ..db import session_scope
 from ..errors import ApiError
 from ..events import RunEventBus
 from ..logs import logger
-from ..models import Artifact, Run, RunEvent, StepResult, now_iso
+from ..models import Artifact, Report, Run, RunEvent, StepResult, now_iso
 from ..run_status import ACTIVE_RUN_STATUSES, TERMINAL_RUN_STATUSES
 from ..runner import controls, engine
 from ..schemas import validate_script
@@ -292,12 +292,23 @@ def delete_run(run_id: int) -> dict[str, Any]:
             .all()
         )
         paths = [str(row.path) for row in artifacts]
+        # 运行级报告（reports 表）也要随运行删除：行 + reports_dir 下 zip 一起清，
+        # 否则「删运行记录、清运行记录」会留下无主报告文件占 disk（只清 data_dir 内文件）。
+        reports = (
+            session.execute(select(Report).where(Report.run_id == int(run_id)))
+            .scalars()
+            .all()
+        )
+        report_paths = [str(row.path) for row in reports]
+        session.execute(delete(Report).where(Report.run_id == int(run_id)))
         session.execute(delete(Artifact).where(Artifact.run_id == int(run_id)))
         session.execute(delete(StepResult).where(StepResult.run_id == int(run_id)))
         session.execute(delete(RunEvent).where(RunEvent.run_id == int(run_id)))
         session.execute(delete(Run).where(Run.id == int(run_id)))
     for path in paths:
         _unlink_artifact(path)
+    for path in report_paths:
+        _unlink_report(path)
     run_dir = config.artifacts_dir() / f"run_{int(run_id)}"
     if run_dir.is_dir():
         shutil.rmtree(run_dir, ignore_errors=True)
@@ -599,6 +610,21 @@ def _reject_cold_resume(payload: dict[str, Any] | None) -> None:
             "cold resume is not supported in v1",
             {"resume_kind": resume_kind},
         )
+
+
+def _unlink_report(path: str) -> None:
+    """只删 data_dir 内的报告文件（防越界）。"""
+    try:
+        target = Path(path)
+        root = config.reports_dir().resolve()
+        resolved = target.resolve()
+        if not resolved.is_relative_to(root):
+            logger.warning("skip report outside reports dir: %s", resolved)
+            return
+        if resolved.is_file():
+            resolved.unlink()
+    except OSError:
+        logger.warning("failed to remove report file: %s", path)
 
 
 def _unlink_artifact(path: str) -> None:

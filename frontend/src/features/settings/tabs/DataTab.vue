@@ -13,6 +13,9 @@ import {
   useCleanup,
   useHealth,
   useMaintenanceStats,
+  useOrphanCleanup,
+  useVacuumDatabase,
+  type OrphanCleanupResult,
 } from '@/api/settings'
 import { copyText } from '@/lib/clipboard'
 import { formatBytes, formatDateTime } from '@/lib/format'
@@ -42,6 +45,9 @@ const stats = statsQuery.data
 const cleanupMutation = useCleanup()
 const cleanupResult = cleanupMutation.data
 const bulkDeleteMutation = useBulkDeleteRunsForMaintenance()
+const orphanMutation = useOrphanCleanup()
+const vacuumMutation = useVacuumDatabase()
+const orphanResult = ref<OrphanCleanupResult | null>(null)
 
 const retentionDays = ref<number | undefined>(undefined)
 const dryRun = ref(true)
@@ -98,6 +104,57 @@ async function runCleanup(): Promise<void> {
     await cleanupMutation.mutateAsync({ retention_days: retentionDays.value, dry_run: dryRun.value })
     if (dryRun.value) ElMessage.success('演练完成（未删除任何数据）')
     else ElMessage.success('清理完成')
+  } catch {
+    // 全局错误提示
+  }
+}
+
+const orphanSummary = computed(() => {
+  const data = orphanResult.value
+  if (!data) return ''
+  return [
+    `报告 ${data.report_files} 个 / ${formatBytes(data.report_bytes)}`,
+    `产物 ${data.artifact_files} 个 / ${formatBytes(data.artifact_bytes)}`,
+    `预计释放 ${formatBytes(data.freed_bytes)}`,
+    data.dry_run ? '（预览，未删除）' : `（已删除，含失效记录 ${data.report_rows + data.artifact_rows} 条）`,
+  ].join(' · ')
+})
+
+async function runOrphanCleanup(dryRun: boolean): Promise<void> {
+  if (!dryRun) {
+    try {
+      await ElMessageBox.confirm(
+        '将永久删除数据库已没有引用的报告 / 产物文件（历史删除运行记录遗留）。仍被任何运行记录引用的文件不会被删除。',
+        '清理无主文件',
+        { type: 'warning', confirmButtonText: '清理', cancelButtonText: '取消' },
+      )
+    } catch {
+      return
+    }
+  }
+  try {
+    orphanResult.value = await orphanMutation.mutateAsync(dryRun)
+    ElMessage.success(dryRun ? '预览完成（未删除任何文件）' : '无主文件已清理')
+  } catch {
+    // 全局错误提示
+  }
+}
+
+async function runVacuum(): Promise<void> {
+  const free = stats.value?.db_free_bytes
+  try {
+    await ElMessageBox.confirm(
+      `整理数据库会 checkpoint WAL 并 VACUUM，回收约 ${formatBytes(free ?? 0)} 空闲空间；期间后端会短暂不可用，不要在其他页面执行运行/保存。`,
+      '整理数据库',
+      { type: 'warning', confirmButtonText: '开始整理', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  try {
+    const result = await vacuumMutation.mutateAsync()
+    ElMessage.success(`数据库整理完成，释放 ${formatBytes(result.freed_bytes)}`)
+    await statsQuery.refetch()
   } catch {
     // 全局错误提示
   }
@@ -331,6 +388,43 @@ async function clearAllRuns(): Promise<void> {
       <Notice v-if="cleanupSummary" severity="info" variant="compact" class="cleanup-result">
         {{ cleanupSummary }}
       </Notice>
+
+      <PrefRow
+        label="清理无主文件"
+        hint="扫描 reports/ 与 artifacts/ 中数据库已没有引用的文件（历史删除运行记录遗留的孤儿报告/产物），仍被引用的文件不会动。"
+      >
+        <div class="danger-controls">
+          <el-button size="small" :loading="orphanMutation.isPending.value" @click="runOrphanCleanup(true)">
+            预览
+          </el-button>
+          <el-button
+            type="danger"
+            size="small"
+            :loading="orphanMutation.isPending.value"
+            @click="runOrphanCleanup(false)"
+          >
+            清理
+          </el-button>
+        </div>
+      </PrefRow>
+
+      <Notice v-if="orphanSummary && orphanResult" severity="info" variant="compact" class="cleanup-result">
+        {{ orphanSummary }}
+      </Notice>
+
+      <PrefRow
+        label="整理数据库"
+        hint="checkpoint WAL + VACUUM，回收 SQLite 空闲页与 WAL 体积；会短暂锁库。"
+      >
+        <el-button
+          type="danger"
+          size="small"
+          :loading="vacuumMutation.isPending.value"
+          @click="runVacuum"
+        >
+          整理
+        </el-button>
+      </PrefRow>
 
       <PrefRow label="清除全部运行记录与产物" hint="永久删除全部已结束的运行及其截图 / 录屏 / 日志 / 报告；脚本与设置不受影响，进行中的运行不会被删除。">
         <el-button type="danger" size="small" :loading="clearingRuns" @click="clearAllRuns">

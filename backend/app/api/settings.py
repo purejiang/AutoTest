@@ -18,9 +18,15 @@ from sqlalchemy import delete, func, select, text
 from sqlalchemy.orm import Session
 
 from .. import __version__, config, db, models
-from ..api_schemas import CleanupRequest, SettingsOut, SettingsUpdateRequest
+from ..api_schemas import (
+    CleanupRequest,
+    MaintenanceOrphansRequest,
+    SettingsOut,
+    SettingsUpdateRequest,
+)
 from ..build_info import build_info
 from ..deps import get_db
+from ..errors import ApiError
 from ..logs import logger
 from ..run_status import ACTIVE_RUN_STATUSES
 from ..services import settings_service
@@ -294,6 +300,121 @@ def maintenance_cleanup(
         "reports_deleted": 0 if dry_run else reports_matched,
         "files_deleted": files_deleted,
         "freed_bytes": freed_bytes,
+    }
+
+
+
+# ---------------------------------------------------------------- 无主文件 / 数据库整理
+def _safe_unlink(path: Path, root: Path) -> int:
+    """只删 root 内的文件；返回删除的字节数（0 = 未命中/越界/失败）。"""
+    try:
+        resolved = path.resolve()
+        if not resolved.is_relative_to(root.resolve()) or not resolved.is_file():
+            return 0
+        size = resolved.stat().st_size
+        resolved.unlink()
+        return size
+    except OSError:
+        logger.warning("failed to unlink %s", path, exc_info=True)
+        return 0
+
+
+@router.post("/maintenance/orphans")
+def maintenance_orphans(
+    payload: MaintenanceOrphansRequest | None = Body(default=None),
+    session: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """清理 DB 已无引用的报告 / 产物文件（历史删除运行记录留下的孤儿文件）。
+
+    dry_run=true 只统计并返回前 10 个样例，不改任何文件/行。
+    """
+    request = payload or MaintenanceOrphansRequest()
+    dry_run = bool(request.dry_run)
+    reports_root = config.reports_dir().resolve()
+    artifacts_root = config.artifacts_dir().resolve()
+
+    run_ids = {int(item) for item in session.execute(select(models.Run.id)).scalars().all()}
+    report_rows = session.execute(select(models.Report)).scalars().all()
+    referenced_reports = {str(Path(str(row.path)).resolve()) for row in report_rows if row.path}
+    orphan_report_rows = [row for row in report_rows if int(row.run_id) not in run_ids]
+    orphan_report_files = [
+        path
+        for path in reports_root.rglob("*")
+        if path.is_file() and str(path.resolve()) not in referenced_reports
+    ]
+
+    artifact_rows = session.execute(select(models.Artifact)).scalars().all()
+    referenced_artifacts = {str(Path(str(row.path)).resolve()) for row in artifact_rows if row.path}
+    orphan_artifact_files = [
+        path
+        for path in artifacts_root.rglob("*")
+        if path.is_file() and str(path.resolve()) not in referenced_artifacts
+    ]
+    broken_artifact_rows = [row for row in artifact_rows if not Path(str(row.path)).is_file()]
+
+    report_meta = [(path, path.stat().st_size) for path in orphan_report_files]
+    artifact_meta = [(path, path.stat().st_size) for path in orphan_artifact_files]
+    report_sample = [
+        {"name": path.name, "path": str(path), "size": size}
+        for path, size in report_meta[:10]
+    ]
+    artifact_sample = [
+        {"name": path.name, "path": str(path), "size": size}
+        for path, size in artifact_meta[:10]
+    ]
+    freed = 0
+    if not dry_run:
+        for path in orphan_report_files:
+            freed += _safe_unlink(path, reports_root)
+        for path in orphan_artifact_files:
+            freed += _safe_unlink(path, artifacts_root)
+        if orphan_report_rows:
+            session.execute(
+                delete(models.Report).where(
+                    models.Report.id.in_([row.id for row in orphan_report_rows])
+                )
+            )
+        if broken_artifact_rows:
+            session.execute(
+                delete(models.Artifact).where(
+                    models.Artifact.id.in_([row.id for row in broken_artifact_rows])
+                )
+            )
+        session.flush()
+    else:
+        freed = sum(size for _, size in report_meta + artifact_meta)
+
+    return {
+        "dry_run": dry_run,
+        "report_files": len(report_meta),
+        "report_bytes": sum(size for _, size in report_meta),
+        "report_rows": len(orphan_report_rows),
+        "artifact_files": len(artifact_meta),
+        "artifact_bytes": sum(size for _, size in artifact_meta),
+        "artifact_rows": len(broken_artifact_rows),
+        "freed_bytes": freed,
+        "items": {"reports": report_sample, "artifacts": artifact_sample},
+    }
+
+
+@router.post("/maintenance/vacuum")
+def maintenance_vacuum() -> dict[str, Any]:
+    """整理数据库：checkpoint WAL + VACUUM 回收空闲页（危险操作，前端二次确认）。"""
+    before = _db_size()
+    engine = db.get_engine()
+    try:
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            conn.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)")
+            conn.exec_driver_sql("VACUUM")
+            conn.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)")
+    except Exception as exc:  # noqa: BLE001 - SQLite busy/locked 时明确提示重试
+        logger.exception("database vacuum failed")
+        raise ApiError("CONFLICT", f"数据库正忙，整理失败：{exc}", {}) from exc
+    after = _db_size()
+    return {
+        "before_bytes": before,
+        "after_bytes": after,
+        "freed_bytes": max(0, before - after),
     }
 
 

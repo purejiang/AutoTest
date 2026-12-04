@@ -160,3 +160,54 @@ def test_cleanup_request_validation(core_client) -> None:
     response = core_client.post("/api/maintenance/cleanup", json={"retention_days": 0})
     assert response.status_code == 422
     assert json.loads(response.text)["error"]["code"] == "VALIDATION_ERROR"
+
+# ---------------------------------------------------------------- 运行删除 / 无主文件 / 数据库整理
+def test_delete_run_removes_reports(core_client) -> None:
+    support.insert_run(700, status="succeeded", created_at=_old_iso(1))
+    report_path = config.reports_dir() / "report_700_rep_abc.zip"
+    _insert_report(700, report_path)
+    assert report_path.is_file()
+
+    response = core_client.delete("/api/runs/700")
+    assert response.status_code == 200, response.text
+    assert not report_path.exists()
+    with db.session_scope() as session:
+        assert session.get(models.Run, 700) is None
+        assert session.get(models.Report, "rep-700") is None
+
+
+def test_orphan_cleanup_dry_run_and_real(core_client) -> None:
+    support.insert_run(710, status="succeeded", created_at=_old_iso(1))
+    kept_report = config.reports_dir() / "report_710_kept.zip"
+    _insert_report(710, kept_report)
+    orphan_report = config.reports_dir() / "report_orphan_old.zip"
+    orphan_report.write_bytes(b"PK" + b"o" * 100)
+    orphan_artifact = config.artifacts_dir() / "orphan" / "shot.png"
+    orphan_artifact.parent.mkdir(parents=True, exist_ok=True)
+    orphan_artifact.write_bytes(b"x" * 64)
+
+    dry = core_client.post("/api/maintenance/orphans", json={"dry_run": True})
+    assert dry.status_code == 200, dry.text
+    body = dry.json()
+    assert body["dry_run"] is True
+    assert body["report_files"] >= 1 and body["artifact_files"] >= 1
+    assert orphan_report.is_file() and orphan_artifact.is_file()
+    assert any(item["path"].endswith("report_orphan_old.zip") for item in body["items"]["reports"])
+
+    real = core_client.post("/api/maintenance/orphans", json={"dry_run": False})
+    assert real.status_code == 200, real.text
+    result = real.json()
+    assert result["freed_bytes"] >= 100
+    assert not orphan_report.exists()
+    assert not orphan_artifact.exists()
+    assert kept_report.is_file()  # 仍被报告行引用的文件不能动
+
+
+def test_vacuum_database(core_client) -> None:
+    support.insert_run(720, status="succeeded", created_at=_old_iso(1))
+    response = core_client.post("/api/maintenance/vacuum")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert {"before_bytes", "after_bytes", "freed_bytes"} <= set(body)
+    assert body["after_bytes"] <= body["before_bytes"]
+    assert body["freed_bytes"] >= 0
