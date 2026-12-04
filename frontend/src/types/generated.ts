@@ -595,6 +595,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/maintenance/cleanup-selected": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Maintenance Cleanup Selected
+         * @description 多选一键清理：items 可多选，逐项执行/估算，单项失败不影响其他项。
+         */
+        post: operations["maintenance_cleanup_selected_api_maintenance_cleanup_selected_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/maintenance/orphans": {
         parameters: {
             query?: never;
@@ -606,9 +626,7 @@ export interface paths {
         put?: never;
         /**
          * Maintenance Orphans
-         * @description 清理 DB 已无引用的报告 / 产物文件（历史删除运行记录留下的孤儿文件）。
-         *
-         *     dry_run=true 只统计并返回前 10 个样例，不改任何文件/行。
+         * @description 清理 DB 已无引用的报告 / 产物文件（dry_run 只统计）。
          */
         post: operations["maintenance_orphans_api_maintenance_orphans_post"];
         delete?: never;
@@ -624,7 +642,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Maintenance Stats */
+        /**
+         * Maintenance Stats
+         * @description 存储统计：按「科目」返回实际磁盘占用（数据库/产物/报告/诊断/日志/脚本）。
+         */
         get: operations["maintenance_stats_api_maintenance_stats_get"];
         put?: never;
         post?: never;
@@ -1588,6 +1609,21 @@ export interface components {
             x?: number | null;
             /** Y */
             y?: number | null;
+        };
+        /**
+         * MaintenanceCleanupSelectedRequest
+         * @description 多选一键清理：items 为清理科目 id，dry_run 只估算。
+         */
+        MaintenanceCleanupSelectedRequest: {
+            /**
+             * Dry Run
+             * @default false
+             */
+            dry_run: boolean;
+            /** Items */
+            items?: string[];
+            /** Retention Days */
+            retention_days?: number | null;
         };
         /**
          * MaintenanceOrphansRequest
@@ -3595,6 +3631,41 @@ export interface operations {
         requestBody?: {
             content: {
                 "application/json": components["schemas"]["CleanupRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    maintenance_cleanup_selected_api_maintenance_cleanup_selected_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MaintenanceCleanupSelectedRequest"];
             };
         };
         responses: {

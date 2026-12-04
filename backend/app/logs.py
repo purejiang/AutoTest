@@ -47,6 +47,11 @@ def disable_file_logging() -> None:
     _FILE_ENABLED = False
 
 
+def get_file_handler() -> RotatingFileHandler | None:
+    """当前文件日志 handler（维护接口轮转日志用）。"""
+    return _FILE_HANDLER
+
+
 def configure_file_logging() -> None:
     """启动时调用（配置文件层已加载）：日志落到 `<data_dir>/autotest.log`（5MB × 4 轮转）。"""
     global _FILE_HANDLER

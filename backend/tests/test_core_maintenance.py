@@ -63,6 +63,9 @@ def test_stats_shape(core_client) -> None:
         "db_free_bytes",
         "artifacts_size",
         "reports_size",
+        "diag_size",
+        "log_size",
+        "other_size",
         "data_dir_size",
         "scripts_dir_size",
         "trash_scripts",
@@ -211,3 +214,54 @@ def test_vacuum_database(core_client) -> None:
     assert {"before_bytes", "after_bytes", "freed_bytes"} <= set(body)
     assert body["after_bytes"] <= body["before_bytes"]
     assert body["freed_bytes"] >= 0
+
+def test_cleanup_selected_multi_items(core_client) -> None:
+    # 造几类可清理内容：无主报告文件、诊断日志、运行日志、脚本回收站
+    support.insert_run(730, status="succeeded", created_at=_old_iso(1))
+    _insert_report(730, config.reports_dir() / "report_730_kept.zip")
+    orphan_report = config.reports_dir() / "report_orphan_730.zip"
+    orphan_report.write_bytes(b"PK" + b"x" * 200)
+    diag_file = config.data_dir() / "diag" / "mirror-test.jsonl"
+    diag_file.parent.mkdir(parents=True, exist_ok=True)
+    diag_file.write_text('{"x":1}\n' * 50, encoding="utf-8")
+    log_file = config.data_dir() / "autotest.log"
+    log_file.write_text("log line\n" * 100, encoding="utf-8")
+    script = core_client.post("/api/scripts", json={"name": "回收站脚本"}).json()
+    assert core_client.delete(f"/api/scripts/{script['id']}").status_code == 200
+
+    items = ["orphan_files", "diag_logs", "runtime_log", "script_trash"]
+    dry = core_client.post(
+        "/api/maintenance/cleanup-selected", json={"items": items, "dry_run": True}
+    )
+    assert dry.status_code == 200, dry.text
+    dry_body = dry.json()
+    assert dry_body["dry_run"] is True
+    assert dry_body["estimated_bytes"] > 0
+    assert {item["item"] for item in dry_body["items"]} == set(items)
+    assert all(item["ok"] for item in dry_body["items"])
+    assert orphan_report.is_file() and diag_file.is_file()  # 预览不删
+
+    real = core_client.post(
+        "/api/maintenance/cleanup-selected", json={"items": items, "dry_run": False}
+    )
+    assert real.status_code == 200, real.text
+    body = real.json()
+    assert body["failed"] == []
+    assert body["freed_bytes"] > 0
+    assert not orphan_report.exists()
+    assert not diag_file.exists()
+    assert log_file.stat().st_size == 0  # 运行日志轮转/截断
+    assert not (config.scripts_dir() / ".trash" / f"{script['id']}.json").exists()
+    # 仍被引用的报告不能动
+    assert (config.reports_dir() / "report_730_kept.zip").is_file()
+
+
+def test_cleanup_selected_rejects_unknown_item(core_client) -> None:
+    response = core_client.post(
+        "/api/maintenance/cleanup-selected", json={"items": ["nope"], "dry_run": True}
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["items"] == []
+    assert body["failed"][0]["item"] == "nope"
+    assert body["failed"][0]["code"] == "INVALID_ARGUMENT"

@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from .. import __version__, config, db, models
 from ..api_schemas import (
     CleanupRequest,
+    MaintenanceCleanupSelectedRequest,
     MaintenanceOrphansRequest,
     SettingsOut,
     SettingsUpdateRequest,
@@ -27,9 +28,9 @@ from ..api_schemas import (
 from ..build_info import build_info
 from ..deps import get_db
 from ..errors import ApiError
-from ..logs import logger
+from ..logs import get_file_handler, logger
 from ..run_status import ACTIVE_RUN_STATUSES
-from ..services import settings_service
+from ..services import script_service, settings_service
 
 router = APIRouter(prefix="/api", tags=["settings"])
 
@@ -174,22 +175,47 @@ def _dir_size(directory: Path) -> int:
     return total
 
 
+def _size_of(path: Path) -> int:
+    try:
+        return int(path.stat().st_size) if path.is_file() else 0
+    except OSError:
+        return 0
+
+
+def _log_files(data_dir: Path) -> list[Path]:
+    return [path for path in sorted(data_dir.glob("autotest.log*")) if path.is_file()]
+
+
 @router.get("/maintenance/stats")
 def maintenance_stats(session: Session = Depends(get_db)) -> dict[str, Any]:
+    """存储统计：按「科目」返回实际磁盘占用（数据库/产物/报告/诊断/日志/脚本）。"""
     runs = int(session.execute(select(func.count()).select_from(models.Run)).scalar_one())
     artifacts = int(session.execute(select(func.count()).select_from(models.Artifact)).scalar_one())
     oldest = session.execute(select(func.min(models.Run.created_at))).scalar_one()
+    data_dir = config.data_dir()
     scripts_dir = config.scripts_dir()
     trash_dir = scripts_dir / ".trash"
     _, db_free_bytes = _sqlite_space(session)
+    db_size = _db_size()
+    artifacts_size = _dir_size(config.artifacts_dir())
+    reports_size = _dir_size(data_dir / "reports")
+    diag_size = _dir_size(data_dir / "diag")
+    log_size = sum(_size_of(path) for path in _log_files(data_dir))
+    scripts_size = _dir_size(scripts_dir)
+    data_dir_size = _dir_size(data_dir)
+    # data_dir 里未归类的部分（配置、变量、产物/报告/诊断/日志之外的杂项）
+    other_size = max(0, data_dir_size - db_size - artifacts_size - reports_size - diag_size - log_size)
     return {
         # 数据库：db + -wal + -shm 的实际文件大小（运行记录体积按磁盘占用展示）
-        "db_size": _db_size(),
+        "db_size": db_size,
         "db_free_bytes": db_free_bytes,
-        "artifacts_size": _dir_size(config.artifacts_dir()),
-        "reports_size": _dir_size(config.data_dir() / "reports"),
-        "data_dir_size": _dir_size(config.data_dir()),
-        "scripts_dir_size": _dir_size(scripts_dir),
+        "artifacts_size": artifacts_size,
+        "reports_size": reports_size,
+        "diag_size": diag_size,
+        "log_size": log_size,
+        "other_size": other_size,
+        "data_dir_size": data_dir_size,
+        "scripts_dir_size": scripts_size,
         "trash_scripts": len(list(trash_dir.glob("*.json"))) if trash_dir.is_dir() else 0,
         "runs": runs,
         "artifacts": artifacts,
@@ -231,15 +257,8 @@ def _cleanup_file(value: str, data_root: Path, dry_run: bool) -> tuple[int, bool
     return size, True
 
 
-@router.post("/maintenance/cleanup")
-def maintenance_cleanup(
-    payload: CleanupRequest | None = Body(default=None),
-    session: Session = Depends(get_db),
-) -> dict[str, Any]:
-    """按 retention.days 清理旧 run + artifacts 文件；dry_run=true 只统计。"""
-    request = payload or CleanupRequest()
-    days = int(request.retention_days or config.get("retention.days") or 30)
-    dry_run = bool(request.dry_run)
+def _run_expired_cleanup(session: Session, days: int, dry_run: bool) -> dict[str, Any]:
+    """按保留天数清理旧 run + artifacts + reports；dry_run=true 只统计。"""
     cutoff = (datetime.now(UTC) - timedelta(days=days)).isoformat(timespec="milliseconds")
     runs = (
         session.execute(
@@ -269,7 +288,6 @@ def maintenance_cleanup(
             if hit:
                 files_deleted += 1
                 freed_bytes += size
-        # 旧 run 关联的报告：行 + reports_dir 下 zip 一起清（仍只删 data_dir 内文件）
         reports = (
             session.execute(select(models.Report).where(models.Report.run_id.in_(run_ids)))
             .scalars()
@@ -303,8 +321,18 @@ def maintenance_cleanup(
     }
 
 
+@router.post("/maintenance/cleanup")
+def maintenance_cleanup(
+    payload: CleanupRequest | None = Body(default=None),
+    session: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """按 retention.days 清理旧 run + artifacts 文件；dry_run=true 只统计。"""
+    request = payload or CleanupRequest()
+    days = int(request.retention_days or config.get("retention.days") or 30)
+    return _run_expired_cleanup(session, days, bool(request.dry_run))
 
-# ---------------------------------------------------------------- 无主文件 / 数据库整理
+
+# ---------------------------------------------------------------- 无主文件 / 日志 / 回收站 / 数据库整理
 def _safe_unlink(path: Path, root: Path) -> int:
     """只删 root 内的文件；返回删除的字节数（0 = 未命中/越界/失败）。"""
     try:
@@ -319,17 +347,8 @@ def _safe_unlink(path: Path, root: Path) -> int:
         return 0
 
 
-@router.post("/maintenance/orphans")
-def maintenance_orphans(
-    payload: MaintenanceOrphansRequest | None = Body(default=None),
-    session: Session = Depends(get_db),
-) -> dict[str, Any]:
-    """清理 DB 已无引用的报告 / 产物文件（历史删除运行记录留下的孤儿文件）。
-
-    dry_run=true 只统计并返回前 10 个样例，不改任何文件/行。
-    """
-    request = payload or MaintenanceOrphansRequest()
-    dry_run = bool(request.dry_run)
+def _run_orphan_cleanup(session: Session, dry_run: bool) -> dict[str, Any]:
+    """清理 DB 已无引用的报告 / 产物文件（历史删除运行记录遗留的孤儿文件）。"""
     reports_root = config.reports_dir().resolve()
     artifacts_root = config.artifacts_dir().resolve()
 
@@ -352,15 +371,13 @@ def maintenance_orphans(
     ]
     broken_artifact_rows = [row for row in artifact_rows if not Path(str(row.path)).is_file()]
 
-    report_meta = [(path, path.stat().st_size) for path in orphan_report_files]
-    artifact_meta = [(path, path.stat().st_size) for path in orphan_artifact_files]
+    report_meta = [(path, _size_of(path)) for path in orphan_report_files]
+    artifact_meta = [(path, _size_of(path)) for path in orphan_artifact_files]
     report_sample = [
-        {"name": path.name, "path": str(path), "size": size}
-        for path, size in report_meta[:10]
+        {"name": path.name, "path": str(path), "size": size} for path, size in report_meta[:10]
     ]
     artifact_sample = [
-        {"name": path.name, "path": str(path), "size": size}
-        for path, size in artifact_meta[:10]
+        {"name": path.name, "path": str(path), "size": size} for path, size in artifact_meta[:10]
     ]
     freed = 0
     if not dry_run:
@@ -397,9 +414,17 @@ def maintenance_orphans(
     }
 
 
-@router.post("/maintenance/vacuum")
-def maintenance_vacuum() -> dict[str, Any]:
-    """整理数据库：checkpoint WAL + VACUUM 回收空闲页（危险操作，前端二次确认）。"""
+@router.post("/maintenance/orphans")
+def maintenance_orphans(
+    payload: MaintenanceOrphansRequest | None = Body(default=None),
+    session: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """清理 DB 已无引用的报告 / 产物文件（dry_run 只统计）。"""
+    request = payload or MaintenanceOrphansRequest()
+    return _run_orphan_cleanup(session, bool(request.dry_run))
+
+
+def _vacuum_database() -> dict[str, Any]:
     before = _db_size()
     engine = db.get_engine()
     try:
@@ -415,6 +440,159 @@ def maintenance_vacuum() -> dict[str, Any]:
         "before_bytes": before,
         "after_bytes": after,
         "freed_bytes": max(0, before - after),
+    }
+
+
+@router.post("/maintenance/vacuum")
+def maintenance_vacuum() -> dict[str, Any]:
+    """整理数据库：checkpoint WAL + VACUUM 回收空闲页（危险操作，前端二次确认）。"""
+    return _vacuum_database()
+
+
+def _cleanup_diag_logs(dry_run: bool) -> dict[str, Any]:
+    """镜像诊断日志（data_dir/diag/*.jsonl）：清理后不影响运行记录。"""
+    directory = config.data_dir() / "diag"
+    files = [path for path in directory.rglob("*") if path.is_file()] if directory.is_dir() else []
+    total = sum(_size_of(path) for path in files)
+    freed = 0
+    if not dry_run:
+        root = config.data_dir().resolve()
+        for path in files:
+            freed += _safe_unlink(path, root)
+    else:
+        freed = total
+    return {"files": len(files), "freed_bytes": freed, "estimated_bytes": total}
+
+
+def _cleanup_runtime_log(dry_run: bool) -> dict[str, Any]:
+    """运行日志（autotest.log + 轮转备份）：轮转一次并清掉旧备份。"""
+    data_dir = config.data_dir()
+    files = _log_files(data_dir)
+    total = sum(_size_of(path) for path in files)
+    if dry_run:
+        return {"files": len(files), "freed_bytes": total, "estimated_bytes": total}
+    handler = get_file_handler()
+    try:
+        if handler is not None:
+            handler.doRollover()  # 当前文件轮转为 .1，打开新文件
+    except Exception:  # noqa: BLE001 - 轮转失败退回直接截断
+        logger.warning("log rollover failed", exc_info=True)
+    for path in _log_files(data_dir):
+        if path.name != "autotest.log":
+            try:
+                path.unlink()
+            except OSError:
+                logger.warning("failed to remove rotated log %s", path)
+    if handler is None:
+        try:
+            (data_dir / "autotest.log").write_text("", encoding="utf-8")
+        except OSError:
+            logger.warning("failed to truncate runtime log")
+    after = sum(_size_of(path) for path in _log_files(data_dir))
+    return {"files": len(files), "freed_bytes": max(0, total - after), "estimated_bytes": total}
+
+
+def _cleanup_script_trash(session: Session, dry_run: bool) -> dict[str, Any]:
+    """脚本回收站：永久删除全部条目（被引用/占用跳过并返回 failed）。"""
+    trash_dir = config.scripts_dir() / ".trash"
+    before = _dir_size(trash_dir)
+    if dry_run:
+        count = len(list(trash_dir.glob("*.json"))) if trash_dir.is_dir() else 0
+        return {"scripts": count, "freed_bytes": before, "estimated_bytes": before, "failed": []}
+    result = script_service.empty_trash(session)
+    after = _dir_size(trash_dir)
+    return {
+        "scripts": int(result.get("purged") or 0),
+        "freed_bytes": max(0, before - after),
+        "estimated_bytes": before,
+        "failed": list(result.get("failed") or []),
+    }
+
+
+CLEANUP_SELECTED_ITEMS = (
+    "expired_runs",
+    "orphan_files",
+    "diag_logs",
+    "runtime_log",
+    "script_trash",
+    "vacuum",
+)
+
+
+@router.post("/maintenance/cleanup-selected")
+def maintenance_cleanup_selected(
+    payload: MaintenanceCleanupSelectedRequest,
+    session: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """多选一键清理：items 可多选，逐项执行/估算，单项失败不影响其他项。"""
+    items = list(dict.fromkeys(str(item) for item in payload.items))
+    dry_run = bool(payload.dry_run)
+    days = int(payload.retention_days or config.get("retention.days") or 30)
+    results: list[dict[str, Any]] = []
+    failed: list[dict[str, Any]] = []
+    total_freed = 0
+    for item in items:
+        if item not in CLEANUP_SELECTED_ITEMS:
+            failed.append({"item": item, "code": "INVALID_ARGUMENT", "message": "未知清理科目"})
+            continue
+        try:
+            if item == "expired_runs":
+                detail = _run_expired_cleanup(session, days, dry_run)
+                freed = int(detail.get("freed_bytes") or 0)
+                if not dry_run:
+                    detail["estimated_bytes"] = freed
+            elif item == "orphan_files":
+                detail = _run_orphan_cleanup(session, dry_run)
+                freed = int(detail.get("freed_bytes") or 0)
+                if not dry_run:
+                    detail["estimated_bytes"] = freed
+            elif item == "diag_logs":
+                detail = _cleanup_diag_logs(dry_run)
+                freed = int(detail.get("freed_bytes") or 0)
+            elif item == "runtime_log":
+                detail = _cleanup_runtime_log(dry_run)
+                freed = int(detail.get("freed_bytes") or 0)
+            elif item == "script_trash":
+                detail = _cleanup_script_trash(session, dry_run)
+                freed = int(detail.get("freed_bytes") or 0)
+            else:  # vacuum
+                if dry_run:
+                    _, free_bytes = _sqlite_space(session)
+                    wal_bytes = sum(
+                        _size_of(Path(f"{config.db_path()}-{suffix}")) for suffix in ("wal", "shm")
+                    )
+                    detail = {
+                        "before_bytes": _db_size(),
+                        "after_bytes": _db_size(),
+                        "freed_bytes": free_bytes + wal_bytes,
+                        "estimated_bytes": free_bytes + wal_bytes,
+                    }
+                else:
+                    detail = _vacuum_database()
+                freed = int(detail.get("freed_bytes") or 0)
+            results.append(
+                {
+                    "item": item,
+                    "ok": True,
+                    "freed_bytes": freed,
+                    "detail": detail,
+                }
+            )
+            total_freed += freed
+        except ApiError as exc:
+            failed.append({"item": item, "code": exc.code, "message": exc.message})
+        except Exception as exc:  # noqa: BLE001 - 单项失败不中断整批
+            logger.exception("cleanup selected item failed: %s", item)
+            failed.append(
+                {"item": item, "code": "INTERNAL", "message": f"{type(exc).__name__}: {exc}"}
+            )
+    return {
+        "dry_run": dry_run,
+        "retention_days": days,
+        "items": results,
+        "failed": failed,
+        "freed_bytes": total_freed,
+        "estimated_bytes": 0 if not dry_run else total_freed,
     }
 
 

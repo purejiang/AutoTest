@@ -335,6 +335,38 @@
         "title": "LongPressRequest",
         "type": "object"
       },
+      "MaintenanceCleanupSelectedRequest": {
+        "additionalProperties": false,
+        "description": "多选一键清理：items 为清理科目 id，dry_run 只估算。",
+        "properties": {
+          "dry_run": {
+            "default": false,
+            "title": "Dry Run",
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Items",
+            "type": "array"
+          },
+          "retention_days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retention Days"
+          }
+        },
+        "title": "MaintenanceCleanupSelectedRequest",
+        "type": "object"
+      },
       "MaintenanceOrphansRequest": {
         "additionalProperties": false,
         "description": "清理无主文件（reports/artifacts 目录里 DB 已无引用的文件）。",
@@ -4088,9 +4120,53 @@
         ]
       }
     },
+    "/api/maintenance/cleanup-selected": {
+      "post": {
+        "description": "多选一键清理：items 可多选，逐项执行/估算，单项失败不影响其他项。",
+        "operationId": "maintenance_cleanup_selected_api_maintenance_cleanup_selected_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MaintenanceCleanupSelectedRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Maintenance Cleanup Selected Api Maintenance Cleanup Selected Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Maintenance Cleanup Selected",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
     "/api/maintenance/orphans": {
       "post": {
-        "description": "清理 DB 已无引用的报告 / 产物文件（历史删除运行记录留下的孤儿文件）。\n\ndry_run=true 只统计并返回前 10 个样例，不改任何文件/行。",
+        "description": "清理 DB 已无引用的报告 / 产物文件（dry_run 只统计）。",
         "operationId": "maintenance_orphans_api_maintenance_orphans_post",
         "requestBody": {
           "content": {
@@ -4141,6 +4217,7 @@
     },
     "/api/maintenance/stats": {
       "get": {
+        "description": "存储统计：按「科目」返回实际磁盘占用（数据库/产物/报告/诊断/日志/脚本）。",
         "operationId": "maintenance_stats_api_maintenance_stats_get",
         "responses": {
           "200": {

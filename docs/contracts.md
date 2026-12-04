@@ -506,7 +506,8 @@ GET /api/maintenance/stats；POST /api/maintenance/cleanup {retention_days?,dry_
 POST /api/maintenance/orphans {dry_run?}；POST /api/maintenance/vacuum。
 - `GET /api/maintenance/stats` 字段（只读）：`db_size`（db + -wal + -shm 实际文件大小）、
   `db_free_bytes`（SQLite freelist 可回收空间，VACUUM 后释放）、`artifacts_size`（artifacts 目录实际占用）、
-  `reports_size`（reports 目录）、`data_dir_size`（data_dir 递归总占用）、`scripts_dir_size`
+  `reports_size`（reports 目录）、`diag_size`（镜像诊断日志）、`log_size`（autotest.log 轮转文件）、
+  `other_size`（data_dir 里未归类杂项）、`data_dir_size`（data_dir 递归总占用）、`scripts_dir_size`
   （scripts_dir 递归，含 `.trash`）、`trash_scripts`（回收站脚本数）、`runs`/`artifacts`（DB 行数）、
   `oldest_run_at`、`retention_days`。
 - `POST /api/maintenance/orphans {dry_run?=true}`：清理 reports/artifacts 目录中 DB 已无引用的
@@ -517,6 +518,12 @@ POST /api/maintenance/orphans {dry_run?}；POST /api/maintenance/vacuum。
   回收 SQLite 空闲页/WAL → `{before_bytes, after_bytes, freed_bytes}`；会短暂锁库，前端需二次确认。
 - 删除运行（单删/批量/清空运行记录）现在会同时删除该运行的 report 行与 reports_dir 下文件，
   不再产生新的孤儿报告；历史遗留孤儿用上面的 orphans 接口清理。
+- `POST /api/maintenance/cleanup-selected {items:[str], retention_days?, dry_run?}`：多选一键清理
+  （危险操作面板用）。`items` 取值：`expired_runs`（按 retention_days 清理过期运行/产物/报告）、
+  `orphan_files`（无主报告/产物文件）、`diag_logs`（镜像诊断日志）、`runtime_log`（运行日志轮转 +
+  删除旧备份）、`script_trash`（清空脚本回收站，含文件与行）、`vacuum`（数据库整理）；
+  `dry_run=true` 只估算不删除。返回 `{dry_run, retention_days, items:[{item, ok, freed_bytes,
+  detail}], failed:[{item, code, message}], freed_bytes, estimated_bytes}`；单项失败不影响其他项。
 报告 zip：`index.html` / `junit.xml` / `steps.json` / `screenshots/` /（可选）`videos/`；
 节点证据按 `artifact.step_result_id` 关联：失败节点的 logcat 与域名清单进 `evidence/`，并在
 `index.html` 节点详情的「失败现场文件」、`steps.json[].evidence`、junit `<system-out>` 中呈现；

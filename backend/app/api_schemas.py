@@ -458,6 +458,14 @@ class ReportCreateRequest(ApiModel):
     include_video: bool | None = None
 
 
+class MaintenanceCleanupSelectedRequest(ApiModel):
+    """多选一键清理：items 为清理科目 id，dry_run 只估算。"""
+
+    items: list[str] = Field(default_factory=list, max_length=20)
+    retention_days: int | None = None
+    dry_run: bool = False
+
+
 class MaintenanceOrphansRequest(ApiModel):
     """清理无主文件（reports/artifacts 目录里 DB 已无引用的文件）。"""
 
