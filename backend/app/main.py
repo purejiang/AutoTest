@@ -91,6 +91,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         script_service.migrate_db_scripts_to_files()
     except Exception:  # 迁移失败也要能起服务，前端可看到 /api/health 的 degraded
         logger.exception("failed to migrate legacy db rows to files")
+    try:
+        with db.session_scope() as session:
+            purged = script_service.purge_expired_trash(session)
+        if purged:
+            logger.info("purged %d expired script(s) from trash", purged)
+    except Exception:  # 清理失败不能阻塞启动
+        logger.exception("failed to purge expired script trash")
     logger.info("AutoTest backend ready (version %s, data_dir=%s)", __version__, config.data_dir())
     yield
     logger.info("AutoTest backend stopped")
@@ -264,6 +271,8 @@ def _run_server() -> None:
     try:
         settings_service.migrate_db_settings_to_file()
         script_service.migrate_db_scripts_to_files()
+        with db.session_scope() as session:
+            script_service.purge_expired_trash(session)
     except Exception:  # pragma: no cover - 与 lifespan 同口径
         logger.exception("failed to migrate legacy db rows to files")
     host = str(config.get("server.host") or "127.0.0.1")

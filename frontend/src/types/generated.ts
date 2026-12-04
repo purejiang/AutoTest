@@ -1134,6 +1134,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/scripts/trash": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Trash
+         * @description 回收站列表（30 天内可恢复；过期项在读取时自动清理）。
+         */
+        get: operations["list_trash_api_scripts_trash_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/scripts/trash/empty": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Empty Trash
+         * @description 清空回收站；被 active 脚本引用的条目跳过并返回 failed。
+         */
+        post: operations["empty_trash_api_scripts_trash_empty_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/scripts/validate": {
         parameters: {
             query?: never;
@@ -1166,7 +1206,10 @@ export interface paths {
         /** Update Script */
         put: operations["update_script_api_scripts__script_id__put"];
         post?: never;
-        /** Delete Script */
+        /**
+         * Delete Script
+         * @description 软删除：移入回收站，30 天内可恢复（不再直接删文件）。
+         */
         delete: operations["delete_script_api_scripts__script_id__delete"];
         options?: never;
         head?: never;
@@ -1201,6 +1244,46 @@ export interface paths {
         get: operations["export_script_api_scripts__script_id__export_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/scripts/{script_id}/purge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Purge Script
+         * @description 永久删除回收站里的脚本；仍被引用 → 409。
+         */
+        delete: operations["purge_script_api_scripts__script_id__purge_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/scripts/{script_id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore Script
+         * @description 从回收站恢复脚本（保留原 id）。
+         */
+        post: operations["restore_script_api_scripts__script_id__restore_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1946,6 +2029,76 @@ export interface components {
             variables?: {
                 [key: string]: string;
             };
+        };
+        /**
+         * ScriptTrashItem
+         * @description 回收站条目：在脚本字段上追加删除时间与预计永久删除时间。
+         */
+        ScriptTrashItem: {
+            /** Created At */
+            created_at?: string | null;
+            /** Data */
+            data?: {
+                [key: string]: unknown;
+            };
+            /** Deleted At */
+            deleted_at?: string | null;
+            /** Id */
+            id: string;
+            /** Last Run */
+            last_run?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /**
+             * Notes
+             * @default
+             */
+            notes: string;
+            /** Origin Recording Id */
+            origin_recording_id?: string | null;
+            /** Purge At */
+            purge_at?: string | null;
+            /**
+             * Schema Version
+             * @default 1
+             */
+            schema_version: number;
+            /**
+             * Source
+             * @default manual
+             */
+            source: string;
+            /**
+             * Step Count
+             * @default 0
+             */
+            step_count: number;
+            /** Updated At */
+            updated_at?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** ScriptTrashListOut */
+        ScriptTrashListOut: {
+            /** Items */
+            items?: components["schemas"]["ScriptTrashItem"][];
+            /**
+             * Retention Days
+             * @default 30
+             */
+            retention_days: number;
+            /**
+             * Total
+             * @default 0
+             */
+            total: number;
+        } & {
+            [key: string]: unknown;
         };
         /** ScriptUpdateRequest */
         ScriptUpdateRequest: {
@@ -4593,6 +4746,60 @@ export interface operations {
             };
         };
     };
+    list_trash_api_scripts_trash_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScriptTrashListOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    empty_trash_api_scripts_trash_empty_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
     validate_script_api_scripts_validate_post: {
         parameters: {
             query?: never;
@@ -4784,6 +4991,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    purge_script_api_scripts__script_id__purge_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                script_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    restore_script_api_scripts__script_id__restore_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                script_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Validation Error */

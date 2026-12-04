@@ -350,6 +350,90 @@ def test_delete_script(core_client) -> None:
     assert core_client.get(f"/api/scripts/{script['id']}").status_code == 404
 
 
+# ---------------------------------------------------------------- 回收站
+def test_trash_list_restore_and_purge(core_client) -> None:
+    from app import config
+
+    script = _create(core_client, name="回收站脚本")
+    assert core_client.delete(f"/api/scripts/{script['id']}").status_code == 200
+
+    listing = core_client.get("/api/scripts/trash?limit=50")
+    assert listing.status_code == 200, listing.text
+    body = listing.json()
+    assert body["retention_days"] == 30
+    item = next(entry for entry in body["items"] if entry["id"] == script["id"])
+    assert item["name"] == "回收站脚本"
+    assert item["step_count"] == script["step_count"]
+    assert item["deleted_at"] and item["purge_at"]
+
+    # active 列表不再包含已删脚本
+    names = {entry["name"] for entry in core_client.get("/api/scripts?limit=500").json()["items"]}
+    assert "回收站脚本" not in names
+
+    restored = core_client.post(f"/api/scripts/{script['id']}/restore")
+    assert restored.status_code == 200, restored.text
+    assert restored.json()["id"] == script["id"]
+    assert core_client.get(f"/api/scripts/{script['id']}").status_code == 200
+    assert (config.scripts_dir() / f"{script['id']}.json").exists()
+    assert not (config.scripts_dir() / ".trash" / f"{script['id']}.json").exists()
+
+    # 已恢复的脚本不在回收站，重复恢复/多余 purge 应 404
+    assert core_client.post(f"/api/scripts/{script['id']}/restore").status_code == 404
+    assert core_client.delete(f"/api/scripts/{script['id']}/purge").status_code == 404
+
+
+def test_purge_blocked_when_trashed_script_referenced(core_client) -> None:
+    child = _create(core_client, name="回收站子脚本")
+    parent_data = json.loads(json.dumps(THREE_STEPS))
+    parent_data["name"] = "引用父脚本"
+    parent_data["steps"] = [
+        {
+            "id": "s1",
+            "name": "调用子脚本",
+            "type": "sub_script",
+            "params": {"script_id": child["id"]},
+        }
+    ]
+    parent = core_client.post("/api/scripts", json={"name": "引用父脚本", "data": parent_data})
+    assert parent.status_code == 200, parent.text
+
+    # 被引用的子脚本不能直接删；先删父脚本再删子脚本，但父脚本在回收站仍引用子脚本
+    assert core_client.delete(f"/api/scripts/{child['id']}").status_code == 409
+    assert core_client.delete(f"/api/scripts/{parent.json()['id']}").status_code == 200
+    assert core_client.delete(f"/api/scripts/{child['id']}").status_code == 200
+
+    # 父脚本在回收站里仍引用子脚本：单独永久删除子脚本要拦住（恢复父脚本会产生悬空引用）
+    blocked = core_client.delete(f"/api/scripts/{child['id']}/purge")
+    assert blocked.status_code == 409, blocked.text
+    assert blocked.json()["error"]["code"] == "CONFLICT"
+
+    # 清空回收站 = 整批一起删：回收站内部的互相引用不阻塞
+    emptied = core_client.post("/api/scripts/trash/empty")
+    assert emptied.status_code == 200, emptied.text
+    body = emptied.json()
+    assert body["purged"] == 2
+    assert body["failed"] == []
+
+
+def test_purge_expired_trash(core_client) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from app import config
+    from app.services import script_service
+
+    script = _create(core_client, name="过期回收站脚本")
+    assert core_client.delete(f"/api/scripts/{script['id']}").status_code == 200
+    trash_path = config.scripts_dir() / ".trash" / f"{script['id']}.json"
+    record = json.loads(trash_path.read_text(encoding="utf-8"))
+    record["_deleted_at"] = (datetime.now(UTC) - timedelta(days=31)).isoformat(timespec="milliseconds")
+    trash_path.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+
+    with db.session_scope() as session:
+        purged = script_service.purge_expired_trash(session)
+    assert purged >= 1
+    assert not trash_path.exists()
+
+
 def test_duplicate_script(core_client) -> None:
     script = _create(core_client)
     core_client.put(f"/api/scripts/{script['id']}", json={"data": THREE_STEPS})
@@ -362,7 +446,9 @@ def test_duplicate_script(core_client) -> None:
     assert clone["data"]["name"] == "副本A"
 
 
-def test_delete_script_clears_recording_link_only(core_client) -> None:
+def test_soft_delete_keeps_recording_link_until_purge(core_client) -> None:
+    from app import config
+
     script = _create(core_client, name="待删脚本")
     with db.session_scope() as session:
         session.add(
@@ -378,15 +464,25 @@ def test_delete_script_clears_recording_link_only(core_client) -> None:
 
     response = core_client.delete(f"/api/scripts/{script['id']}")
 
-    assert response.status_code == 200
-    assert response.json() == {"ok": True, "id": script["id"]}
-    from app import config
-
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["ok"] is True and body["id"] == script["id"]
+    assert body["deleted_at"] and body["purge_at"]
+    # 软删除：active 文件消失、回收站保留，录制关联先保留（恢复后继续可用）
     assert not (config.scripts_dir() / f"{script['id']}.json").exists()
+    assert (config.scripts_dir() / ".trash" / f"{script['id']}.json").exists()
     with db.session_scope() as session:
         recording = session.get(models.Recording, "rec-link")
-        assert recording is not None  # 录制本身保留
-        assert recording.script_id is None  # 只清空引用
+        assert recording is not None
+        assert recording.script_id == script["id"]
+
+    # 永久删除后才清空录制的软关联
+    purged = core_client.delete(f"/api/scripts/{script['id']}/purge")
+    assert purged.status_code == 200, purged.text
+    with db.session_scope() as session:
+        recording = session.get(models.Recording, "rec-link")
+        assert recording is not None
+        assert recording.script_id is None
 
 
 def test_script_is_stored_as_json_file(core_client) -> None:
@@ -556,10 +652,14 @@ def test_bulk_delete_scripts_partial_success_dedup_and_unlinks(core_client) -> N
     ]
     assert core_client.get(f"/api/scripts/{first['id']}").status_code == 404
     assert core_client.get(f"/api/scripts/{second['id']}").status_code == 404
+    # 批量删除同样是软删除：录制关联保留到永久删除
     with db.session_scope() as session:
         recording = session.get(models.Recording, "rec-bulk-links")
         assert recording is not None
-        assert recording.script_id is None
+        assert recording.script_id == first["id"]
+    trash = core_client.get("/api/scripts/trash?limit=10").json()
+    assert trash["retention_days"] == 30
+    assert {item["id"] for item in trash["items"]} >= {first["id"], second["id"]}
 
 
 def test_bulk_delete_scripts_empty_list_is_400(core_client) -> None:

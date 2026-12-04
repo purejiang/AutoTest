@@ -142,6 +142,19 @@ class ScriptListOut(OutModel):
     total: int = 0
 
 
+class ScriptTrashItem(ScriptOut):
+    """回收站条目：在脚本字段上追加删除时间与预计永久删除时间。"""
+
+    deleted_at: str | None = None
+    purge_at: str | None = None
+
+
+class ScriptTrashListOut(OutModel):
+    items: list[ScriptTrashItem] = Field(default_factory=list)
+    total: int = 0
+    retention_days: int = 30
+
+
 class RecordingOut(OutModel):
     id: str
     name: str = ""

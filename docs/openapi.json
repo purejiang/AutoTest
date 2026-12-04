@@ -1385,6 +1385,142 @@
         "title": "ScriptRunRequest",
         "type": "object"
       },
+      "ScriptTrashItem": {
+        "additionalProperties": true,
+        "description": "回收站条目：在脚本字段上追加删除时间与预计永久删除时间。",
+        "properties": {
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "data": {
+            "additionalProperties": true,
+            "title": "Data",
+            "type": "object"
+          },
+          "deleted_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deleted At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "last_run": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Run"
+          },
+          "name": {
+            "default": "",
+            "title": "Name",
+            "type": "string"
+          },
+          "notes": {
+            "default": "",
+            "title": "Notes",
+            "type": "string"
+          },
+          "origin_recording_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Recording Id"
+          },
+          "purge_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Purge At"
+          },
+          "schema_version": {
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source": {
+            "default": "manual",
+            "title": "Source",
+            "type": "string"
+          },
+          "step_count": {
+            "default": 0,
+            "title": "Step Count",
+            "type": "integer"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "ScriptTrashItem",
+        "type": "object"
+      },
+      "ScriptTrashListOut": {
+        "additionalProperties": true,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ScriptTrashItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "retention_days": {
+            "default": 30,
+            "title": "Retention Days",
+            "type": "integer"
+          },
+          "total": {
+            "default": 0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "title": "ScriptTrashListOut",
+        "type": "object"
+      },
       "ScriptUpdateRequest": {
         "properties": {
           "data": {
@@ -5732,6 +5868,87 @@
         ]
       }
     },
+    "/api/scripts/trash": {
+      "get": {
+        "description": "回收站列表（30 天内可恢复；过期项在读取时自动清理）。",
+        "operationId": "list_trash_api_scripts_trash_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScriptTrashListOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Trash",
+        "tags": [
+          "scripts"
+        ]
+      }
+    },
+    "/api/scripts/trash/empty": {
+      "post": {
+        "description": "清空回收站；被 active 脚本引用的条目跳过并返回 failed。",
+        "operationId": "empty_trash_api_scripts_trash_empty_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Empty Trash Api Scripts Trash Empty Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Empty Trash",
+        "tags": [
+          "scripts"
+        ]
+      }
+    },
     "/api/scripts/validate": {
       "post": {
         "description": "结构 + 语义校验：返回 {valid, errors, warnings}（不写库）。",
@@ -5778,6 +5995,7 @@
     },
     "/api/scripts/{script_id}": {
       "delete": {
+        "description": "软删除：移入回收站，30 天内可恢复（不再直接删文件）。",
         "operationId": "delete_script_api_scripts__script_id__delete",
         "parameters": [
           {
@@ -6008,6 +6226,96 @@
           }
         },
         "summary": "Export Script",
+        "tags": [
+          "scripts"
+        ]
+      }
+    },
+    "/api/scripts/{script_id}/purge": {
+      "delete": {
+        "description": "永久删除回收站里的脚本；仍被引用 → 409。",
+        "operationId": "purge_script_api_scripts__script_id__purge_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "script_id",
+            "required": true,
+            "schema": {
+              "title": "Script Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Purge Script Api Scripts  Script Id  Purge Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Purge Script",
+        "tags": [
+          "scripts"
+        ]
+      }
+    },
+    "/api/scripts/{script_id}/restore": {
+      "post": {
+        "description": "从回收站恢复脚本（保留原 id）。",
+        "operationId": "restore_script_api_scripts__script_id__restore_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "script_id",
+            "required": true,
+            "schema": {
+              "title": "Script Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Restore Script Api Scripts  Script Id  Restore Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Restore Script",
         "tags": [
           "scripts"
         ]

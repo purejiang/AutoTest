@@ -24,6 +24,7 @@ from ..api_schemas import (
     ScriptCreateRequest,
     ScriptListOut,
     ScriptOut,
+    ScriptTrashListOut,
     ScriptUpdateRequest,
     ScriptValidateRequest,
 )
@@ -67,6 +68,22 @@ def list_scripts(
     )
 
 
+@router.get("/trash", response_model=ScriptTrashListOut)
+def list_trash(
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    session: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """回收站列表（30 天内可恢复；过期项在读取时自动清理）。"""
+    return script_service.list_trash(session, limit=limit, offset=offset)
+
+
+@router.post("/trash/empty")
+def empty_trash(session: Session = Depends(get_db)) -> dict[str, Any]:
+    """清空回收站；被 active 脚本引用的条目跳过并返回 failed。"""
+    return script_service.empty_trash(session)
+
+
 @router.get("/{script_id}", response_model=ScriptOut)
 def get_script(script_id: str, session: Session = Depends(get_db)) -> dict[str, Any]:
     return script_service.get_script(session, script_id)
@@ -84,8 +101,12 @@ def restore_from_run(
     script_id = str(run.script_id or "").strip()
     if not script_id:
         raise ApiError("INVALID_ARGUMENT", "run has no script_id", {"id": payload.run_id})
-    if script_service.exists(script_id):
-        raise ApiError("CONFLICT", "script already exists", {"id": script_id})
+    if script_service.exists(script_id) or script_service.trash_exists(script_id):
+        raise ApiError(
+            "CONFLICT",
+            "script already exists (active or in trash)",
+            {"id": script_id},
+        )
     snapshot = run.script_snapshot if isinstance(run.script_snapshot, dict) else None
     if not snapshot or not snapshot.get("steps"):
         raise ApiError("INVALID_ARGUMENT", "run has no usable script snapshot", {"id": payload.run_id})
@@ -117,10 +138,22 @@ def update_script(
     )
 
 
+@router.post("/{script_id}/restore")
+def restore_script(script_id: str, session: Session = Depends(get_db)) -> dict[str, Any]:
+    """从回收站恢复脚本（保留原 id）。"""
+    return script_service.restore_script(session, script_id)
+
+
+@router.delete("/{script_id}/purge")
+def purge_script(script_id: str, session: Session = Depends(get_db)) -> dict[str, Any]:
+    """永久删除回收站里的脚本；仍被引用 → 409。"""
+    return script_service.purge_script(session, script_id)
+
+
 @router.delete("/{script_id}")
 def delete_script(script_id: str, session: Session = Depends(get_db)) -> dict[str, Any]:
-    script_service.delete_script(session, script_id)
-    return {"ok": True, "id": script_id}
+    """软删除：移入回收站，30 天内可恢复（不再直接删文件）。"""
+    return script_service.delete_script(session, script_id)
 
 
 @router.post("/bulk-delete")

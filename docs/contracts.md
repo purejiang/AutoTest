@@ -396,6 +396,8 @@ POST /api/devices/{serial}/mirror/diag：浏览器每 5s 上报一条诊断采�
 ### 7.2 脚本（be-core）
 GET /api/scripts?query=&origin_recording_id=&limit=&offset=；POST /api/scripts；GET/PUT/DELETE /api/scripts/{id}；
 POST /api/scripts/{id}/duplicate；POST /api/scripts/validate {data}；
+GET /api/scripts/trash?limit=&offset=；POST /api/scripts/{id}/restore；DELETE /api/scripts/{id}/purge；
+POST /api/scripts/trash/empty；
 DELETE 脚本时若仍被其他脚本的启用/禁用 `sub_script` 节点引用 → 409 CONFLICT，details.references 列出
 引用方；批量删除时引用方也在同一批里则不阻塞。
 GET /api/scripts/{id}/export（json 附件）；POST /api/scripts/import（multipart 或 {data}）；
@@ -411,10 +413,22 @@ details.missing_sub_scripts 列出引用节点，不创建 Run。
   `{id,status,started_at,ended_at,created_at,device_serial,error,summary}` 或 `null`；
   list/get/update 返回（新建/复制/导入为 `null`）。列表按当前页 script_ids 用一次窗口查询
   取各脚本最新 run，禁止 N+1；不新增表/迁移。
-- `DELETE /api/scripts/{id}` 同时清空 `recordings.script_id`（软关联），不删除录制/事件。
+- `DELETE /api/scripts/{id}` 为**软删除**：脚本文件移动到 `<scripts_dir>/.trash/<id>.json`（记录
+  `_deleted_at`），30 天内可在回收站恢复 → `{ok,id,deleted_at,purge_at}`；
+  `recordings.script_id` 软关联**保留**（恢复后录制页继续显示脚本名），只有永久删除时才清空；
+  仍被其他脚本 `sub_script` 引用 → 409 CONFLICT（details.references）。
 - `POST /api/scripts/bulk-delete {ids: [str]}（≤200）` → `{deleted, failed:[{id,code,message}]}`；
   ids 去重，空列表 400 INVALID_ARGUMENT；单条失败不影响其他条。不存在 → failed NOT_FOUND；
-  删除成功的脚本同样清空 `recordings.script_id`。
+  批量删除同样是软删除（同批内部引用不互相阻塞，referenced 判定只忽略本批 ids）。
+- `GET /api/scripts/trash?limit=&offset=` → `{items:[{…脚本字段, deleted_at, purge_at}], total,
+  retention_days:30}`；按 deleted_at 倒序；读取时先执行过期清理（启动时也会清理一次）。
+- `POST /api/scripts/{id}/restore` → 恢复原 id（保留 created_at，updated_at 刷新为当前）；
+  回收站里不存在 → 404；active 已有同 id → 409。
+- `DELETE /api/scripts/{id}/purge` → 永久删除回收站脚本（同时清空 `recordings.script_id`）；
+  不在回收站 → 404；仍被 active **或回收站内其他脚本**引用 → 409（避免恢复父脚本时悬空）。
+- `POST /api/scripts/trash/empty` → `{purged, failed:[{id,code,message}]}`；整批永久删除，
+  回收站内部互相引用不阻塞；仍被 active 脚本引用 → 跳过并放入 failed。
+- 回收站 JSON 文件是脚本记录 + `_deleted_at` 附加字段；脚本 active 列表/读取永不返回回收站条目。
 
 ### 7.3 运行（be-runner）
 POST /api/runs {script_id,serial?,variables?,debug?}（占用/录制中→409；必填参数解析后为空 → 422

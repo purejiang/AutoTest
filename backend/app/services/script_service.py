@@ -17,6 +17,7 @@ import json
 import os
 import re
 import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +33,14 @@ from ..models import Recording, Run, Script, now_iso
 MAX_LIMIT = 500
 _SUFFIX = ".json"
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+# ---------------------------------------------------------------- 回收站
+# 软删除 = 把脚本文件移动到 <scripts_dir>/.trash/<id>.json，记录 _deleted_at；
+# 30 天后由 purge_expired_trash() 真正删除。恢复时同 id 移回 active 目录。
+TRASH_DIRNAME = ".trash"
+TRASH_RETENTION_DAYS = 30
+_DELETED_AT_KEY = "_deleted_at"
+
 
 
 # ---------------------------------------------------------------- 文件存储
@@ -57,13 +66,16 @@ def _read_record(path: Path) -> dict[str, Any] | None:
     return raw
 
 
-def _write_record(record: dict[str, Any]) -> Path:
-    path = _script_path(str(record["id"]))
+def _atomic_write_json(path: Path, record: dict[str, Any]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, path)
     return path
+
+
+def _write_record(record: dict[str, Any]) -> Path:
+    return _atomic_write_json(_script_path(str(record["id"])), record)
 
 
 def _records() -> list[dict[str, Any]]:
@@ -105,6 +117,91 @@ def exists(script_id: str) -> bool:
         return _script_path(script_id).is_file()
     except ApiError:
         return False
+
+
+# ---------------------------------------------------------------- 回收站实现
+def _trash_dir() -> Path:
+    return config.scripts_dir() / TRASH_DIRNAME
+
+
+def _trash_path(script_id: str) -> Path:
+    sid = str(script_id)
+    if not _ID_RE.match(sid):
+        raise not_found("script", script_id)
+    return _trash_dir() / f"{sid}{_SUFFIX}"
+
+
+def trash_exists(script_id: str) -> bool:
+    try:
+        return _trash_path(script_id).is_file()
+    except ApiError:
+        return False
+
+
+def _read_trash_record(script_id: str) -> dict[str, Any] | None:
+    path = _trash_path(script_id)
+    if not path.is_file():
+        return None
+    return _read_record(path)
+
+
+def _parse_iso(value: Any) -> datetime | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _trash_deleted_at(record: dict[str, Any], path: Path) -> str:
+    raw = record.get(_DELETED_AT_KEY)
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    # 极端情况（手工拷进回收站）用文件 mtime 兜底，保证 30 天清理有基准。
+    return datetime.fromtimestamp(path.stat().st_mtime, UTC).isoformat(timespec="milliseconds")
+
+
+def _purge_at(deleted_at: str) -> str | None:
+    parsed = _parse_iso(deleted_at)
+    if parsed is None:
+        return None
+    return (parsed + timedelta(days=TRASH_RETENTION_DAYS)).isoformat(timespec="milliseconds")
+
+
+def _trash_items() -> list[dict[str, Any]]:
+    """回收站里的脚本（按删除时间倒序，带 deleted_at/purge_at）。"""
+    entries: list[dict[str, Any]] = []
+    directory = _trash_dir()
+    if not directory.is_dir():
+        return entries
+    for path in sorted(directory.glob(f"*{_SUFFIX}")):
+        record = _read_record(path)
+        if record is None:
+            continue
+        deleted_at = _trash_deleted_at(record, path)
+        item = _record_to_dict(record)
+        item["deleted_at"] = deleted_at
+        item["purge_at"] = _purge_at(deleted_at)
+        entries.append(item)
+    entries.sort(key=lambda item: str(item.get("deleted_at") or ""), reverse=True)
+    return entries
+
+
+def list_trash(session: Session, limit: int = 50, offset: int = 0) -> dict[str, Any]:
+    """GET /api/scripts/trash：先清理过期的，再返回回收站列表。"""
+    purge_expired_trash(session)
+    limit = max(1, min(int(limit), MAX_LIMIT))
+    offset = max(0, int(offset))
+    entries = _trash_items()
+    total = len(entries)
+    page = entries[offset : offset + limit]
+    last_runs = _last_runs(session, [str(item["id"]) for item in page])
+    for item in page:
+        item["last_run"] = last_runs.get(str(item["id"]))
+    return {"items": page, "total": total, "retention_days": TRASH_RETENTION_DAYS}
 
 
 def read_record(script_id: str) -> dict[str, Any]:
@@ -439,12 +536,25 @@ def sub_script_references(
     script_id: str,
     *,
     ignore_script_ids: set[str] | None = None,
+    include_trash: bool = False,
 ) -> list[dict[str, Any]]:
-    """找出哪些脚本节点引用了指定子脚本；ignore 用于批量删除时忽略同批脚本。"""
+    """找出哪些脚本节点引用了指定子脚本；ignore 用于批量删除时忽略同批脚本。
+
+    include_trash=True 时把回收站里的脚本也算进来：永久删除一个仍被回收站脚本
+    引用的子脚本，会让「恢复父脚本」产生悬空引用，所以 purge 要连回收站一起查。
+    """
     target = str(script_id)
     ignore = {str(item) for item in (ignore_script_ids or set())}
     refs: list[dict[str, Any]] = []
-    for record in _records():
+    records = list(_records())
+    if include_trash:
+        directory = _trash_dir()
+        if directory.is_dir():
+            for path in sorted(directory.glob(f"*{_SUFFIX}")):
+                record = _read_record(path)
+                if record is not None:
+                    records.append(record)
+    for record in records:
         owner_id = str(record.get("id") or "")
         if not owner_id or owner_id == target or owner_id in ignore:
             continue
@@ -511,30 +621,140 @@ def missing_sub_script_references(script_id: str) -> list[dict[str, Any]]:
     return missing
 
 
+def _check_deletable_references(
+    script_id: str,
+    *,
+    ignore_references: set[str] | None = None,
+    include_trash: bool = False,
+) -> None:
+    refs = sub_script_references(
+        script_id,
+        ignore_script_ids=ignore_references,
+        include_trash=include_trash,
+    )
+    if not refs:
+        return
+    names = "、".join(f"{item['script_name']}（节点 {item['step_id']}）" for item in refs[:5])
+    more = f" 等 {len(refs)} 处" if len(refs) > 5 else ""
+    raise ApiError(
+        "CONFLICT",
+        f"脚本被其他脚本引用，不能删除：{names}{more}",
+        {"references": refs},
+    )
+
+
 def delete_script(
     session: Session,
     script_id: str,
     *,
     ignore_references: set[str] | None = None,
-) -> None:
+) -> dict[str, Any]:
+    """软删除：脚本文件移入 .trash，30 天内可恢复。
+
+    录制关联（recordings.script_id）先保留，恢复后继续可用；真正 purge 时才清空。
+    """
     record = read_record(script_id)
-    refs = sub_script_references(str(record["id"]), ignore_script_ids=ignore_references)
-    if refs:
-        names = "、".join(f"{item['script_name']}（节点 {item['step_id']}）" for item in refs[:5])
-        more = f" 等 {len(refs)} 处" if len(refs) > 5 else ""
+    _check_deletable_references(str(record["id"]), ignore_references=ignore_references)
+    deleted_at = now_iso()
+    trash_record = {**record, _DELETED_AT_KEY: deleted_at}
+    _atomic_write_json(_trash_path(str(record["id"])), trash_record)
+    _script_path(str(record["id"])).unlink(missing_ok=True)
+    session.flush()
+    return {
+        "ok": True,
+        "id": str(record["id"]),
+        "deleted_at": deleted_at,
+        "purge_at": _purge_at(deleted_at),
+    }
+
+
+def restore_script(session: Session, script_id: str) -> dict[str, Any]:
+    """从回收站恢复：同 id 移回 active 目录；active 已存在则 409。"""
+    record = _read_trash_record(script_id)
+    if record is None:
+        raise not_found("script", script_id)
+    if _script_path(script_id).is_file():
         raise ApiError(
             "CONFLICT",
-            f"脚本被其他脚本引用，不能删除：{names}{more}",
-            {"references": refs},
+            "脚本已存在，不能从回收站恢复",
+            {"id": str(script_id)},
         )
-    _script_path(str(record["id"])).unlink(missing_ok=True)
-    # 录制只是软关联：删除脚本清空指向它的 recording.script_id，保留录制与事件本身
+    restored = {key: value for key, value in record.items() if key != _DELETED_AT_KEY}
+    restored["updated_at"] = now_iso()
+    _write_record(restored)
+    _trash_path(script_id).unlink(missing_ok=True)
+    session.flush()
+    return _record_to_dict(restored, _last_runs(session, [str(restored["id"])]).get(str(restored["id"])))
+
+
+def purge_script(
+    session: Session,
+    script_id: str,
+    *,
+    ignore_references: set[str] | None = None,
+) -> dict[str, Any]:
+    """永久删除回收站里的脚本；仍被 active 脚本引用 → 409。"""
+    record = _read_trash_record(script_id)
+    if record is None:
+        raise not_found("script", script_id)
+    _check_deletable_references(
+        str(record["id"]),
+        ignore_references=ignore_references,
+        include_trash=True,
+    )
+    _trash_path(script_id).unlink(missing_ok=True)
+    # 回收站里的脚本永久删除后，才清空录制的软关联
     session.execute(
         update(Recording)
         .where(Recording.script_id == str(script_id))
         .values(script_id=None)
     )
     session.flush()
+    return {"ok": True, "id": str(script_id)}
+
+
+def empty_trash(session: Session) -> dict[str, Any]:
+    """清空回收站：被 active 脚本引用的条目跳过并放进 failed，不中断整批。"""
+    purged = 0
+    failed: list[dict[str, Any]] = []
+    paths = sorted(_trash_dir().glob(f"*{_SUFFIX}")) if _trash_dir().is_dir() else []
+    trash_ids = {path.stem for path in paths}
+    for path in paths:
+        script_id = path.stem
+        try:
+            # 「清空回收站」= 整批一起永久删除：回收站内部的互相引用不阻塞。
+            purge_script(session, script_id, ignore_references=trash_ids)
+        except ApiError as exc:
+            failed.append({"id": script_id, "code": exc.code, "message": exc.message})
+        else:
+            purged += 1
+    return {"purged": purged, "failed": failed}
+
+
+def purge_expired_trash(session: Session) -> int:
+    """清理超过 30 天的回收站条目；被引用的条目保留并告警，不影响启动。"""
+    directory = _trash_dir()
+    if not directory.is_dir():
+        return 0
+    now = datetime.now(UTC)
+    purged = 0
+    for path in sorted(directory.glob(f"*{_SUFFIX}")):
+        record = _read_record(path)
+        if record is None:
+            continue
+        deleted_at = _trash_deleted_at(record, path)
+        parsed = _parse_iso(deleted_at)
+        if parsed is None or parsed + timedelta(days=TRASH_RETENTION_DAYS) > now:
+            continue
+        try:
+            purge_script(session, path.stem)
+        except ApiError as exc:
+            logger.warning("skip purging referenced trashed script %s: %s", path.stem, exc.message)
+        except Exception:  # noqa: BLE001 - 启动清理失败不能阻塞服务
+            logger.exception("failed to purge expired trashed script %s", path.stem)
+        else:
+            purged += 1
+    return purged
 
 
 def duplicate_script(session: Session, script_id: str, name: str | None = None) -> dict[str, Any]:
