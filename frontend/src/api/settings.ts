@@ -119,10 +119,20 @@ export function useHealth(options: { enabled?: MaybeRefOrGetter<boolean> } = {})
 
 // ---------------------------------------------------------------- 维护
 
+/** GET /maintenance/stats 的实际字段（types/api 的公共类型之后再补；这里本地扩展保证新字段可用）。 */
+export type MaintenanceStatsDetail = MaintenanceStats & {
+  /** 镜像诊断日志（data/diag）。 */
+  diag_size: number
+  /** autotest.log 轮转文件总大小。 */
+  log_size: number
+  /** 数据目录未归类杂项。 */
+  other_size: number
+}
+
 export function useMaintenanceStats(options: { enabled?: MaybeRefOrGetter<boolean> } = {}) {
   return useQuery({
     queryKey: settingsKeys.maintenance,
-    queryFn: ({ signal }) => get<MaintenanceStats>('/maintenance/stats', { signal }),
+    queryFn: ({ signal }) => get<MaintenanceStatsDetail>('/maintenance/stats', { signal }),
     enabled: computed(() => toValue(options.enabled ?? true)),
     retry: false,
     staleTime: 5000,
@@ -212,6 +222,60 @@ export function useBulkDeleteRunsForMaintenance() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: runKeys.all })
       void queryClient.invalidateQueries({ queryKey: settingsKeys.maintenance })
+    },
+  })
+}
+
+// ---------------------------------------------------------------- 多选一键清理
+// POST /maintenance/cleanup-selected：items 多选，逐项执行/估算，单项失败不影响其他项。
+
+export type CleanupItemId =
+  | 'expired_runs'
+  | 'orphan_files'
+  | 'vacuum'
+  | 'diag_logs'
+  | 'runtime_log'
+  | 'script_trash'
+
+export interface CleanupSelectedPayload {
+  items: CleanupItemId[]
+  retention_days?: number
+  dry_run?: boolean
+}
+
+export interface CleanupSelectedItemResult {
+  item: CleanupItemId
+  ok: boolean
+  freed_bytes: number
+  /** 各科目明细字段不同（runs_deleted / files / before_bytes…），由 lib 负责文案化。 */
+  detail: Record<string, unknown>
+}
+
+export interface CleanupSelectedFailure {
+  item: string
+  code: string
+  message: string
+}
+
+export interface CleanupSelectedResult {
+  dry_run: boolean
+  retention_days: number
+  items: CleanupSelectedItemResult[]
+  failed: CleanupSelectedFailure[]
+  freed_bytes: number
+  /** dry_run 时等于逐项估算和；真清理时为 0。 */
+  estimated_bytes: number
+}
+
+/** 多选一键清理：dry_run 只估算；成功后失效维护统计与健康缓存。 */
+export function useCleanupSelected() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (payload: CleanupSelectedPayload) =>
+      post<CleanupSelectedResult>('/maintenance/cleanup-selected', payload),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: settingsKeys.maintenance })
+      void queryClient.invalidateQueries({ queryKey: settingsKeys.health })
     },
   })
 }

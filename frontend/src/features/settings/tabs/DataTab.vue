@@ -1,8 +1,7 @@
 <script setup lang="ts">
-// 设置 → 数据与危险区：数据位置、保留策略、存储统计、危险操作（二次确认）。
-// 清理复用现有 POST /api/maintenance/cleanup（按保留天数删旧运行/产物/报告）；
-// 清空运行记录复用 GET /runs + POST /runs/bulk-delete；恢复默认复用 POST /api/settings/reset。
-// 全部为前端编排，不新增后端接口。
+// 设置 → 数据与危险区：数据位置、保留策略、存储统计（科目 + 占比）、清理中心（多选一键清理）。
+// 清理统一走 POST /api/maintenance/cleanup-selected（dry_run 预览 / 真清理），
+// 高风险操作（清除全部运行记录、恢复默认设置）保持独立二次确认。
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { computed, ref, watch } from 'vue'
 
@@ -10,21 +9,31 @@ import { describeApiError } from '@/api/client'
 import {
   fetchRunIds,
   useBulkDeleteRunsForMaintenance,
-  useCleanup,
+  useCleanupSelected,
   useHealth,
   useMaintenanceStats,
-  useOrphanCleanup,
-  useVacuumDatabase,
-  type OrphanCleanupResult,
+  type CleanupItemId,
+  type CleanupSelectedResult,
 } from '@/api/settings'
 import { copyText } from '@/lib/clipboard'
 import { formatBytes, formatDateTime } from '@/lib/format'
 import Notice from '@/components/Notice.vue'
 import SignalIcon from '@/components/SignalIcon.vue'
+import StatusTag from '@/components/StatusTag.vue'
 
 import PrefRow from '../PrefRow.vue'
 import SettingField from '../SettingField.vue'
 import SettingsSection from '../SettingsSection.vue'
+import {
+  buildStorageBreakdown,
+  cleanupConfirmText,
+  CLEANUP_ITEMS,
+  describeCleanupResult,
+  estimateNote,
+  estimateOf,
+  summarizeSelection,
+  type CleanupRisk,
+} from '../lib/cleanupPlan'
 import { useSettingsDraftContext } from '../useSettingsDraft'
 
 const {
@@ -42,16 +51,11 @@ const healthQuery = useHealth()
 const health = healthQuery.data
 const statsQuery = useMaintenanceStats()
 const stats = statsQuery.data
-const cleanupMutation = useCleanup()
-const cleanupResult = cleanupMutation.data
+const cleanupSelected = useCleanupSelected()
 const bulkDeleteMutation = useBulkDeleteRunsForMaintenance()
-const orphanMutation = useOrphanCleanup()
-const vacuumMutation = useVacuumDatabase()
-const orphanResult = ref<OrphanCleanupResult | null>(null)
 
+// 过期清理的保留天数：默认跟随已保存设置，可在清理中心临时调整。
 const retentionDays = ref<number | undefined>(undefined)
-const dryRun = ref(true)
-
 watch(
   () => stats.value,
   (data) => {
@@ -60,103 +64,84 @@ watch(
   { immediate: true },
 )
 
-const CLEANUP_LABELS: Record<string, string> = {
-  dry_run: '演练',
-  retention_days: '保留天数',
-  cutoff: '截止时间',
-  runs_matched: '命中运行',
-  runs_deleted: '删除运行',
-  artifacts_matched: '命中产物',
-  artifacts_deleted: '删除产物',
-  files_deleted: '删除文件',
-  freed_bytes: '释放空间',
-}
+const breakdown = computed(() => (stats.value ? buildStorageBreakdown(stats.value) : null))
 
-const cleanupSummary = computed(() => {
-  const data = cleanupResult.value
-  if (!data) return ''
-  const parts: string[] = []
-  for (const [key, label] of Object.entries(CLEANUP_LABELS)) {
-    const value = data[key]
-    if (value === undefined || value === null) continue
-    const text = key === 'freed_bytes' && typeof value === 'number' ? formatBytes(value) : String(value)
-    parts.push(`${label} ${text}`)
-  }
-  return parts.join(' · ')
+// ---- 清理中心：多选科目 ----
+const selectedItems = ref<CleanupItemId[]>([])
+const summary = computed(() => summarizeSelection(selectedItems.value, stats.value))
+const allSelected = computed(() => selectedItems.value.length === CLEANUP_ITEMS.length)
+const previewPending = ref(false)
+const runPending = ref(false)
+const cleanupResult = ref<CleanupSelectedResult | null>(null)
+const resultRows = computed(() => (cleanupResult.value ? describeCleanupResult(cleanupResult.value) : []))
+const failedRows = computed(() => resultRows.value.filter((row) => !row.ok))
+const resultHeadline = computed(() => {
+  const result = cleanupResult.value
+  if (!result) return ''
+  return result.dry_run
+    ? `预览结果 · 预计释放 ${formatBytes(result.freed_bytes)}（未删除任何数据）`
+    : `清理完成 · 已释放 ${formatBytes(result.freed_bytes)}`
 })
 
-async function runCleanup(): Promise<void> {
-  if (!dryRun.value) {
-    const days = retentionDays.value ?? stats.value?.retention_days ?? 30
-    try {
-      await ElMessageBox.confirm(
-        `将永久删除早于 ${days} 天、状态已结束的运行记录、产物文件与报告（当前共 ${
-          stats.value?.runs ?? 0
-        } 条运行、${stats.value?.artifacts ?? 0} 个产物）。脚本、设置与运行中的任务不受影响，此操作不可撤销。`,
-        '清理过期运行与产物',
-        { type: 'warning', confirmButtonText: '清理', cancelButtonText: '取消' },
-      )
-    } catch {
-      return
-    }
-  }
-  try {
-    await cleanupMutation.mutateAsync({ retention_days: retentionDays.value, dry_run: dryRun.value })
-    if (dryRun.value) ElMessage.success('演练完成（未删除任何数据）')
-    else ElMessage.success('清理完成')
-  } catch {
-    // 全局错误提示
-  }
+function isSelected(id: CleanupItemId): boolean {
+  return selectedItems.value.includes(id)
 }
 
-const orphanSummary = computed(() => {
-  const data = orphanResult.value
-  if (!data) return ''
-  return [
-    `报告 ${data.report_files} 个 / ${formatBytes(data.report_bytes)}`,
-    `产物 ${data.artifact_files} 个 / ${formatBytes(data.artifact_bytes)}`,
-    `预计释放 ${formatBytes(data.freed_bytes)}`,
-    data.dry_run ? '（预览，未删除）' : `（已删除，含失效记录 ${data.report_rows + data.artifact_rows} 条）`,
-  ].join(' · ')
-})
-
-async function runOrphanCleanup(dryRun: boolean): Promise<void> {
-  if (!dryRun) {
-    try {
-      await ElMessageBox.confirm(
-        '将永久删除数据库已没有引用的报告 / 产物文件（历史删除运行记录遗留）。仍被任何运行记录引用的文件不会被删除。',
-        '清理无主文件',
-        { type: 'warning', confirmButtonText: '清理', cancelButtonText: '取消' },
-      )
-    } catch {
-      return
-    }
-  }
-  try {
-    orphanResult.value = await orphanMutation.mutateAsync(dryRun)
-    ElMessage.success(dryRun ? '预览完成（未删除任何文件）' : '无主文件已清理')
-  } catch {
-    // 全局错误提示
-  }
+function toggleItem(id: CleanupItemId, checked: boolean): void {
+  selectedItems.value = checked
+    ? [...new Set([...selectedItems.value, id])]
+    : selectedItems.value.filter((item) => item !== id)
 }
 
-async function runVacuum(): Promise<void> {
-  const free = stats.value?.db_free_bytes
-  try {
-    await ElMessageBox.confirm(
-      `整理数据库会 checkpoint WAL 并 VACUUM，回收约 ${formatBytes(free ?? 0)} 空闲空间；期间后端会短暂不可用，不要在其他页面执行运行/保存。`,
-      '整理数据库',
-      { type: 'warning', confirmButtonText: '开始整理', cancelButtonText: '取消' },
-    )
-  } catch {
+function toggleAll(): void {
+  selectedItems.value = allSelected.value ? [] : CLEANUP_ITEMS.map((item) => item.id)
+}
+
+function riskTone(risk: CleanupRisk): 'green' | 'amber' | 'red' {
+  if (risk === 'danger') return 'red'
+  if (risk === 'caution') return 'amber'
+  return 'green'
+}
+
+function clearResult(): void {
+  cleanupResult.value = null
+}
+
+async function runSelected(dryRun: boolean): Promise<void> {
+  if (selectedItems.value.length === 0) {
+    ElMessage.info('先选择要清理的科目')
     return
   }
+  if (!dryRun) {
+    try {
+      await ElMessageBox.confirm(cleanupConfirmText(selectedItems.value, stats.value), '清理选中项', {
+        type: 'warning',
+        confirmButtonText: '清理',
+        cancelButtonText: '取消',
+      })
+    } catch {
+      return
+    }
+  }
+  const pending = dryRun ? previewPending : runPending
+  pending.value = true
   try {
-    const result = await vacuumMutation.mutateAsync()
-    ElMessage.success(`数据库整理完成，释放 ${formatBytes(result.freed_bytes)}`)
-    await statsQuery.refetch()
-  } catch {
-    // 全局错误提示
+    const result = await cleanupSelected.mutateAsync({
+      items: [...selectedItems.value],
+      retention_days: retentionDays.value,
+      dry_run: dryRun,
+    })
+    cleanupResult.value = result
+    if (dryRun) {
+      ElMessage.success(`预览完成：预计释放 ${formatBytes(result.freed_bytes)}（未删除任何数据）`)
+    } else {
+      ElMessage.success(`清理完成：释放 ${formatBytes(result.freed_bytes)}`)
+      await statsQuery.refetch()
+    }
+  } catch (error) {
+    ElMessage.error(describeApiError(error))
+  } finally {
+    pending.value = false
   }
 }
 
@@ -167,7 +152,7 @@ async function copyPath(path: string | null | undefined): Promise<void> {
   else ElMessage.warning('复制失败，请手动选择路径')
 }
 
-// ---- 清除全部运行记录（危险）：分页取终态运行，再复用 POST /runs/bulk-delete（≤200/次）。
+// ---- 清除全部运行记录（独立高风险）：分页取终态运行，再复用 POST /runs/bulk-delete（≤200/次）。
 const TERMINAL_RUN_STATUSES: ReadonlySet<string> = new Set([
   'succeeded',
   'partial',
@@ -202,7 +187,7 @@ async function clearAllRuns(): Promise<void> {
   try {
     const { ids, truncated } = await fetchTerminalRunIds()
     if (truncated) {
-      ElMessage.warning('运行记录超过 1 万条，请先用「清理过期运行与产物」按保留天数清理，再重试')
+      ElMessage.warning('运行记录超过 1 万条，请先用「过期运行与产物」按保留天数清理，再重试')
       return
     }
     if (ids.length === 0) {
@@ -301,7 +286,11 @@ async function clearAllRuns(): Promise<void> {
       />
     </SettingsSection>
 
-    <SettingsSection title="存储统计" desc="数据库 / 产物 / 报告 / 目录的实际占用，只读。">
+    <!-- ============================================================ 存储统计（按科目） -->
+    <SettingsSection
+      title="存储统计"
+      desc="按科目统计实际磁盘占用；占比相对「数据目录 + 脚本目录」总占用。"
+    >
       <template #actions>
         <el-button size="small" :loading="statsQuery.isFetching.value" @click="statsQuery.refetch()">
           <SignalIcon name="refresh" :size="12" />
@@ -309,130 +298,161 @@ async function clearAllRuns(): Promise<void> {
         </el-button>
       </template>
 
-      <el-skeleton v-if="statsQuery.isLoading.value" :rows="4" animated />
+      <el-skeleton v-if="statsQuery.isLoading.value" :rows="5" animated />
       <Notice v-else-if="statsQuery.isError.value" severity="warning" title="统计加载失败">
         {{ describeApiError(statsQuery.error.value) }}
       </Notice>
-      <div v-else-if="stats" class="kv-grid stats-grid">
-        <div class="kv">
-          <span>运行记录体积</span><strong>{{ formatBytes(stats.db_size) }}</strong>
+      <template v-else-if="stats && breakdown">
+        <div class="storage-list">
+          <div v-for="row in breakdown.rows" :key="row.id" class="storage-row">
+            <div class="storage-main">
+              <span class="storage-label">{{ row.label }}</span>
+              <span v-if="row.note" class="storage-note">{{ row.note }}</span>
+            </div>
+            <div class="storage-bar" aria-hidden="true">
+              <span :style="{ width: `${Math.min(100, row.percent)}%` }" />
+            </div>
+            <div class="storage-metrics">
+              <span class="storage-percent">{{ row.percent.toFixed(1) }}%</span>
+              <strong class="storage-size">{{ formatBytes(row.size) }}</strong>
+            </div>
+          </div>
+          <div class="storage-row storage-total">
+            <div class="storage-main">
+              <span class="storage-label">总计</span>
+              <span class="storage-note">数据目录 + 脚本目录</span>
+            </div>
+            <div class="storage-bar" aria-hidden="true"><span style="width: 100%" /></div>
+            <div class="storage-metrics">
+              <span class="storage-percent">100%</span>
+              <strong class="storage-size">{{ formatBytes(breakdown.total) }}</strong>
+            </div>
+          </div>
         </div>
-        <div class="kv">
-          <span>产物总大小</span><strong>{{ formatBytes(stats.artifacts_size) }}</strong>
+        <div class="storage-meta">
+          <span>运行记录 {{ stats.runs }}</span>
+          <span>产物 {{ stats.artifacts }}</span>
+          <span>最早记录 {{ formatDateTime(stats.oldest_run_at) }}</span>
+          <span>保留 {{ stats.retention_days }} 天</span>
         </div>
-        <div class="kv">
-          <span>运行记录</span><strong>{{ stats.runs }}</strong>
-        </div>
-        <div class="kv">
-          <span>产物数量</span><strong>{{ stats.artifacts }}</strong>
-        </div>
-        <div class="kv">
-          <span>可回收空间</span>
-          <strong :title="'SQLite freelist 空闲页，可随数据库整理释放'">
-            {{ stats.db_free_bytes === undefined ? '—' : formatBytes(stats.db_free_bytes) }}
-          </strong>
-        </div>
-        <div class="kv">
-          <span>报告体积</span>
-          <strong>{{ stats.reports_size === undefined ? '—' : formatBytes(stats.reports_size) }}</strong>
-        </div>
-        <div class="kv">
-          <span>数据目录总占用</span>
-          <strong>{{ stats.data_dir_size === undefined ? '—' : formatBytes(stats.data_dir_size) }}</strong>
-        </div>
-        <div class="kv">
-          <span>脚本目录占用</span>
-          <strong>
-            {{ stats.scripts_dir_size === undefined ? '—' : formatBytes(stats.scripts_dir_size) }}
-            <template v-if="stats.trash_scripts"> · 回收站 {{ stats.trash_scripts }} 个</template>
-          </strong>
-        </div>
-        <div class="kv">
-          <span>最早记录</span><strong>{{ formatDateTime(stats.oldest_run_at) }}</strong>
-        </div>
-        <div class="kv">
-          <span>运行保留天数</span><strong>{{ stats.retention_days }}</strong>
-        </div>
-      </div>
+      </template>
     </SettingsSection>
 
-    <SettingsSection title="危险操作" desc="这些操作不可撤销，请确认影响范围后执行。" tone="danger">
-      <PrefRow
-        label="清理过期运行与产物"
-        hint="按保留天数删除已结束的运行、产物与报告；脚本与设置不受影响，运行中的任务不会被删除。"
-        :control-width="360"
-      >
-        <div class="danger-controls">
-          <el-input-number
-            v-model="retentionDays"
-            size="small"
-            :min="1"
-            :max="3650"
-            controls-position="right"
-            class="danger-days"
-            aria-label="清理保留天数（天）"
+    <!-- ============================================================ 清理中心（多选一键） -->
+    <SettingsSection
+      title="清理中心"
+      desc="多选要清理的科目，先预览再一键清理；单项失败不影响其他项。"
+      tone="danger"
+    >
+      <template #actions>
+        <el-button size="small" @click="toggleAll">{{ allSelected ? '清空选择' : '全选' }}</el-button>
+      </template>
+
+      <div class="cleanup-list">
+        <div
+          v-for="item in CLEANUP_ITEMS"
+          :key="item.id"
+          :class="['cleanup-item', { selected: isSelected(item.id) }]"
+        >
+          <el-checkbox
+            :model-value="isSelected(item.id)"
+            :aria-label="`选择 ${item.label}`"
+            @update:model-value="toggleItem(item.id, Boolean($event))"
           />
-          <span class="hint">天</span>
-          <el-checkbox v-model="dryRun" size="small">仅演练</el-checkbox>
-          <el-button
-            :type="dryRun ? 'default' : 'danger'"
-            size="small"
-            :loading="cleanupMutation.isPending.value"
-            @click="runCleanup"
-          >
-            {{ dryRun ? '演练清理' : '清理' }}
-          </el-button>
+          <div class="cleanup-main">
+            <div class="cleanup-title">
+              <span>{{ item.label }}</span>
+              <StatusTag :tone="riskTone(item.risk)">{{ item.riskLabel }}</StatusTag>
+            </div>
+            <p class="cleanup-desc">{{ item.desc }}</p>
+            <!-- 过期运行需要保留天数：嵌在科目行内，避免再开一个输入框 -->
+            <div v-if="item.id === 'expired_runs'" class="cleanup-retention" @click.stop>
+              <span class="hint">保留</span>
+              <el-input-number
+                v-model="retentionDays"
+                size="small"
+                :min="1"
+                :max="3650"
+                controls-position="right"
+                class="cleanup-days"
+                aria-label="清理保留天数（天）"
+              />
+              <span class="hint">天内的数据；更早的已结束运行会被删除</span>
+            </div>
+          </div>
+          <div class="cleanup-estimate">
+            <template v-if="estimateOf(item.id, stats) !== null">
+              <span class="cleanup-estimate-label">可释放</span>
+              <strong>{{ formatBytes(estimateOf(item.id, stats) ?? 0) }}</strong>
+            </template>
+            <template v-else>
+              <span class="cleanup-estimate-label">{{ estimateNote(item.id, stats) }}</span>
+            </template>
+          </div>
         </div>
-      </PrefRow>
+      </div>
 
-      <Notice v-if="cleanupSummary" severity="info" variant="compact" class="cleanup-result">
-        {{ cleanupSummary }}
-      </Notice>
-
-      <PrefRow
-        label="清理无主文件"
-        hint="扫描 reports/ 与 artifacts/ 中数据库已没有引用的文件（历史删除运行记录遗留的孤儿报告/产物），仍被引用的文件不会动。"
-      >
-        <div class="danger-controls">
-          <el-button size="small" :loading="orphanMutation.isPending.value" @click="runOrphanCleanup(true)">
+      <div class="cleanup-footer">
+        <div class="cleanup-footer-summary">
+          <strong>已选 {{ summary.count }} 项</strong>
+          <span class="cleanup-footer-text">· {{ summary.text }}</span>
+        </div>
+        <div class="cleanup-footer-actions">
+          <el-button
+            size="small"
+            :disabled="summary.count === 0"
+            :loading="previewPending"
+            @click="runSelected(true)"
+          >
             预览
           </el-button>
           <el-button
             type="danger"
             size="small"
-            :loading="orphanMutation.isPending.value"
-            @click="runOrphanCleanup(false)"
+            :disabled="summary.count === 0"
+            :loading="runPending"
+            @click="runSelected(false)"
           >
-            清理
+            清理选中项
           </el-button>
         </div>
-      </PrefRow>
+      </div>
 
-      <Notice v-if="orphanSummary && orphanResult" severity="info" variant="compact" class="cleanup-result">
-        {{ orphanSummary }}
-      </Notice>
+      <div v-if="cleanupResult" class="cleanup-result-panel">
+        <div class="cleanup-result-head">
+          <strong>{{ resultHeadline }}</strong>
+          <el-button text size="small" @click="clearResult">收起</el-button>
+        </div>
+        <div
+          v-for="row in resultRows"
+          :key="row.item"
+          :class="['cleanup-result-row', { failed: !row.ok }]"
+        >
+          <span class="cleanup-result-label">{{ row.label }}</span>
+          <span class="cleanup-result-text">{{ row.text }}</span>
+          <span class="cleanup-result-freed">{{ row.ok ? formatBytes(row.freedBytes) : '失败' }}</span>
+        </div>
+        <Notice v-if="failedRows.length > 0" severity="warning" variant="compact" class="cleanup-failed">
+          有 {{ failedRows.length }} 项失败：{{ failedRows.map((row) => row.label).join('、') }}
+          （可能正被占用或数据库正忙，可稍后重试）。
+        </Notice>
+      </div>
+
+      <div class="cleanup-subhead">高风险操作（不参与多选，需单独确认）</div>
 
       <PrefRow
-        label="整理数据库"
-        hint="checkpoint WAL + VACUUM，回收 SQLite 空闲页与 WAL 体积；会短暂锁库。"
+        label="清除全部运行记录与产物"
+        hint="永久删除全部已结束的运行及其截图 / 录屏 / 日志 / 报告；脚本与设置不受影响，进行中的运行不会被删除。"
       >
-        <el-button
-          type="danger"
-          size="small"
-          :loading="vacuumMutation.isPending.value"
-          @click="runVacuum"
-        >
-          整理
-        </el-button>
-      </PrefRow>
-
-      <PrefRow label="清除全部运行记录与产物" hint="永久删除全部已结束的运行及其截图 / 录屏 / 日志 / 报告；脚本与设置不受影响，进行中的运行不会被删除。">
         <el-button type="danger" size="small" :loading="clearingRuns" @click="clearAllRuns">
           清除全部
         </el-button>
       </PrefRow>
 
-      <PrefRow label="恢复默认设置" hint="清空配置文件里的覆盖值，所有设置回到代码默认值；脚本、运行记录与产物不受影响。">
+      <PrefRow
+        label="恢复默认设置"
+        hint="清空配置文件里的覆盖值，所有设置回到代码默认值；脚本、运行记录与产物不受影响。"
+      >
         <el-button type="danger" size="small" :loading="resetPending" @click="resetSettings">
           恢复默认
         </el-button>
@@ -442,10 +462,6 @@ async function clearAllRuns(): Promise<void> {
 </template>
 
 <style scoped>
-.stats-grid {
-  padding: 8px 0;
-}
-
 .settings-note {
   padding: 8px 0;
   border-top: 1px solid var(--line-soft);
@@ -454,26 +470,306 @@ async function clearAllRuns(): Promise<void> {
   line-height: 1.5;
 }
 
-.danger-controls {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
-  flex-wrap: wrap;
-  width: 100%;
+/* ---------------------------------------------------------------- 存储统计 */
+.storage-list {
+  padding: 4px 0;
 }
 
-.danger-controls .hint {
+.storage-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(90px, 1.2fr) 128px;
+  gap: 14px;
+  align-items: center;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.storage-row:last-child {
+  border-bottom: 0;
+}
+
+.storage-main {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.storage-label {
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.storage-note {
+  color: var(--muted-2);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+.storage-bar {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--surface-2);
+}
+
+.storage-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.storage-metrics {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.storage-percent {
+  width: 40px;
+  color: var(--muted-2);
+  font-size: 10.5px;
+  text-align: right;
+}
+
+.storage-size {
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.storage-total {
+  padding-top: 9px;
+  border-top: 1px solid var(--line);
+}
+
+.storage-total .storage-label {
+  font-weight: 600;
+}
+
+.storage-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  padding: 8px 0 2px;
+  border-top: 1px solid var(--line-soft);
+  color: var(--muted-2);
   font-size: 10.5px;
 }
 
-.danger-days {
-  width: 96px;
-  flex: none;
+/* ---------------------------------------------------------------- 清理中心 */
+.cleanup-list {
+  padding: 2px 0;
 }
 
+.cleanup-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 132px;
+  gap: 10px;
+  align-items: start;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
 
-.cleanup-result {
-  margin: 8px 0;
+.cleanup-item.selected {
+  background: var(--surface-2);
+}
+
+.cleanup-item > :first-child {
+  margin-top: 1px;
+}
+
+.cleanup-main {
+  min-width: 0;
+}
+
+.cleanup-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.cleanup-desc {
+  margin: 2px 0 0;
+  color: var(--muted-2);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.cleanup-retention {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+
+.cleanup-days {
+  flex: none;
+  width: 96px;
+}
+
+.cleanup-estimate {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.cleanup-estimate-label {
+  color: var(--muted-2);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+.cleanup-estimate strong {
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+/* 底部固定汇总条：滚动到清理中心任意位置都能看到「已选 / 预计释放」与操作 */
+.cleanup-footer {
+  position: sticky;
+  bottom: calc(8px + var(--status));
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 10px 0;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+}
+
+.cleanup-footer-summary {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  color: var(--ink);
+  font-size: 11.5px;
+}
+
+.cleanup-footer-text {
+  color: var(--muted);
+}
+
+.cleanup-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.cleanup-result-panel {
+  margin: 4px 0 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+
+.cleanup-result-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--ink);
+  font-size: 11.5px;
+}
+
+.cleanup-result-row {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr) 88px;
+  gap: 10px;
+  padding: 4px 0;
+  border-top: 1px dashed var(--line-soft);
+  font-size: 11px;
+}
+
+.cleanup-result-row:first-of-type {
+  margin-top: 4px;
+}
+
+.cleanup-result-label {
+  color: var(--ink);
+}
+
+.cleanup-result-text {
+  color: var(--muted-2);
+}
+
+.cleanup-result-freed {
+  color: var(--green);
+  font-family: var(--mono);
+  text-align: right;
+}
+
+.cleanup-result-row.failed .cleanup-result-label,
+.cleanup-result-row.failed .cleanup-result-freed {
+  color: var(--red);
+}
+
+.cleanup-failed {
+  margin-top: 6px;
+}
+
+.cleanup-subhead {
+  margin-top: 4px;
+  padding: 10px 0 2px;
+  border-top: 1px solid var(--line-soft);
+  color: var(--muted-2);
+  font-size: 10.5px;
+}
+
+@media (max-width: 720px) {
+  .storage-row {
+    grid-template-columns: minmax(0, 1fr) 110px;
+    gap: 4px 12px;
+  }
+
+  .storage-row .storage-bar {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  .storage-metrics {
+    justify-content: flex-end;
+  }
+
+  .cleanup-item {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .cleanup-estimate {
+    grid-column: 2;
+    flex-direction: row;
+    align-items: baseline;
+    justify-content: flex-start;
+    gap: 6px;
+  }
+
+  .cleanup-result-row {
+    grid-template-columns: minmax(0, 1fr) 78px;
+  }
+
+  .cleanup-result-text {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
 }
 </style>
