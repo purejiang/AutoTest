@@ -7,11 +7,11 @@ import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { describeApiError, get } from '@/api/client'
-import { runKeys, useActiveRun, useRuns, useStartRun } from '@/api/runs'
+import { runKeys, useActiveRun, useRun, useRuns, useStartRun } from '@/api/runs'
 import { useScripts } from '@/api/scripts'
 import { useRootVariables } from '@/api/variables'
 import type { Device, Run, Script } from '@/types/api'
-import { isActiveRunStatus, runStatusMeta } from '@/lib/format'
+import { isActiveRunStatus, isTerminalRunStatus, runStatusMeta } from '@/lib/format'
 import {
   collectUsedVariables,
   declaredVariables,
@@ -148,6 +148,27 @@ const activeScriptName = computed(() => {
 const activeRunQuery = useActiveRun(computed(() => props.serial), {
   enabled: computed(() => !isActiveRunStatus(runStatus.value)),
 })
+
+// 兜底：监控组件只在 view === 'monitor' 时挂载，且实时状态靠 WS；一旦 WS 断线/丢终态事件
+// （或用户退回列表导致监控卸载），右侧会一直显示「运行中」，要刷新页面才恢复。
+// 这里复用同一个 run 详情查询（与 RunMonitor 共享缓存，不额外请求），轮询到终态就收尾。
+const monitorRunQuery = useRun(computed(() => runId.value ?? undefined))
+watch(
+  () => monitorRunQuery.data.value ?? null,
+  (run) => {
+    if (!run || runId.value === null || run.id !== runId.value) return
+    const status = run.status
+    if (!status) return
+    if (isTerminalRunStatus(status)) {
+      handleRunStatusChange(status)
+      return
+    }
+    if (isActiveRunStatus(status) && status !== runStatus.value) {
+      runStatus.value = status
+      emitRunningState(status)
+    }
+  },
+)
 watch(
   () => activeRunQuery.data.value?.run ?? null,
   (active) => {
@@ -246,6 +267,7 @@ async function startFromParams(overrides: Record<string, string>): Promise<void>
 }
 
 function handleRunStatusChange(status: string): void {
+  if (isTerminalRunStatus(status) && runId.value === null) return
   runStatus.value = status
   emitRunningState(status)
   if (isActiveRunStatus(status)) return

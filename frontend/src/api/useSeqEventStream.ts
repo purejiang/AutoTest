@@ -9,6 +9,9 @@ import { onScopeDispose, ref, toValue, watch, type MaybeRefOrGetter, type Ref } 
 import type { WsEventMsg, WsStateMsg } from '@/types/api'
 
 const PING_INTERVAL_MS = 20_000
+// 服务端收到 ping 会回 pong；连续 2.5 个周期没有任何消息 = 连接半死（笔记本休眠/无线断流常见），
+// 主动 close 走重连，避免状态永远停在断线前的「运行中」。
+const PONG_TIMEOUT_MS = 50_000
 const BASE_RETRY_MS = 2_000
 const MAX_RETRY_MS = 30_000
 
@@ -114,6 +117,8 @@ export function useSeqEventStream<TId extends string | number, TEvent, TStatus e
       },
     }
 
+    let lastMessageAt = Date.now()
+
     const handleMessage = (raw: string): void => {
       let message: unknown
       try {
@@ -181,9 +186,23 @@ export function useSeqEventStream<TId extends string | number, TEvent, TStatus e
         reconnectAttempt.value = 0
         connected.value = true
         error.value = null
+        lastMessageAt = Date.now()
         clearPing()
         pingTimer = window.setInterval(() => {
           if (socket && socket.readyState === WebSocket.OPEN) {
+            // 半死连接：ping 发不出去、pong 也收不到，onclose 可能永远不触发。
+            // 后台标签页的定时器会被浏览器节流（1min+），不能把节流误判成断线：
+            // 只在页面可见时检测，回到前台后的第一个 tick 再决定是否重连。
+            const visible = typeof document === 'undefined' || document.visibilityState !== 'hidden'
+            if (visible && Date.now() - lastMessageAt > PONG_TIMEOUT_MS) {
+              error.value = '实时连接无响应，正在重连…'
+              try {
+                socket.close()
+              } catch {
+                // ignore
+              }
+              return
+            }
             try {
               socket.send(JSON.stringify({ kind: 'ping' }))
             } catch {
@@ -195,6 +214,7 @@ export function useSeqEventStream<TId extends string | number, TEvent, TStatus e
 
       socket.onmessage = (incoming: MessageEvent) => {
         if (closed) return
+        lastMessageAt = Date.now()
         if (typeof incoming.data === 'string') handleMessage(incoming.data)
       }
 

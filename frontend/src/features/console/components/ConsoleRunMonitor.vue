@@ -20,6 +20,7 @@ const props = withDefaults(
 const runner = useConsoleRunner()
 const {
   runTitle,
+  runStatus,
   runStatusMeta,
   currentStepLabel,
   stepRows,
@@ -43,6 +44,8 @@ const stepsRef = ref<HTMLElement | null>(null)
 
 const percent = computed(() => Math.max(0, Math.min(100, Math.round(progressPercent.value))))
 const finished = computed(() => terminal.value && !starting.value)
+/** 已请求停止、引擎还在收尾：别继续显示「运行中」，否则像是不听使唤。 */
+const stopping = computed(() => runStatus.value === 'stopping')
 const counterText = computed(
   () =>
     `通过 ${counts.value.passed} · 失败 ${counts.value.failed}${
@@ -52,6 +55,7 @@ const counterText = computed(
 const stepLabel = computed(() => {
   if (finished.value) return terminalTitle.value
   if (paused.value) return '已暂停'
+  if (stopping.value) return '正在停止…'
   return currentStepLabel.value
 })
 
@@ -76,8 +80,11 @@ watch(currentStepKey, async () => {
   <div class="console-runmon">
     <div class="console-pane-head">
       <span class="title">运行监控</span>
-      <StatusTag :tone="finished ? runStatusMeta.tone : paused ? 'amber' : 'green'" dot>
-        {{ finished ? runStatusMeta.label : paused ? '已暂停' : '运行中' }}
+      <StatusTag
+        :tone="finished ? runStatusMeta.tone : paused || stopping ? 'amber' : 'green'"
+        dot
+      >
+        {{ finished ? runStatusMeta.label : paused ? '已暂停' : stopping ? '停止中' : '运行中' }}
       </StatusTag>
     </div>
 

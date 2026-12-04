@@ -274,4 +274,32 @@ describe('run / recording adapters', () => {
     expect(result.events.value[1]).toMatchObject({ seq: 2, kind: 'swipe', confidence: 'low' })
     scope.stop()
   })
+
+  it('closes and reconnects a half-open socket when no pong arrives', () => {
+    vi.useFakeTimers()
+    const id = ref<number | null>(7)
+    const { result, scope } = setup(() =>
+      useSeqEventStream<number, TestEvent, string>(id, {
+        maxEvents: 10,
+        terminalStatuses: new Set(['done']),
+        isValidId: (value): value is number => typeof value === 'number',
+        buildUrl: (runId) => `/ws/test/${runId}`,
+        createEvent: (message) => ({ seq: message.seq, type: message.type, payload: message.payload }),
+      }),
+    )
+    lastSocket().open()
+    lastSocket().emit({ kind: 'state', status: 'running', last_seq: 0 })
+    expect(result.status.value).toBe('running')
+
+    // 20s 后发 ping（连接还活着）
+    vi.advanceTimersByTime(20_000)
+    expect(lastSocket().sent).toContain(JSON.stringify({ kind: 'ping' }))
+
+    // 再 40s 没有任何消息 → 认为半死，主动 close 触发重连
+    vi.advanceTimersByTime(40_000)
+    expect(lastSocket().readyState).toBe(FakeWebSocket.CLOSED)
+    vi.advanceTimersByTime(2_000)
+    expect(FakeWebSocket.instances.length).toBeGreaterThan(1)
+    scope.stop()
+  })
 })

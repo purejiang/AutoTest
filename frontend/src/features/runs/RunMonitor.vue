@@ -12,6 +12,7 @@ import {
   formatDuration,
   isActiveRunStatus,
   isTerminalRunStatus,
+  resolveLiveRunStatus,
   runDurationMs,
   runStatusMeta,
   stepStatusMeta,
@@ -61,7 +62,8 @@ const { pauseMutation, resumeMutation, stopMutation, pause, resume, stop } = use
   computed(() => props.runId),
 )
 
-const liveStatus = computed(() => ws.status.value ?? run.value?.status ?? '')
+// REST 终态优先：WS 断线/丢终态时以轮询结果为准，避免一直显示「运行中」。
+const liveStatus = computed(() => resolveLiveRunStatus(ws.status.value, run.value?.status ?? null))
 const statusMeta = computed(() => runStatusMeta(liveStatus.value))
 const active = computed(() => isActiveRunStatus(liveStatus.value))
 const isPaused = computed(() => liveStatus.value === 'paused')

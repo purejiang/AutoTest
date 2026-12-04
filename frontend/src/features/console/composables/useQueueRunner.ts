@@ -15,7 +15,7 @@ import {
 } from 'vue'
 
 import { describeApiError, toApiError } from '@/api/client'
-import { useStartRun } from '@/api/runs'
+import { useActiveRun, useStartRun } from '@/api/runs'
 import type { Script } from '@/types/api'
 import { isTerminalRunStatus } from '@/lib/runStatus'
 import type { LiveStepRow } from '@/lib/runSteps'
@@ -114,6 +114,12 @@ export function useQueueRunner(options: {
   let lastSingle: SingleRunTarget | null = null
 
   const live = useLiveRun({ runId, scriptId: runScriptId })
+  // 控制台挂载时校准「后端还有没有活跃运行」：离开控制台期间运行可能已经结束，
+  // 而队列状态（Pinia 内存态）还停在 running —— 不校准就会出现「队列停了、右侧仍显示运行中，
+  // 刷新才好」。这里同时负责两种恢复：
+  //   1) 后端还有活跃运行 → 接管监控，后续终态照常推进队列；
+  //   2) 后端没有活跃运行但队列说自己在跑 → 把当前项标 stopped、回落到 stopped。
+  const activeRunQuery = useActiveRun(serial, { enabled: computed(() => Boolean(serial.value)) })
   const { pauseMutation, resumeMutation, stopMutation } = useRunActions(
     computed(() => runId.value ?? undefined),
   )
@@ -289,7 +295,11 @@ export function useQueueRunner(options: {
     () => live.liveStatus.value,
     (status) => {
       if (!status) return
-      if (mode.value === 'queue') {
+      const id = runId.value
+      // 停止已生效 / 这个 run 的终态已经处理过：迟到的 run_state（stopping、断线重连回放）
+      // 不能把队列徽标再改回「运行中」，否则要刷新页面才恢复。
+      const settled = id !== null && terminalHandledFor === id
+      if (mode.value === 'queue' && !settled && !stopRequested.value) {
         if (status === 'paused') queue.setStatus('paused')
         else if (status === 'running' || status === 'queued' || status === 'stopping') queue.setStatus('running')
       }
@@ -302,6 +312,59 @@ export function useQueueRunner(options: {
     () => live.runQuery.data.value?.status,
     (status) => {
       if (status && isTerminalRunStatus(status)) void handleTerminal(status)
+    },
+  )
+
+  // ---------------------------------------------------------------- 挂载校准
+  function adoptActiveRun(active: { id: number; script_id?: string | null; script_name?: string | null }, status: string): void {
+    mode.value = queue.currentUid ? 'queue' : 'single'
+    runId.value = active.id
+    runScriptId.value = active.script_id ?? null
+    runTitle.value = active.script_name || ''
+    starting.value = false
+    stopRequested.value = false
+    terminalHandledFor = null
+    if (mode.value === 'queue') {
+      queue.setStatus(status === 'paused' ? 'paused' : 'running')
+    }
+  }
+
+  function retireStaleQueue(): void {
+    const currentUid = queue.currentUid
+    if (currentUid) {
+      const item = queue.items.find((entry) => entry.uid === currentUid)
+      if (item && (item.status === 'running' || item.status === 'pending')) {
+        queue.setItem(currentUid, 'stopped')
+      }
+    }
+    queue.skipPending()
+    queue.setStatus('stopped')
+    queue.setCurrent(null)
+    mode.value = null
+    ElMessage.info('队列运行已结束（离开控制台期间完成），已同步状态')
+  }
+
+  watch(
+    () => activeRunQuery.data.value,
+    (payload) => {
+      if (starting.value) return
+      const active = payload?.run ?? null
+      if (active) {
+        if (runId.value !== null) return
+        adoptActiveRun(active, active.status)
+        return
+      }
+      // 没有活跃运行：队列状态还停在运行中 → 运行已在别处结束，收尾并解锁队列。
+      if (runId.value === null && queue.isActive) retireStaleQueue()
+    },
+    { immediate: true },
+  )
+  // 运行结束（终态）后 activeRunQuery 会返回 null；上面那条 watch 只在 payload 变化时触发，
+  // 这里补一个兜底：队列仍 active 且没有本地 run 时，主动刷新一次。
+  watch(
+    () => runId.value,
+    (id) => {
+      if (id === null) void activeRunQuery.refetch()
     },
   )
 

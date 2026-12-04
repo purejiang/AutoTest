@@ -44,6 +44,7 @@ const {
   canStart,
   startError,
   paused,
+  runStatus,
   currentStepLabel,
 } = runner
 
@@ -157,10 +158,12 @@ const canRun = computed(
   () => canStart.value && !queue.isEmpty && Boolean(props.serial) && !queue.isActive,
 )
 
+const queueStopping = computed(() => runStatus.value === 'stopping')
+
 const queueButtonLabel = computed(() => {
   if (starting.value) return '启动中…'
   if (queue.isActive) {
-    const state = paused.value ? '已暂停' : '运行中'
+    const state = paused.value ? '已暂停' : queueStopping.value ? '停止中' : '运行中'
     return `${state} · ${currentStepLabel.value}`
   }
   return '运行队列'
@@ -168,7 +171,9 @@ const queueButtonLabel = computed(() => {
 
 const queueHint = computed(() => {
   if (queue.isActive) {
-    return paused.value ? '已暂停：在镜像左下继续，或停止。' : '运行中：在镜像左下暂停 / 停止。'
+    if (paused.value) return '已暂停：在镜像左下继续，或停止。'
+    if (queueStopping.value) return '正在停止：等当前节点收尾，随后结束队列。'
+    return '运行中：在镜像左下暂停 / 停止。'
   }
   const base = '按添加顺序执行 · 失败即停 · 每个脚本开始时确认参数'
   return props.serial ? base : `${base}（先选择设备）`

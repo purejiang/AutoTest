@@ -11,6 +11,7 @@ import {
   formatDuration,
   isActiveRunStatus,
   isTerminalRunStatus,
+  resolveLiveRunStatus,
   runDurationMs,
   runStatusMeta,
   stepStatusMeta,
@@ -39,7 +40,8 @@ export function useLiveRun(options: LiveRunOptions) {
   const scriptQuery = useScript(scriptId)
   const ws = useRunEventsWs(computed(() => runId.value))
 
-  const liveStatus = computed(() => ws.status.value ?? run.value?.status ?? '')
+  // REST 终态优先（终态不可回退）：WS 半死/丢终态事件时不会一直卡在 running，最多等一个轮询周期。
+  const liveStatus = computed(() => resolveLiveRunStatus(ws.status.value, run.value?.status ?? null))
   const statusMeta = computed(() => runStatusMeta(liveStatus.value))
   const active = computed(() => isActiveRunStatus(liveStatus.value))
   const isPaused = computed(() => liveStatus.value === 'paused')
