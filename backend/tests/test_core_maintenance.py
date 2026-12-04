@@ -69,6 +69,7 @@ def test_stats_shape(core_client) -> None:
         "data_dir_size",
         "scripts_dir_size",
         "trash_scripts",
+        "trash_scripts_size",
         "runs",
         "artifacts",
         "oldest_run_at",
@@ -78,6 +79,7 @@ def test_stats_shape(core_client) -> None:
     assert body["data_dir_size"] >= body["artifacts_size"]
     assert body["scripts_dir_size"] >= 0
     assert body["trash_scripts"] >= 0
+    assert body["trash_scripts_size"] >= 0
     assert body["runs"] == 1
     assert body["artifacts"] == 1
     assert body["artifacts_size"] >= 128

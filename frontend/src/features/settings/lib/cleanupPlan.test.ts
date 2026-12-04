@@ -25,6 +25,7 @@ const STATS = {
   data_dir_size: 7_000_000,
   scripts_dir_size: 1_000_000,
   trash_scripts: 2,
+  trash_scripts_size: 200_000,
   runs: 12,
   artifacts: 30,
   oldest_run_at: null,
@@ -41,36 +42,39 @@ const ZERO_STATS = {
 }
 
 describe('cleanupPlan 存储统计', () => {
-  it('按科目拆分大小/占比，总占用 = 数据目录 + 脚本目录', () => {
+  it('按大类分组：脚本 / 运行产物 / 日志与诊断 / 数据库 / 其他', () => {
     const breakdown = buildStorageBreakdown(STATS)
-    expect(breakdown.rows.map((row) => row.id)).toEqual([
-      'database',
-      'artifacts',
-      'reports',
-      'diag',
-      'log',
+    expect(breakdown.groups.map((group) => group.id)).toEqual([
       'scripts',
+      'runs',
+      'logs',
+      'database',
       'other',
     ])
     expect(breakdown.total).toBe(8_000_000)
-    const byId = Object.fromEntries(breakdown.rows.map((row) => [row.id, row]))
+    const byId = Object.fromEntries(breakdown.groups.map((group) => [group.id, group]))
+    expect(byId.scripts.size).toBe(1_000_000)
+    expect(byId.scripts.percent).toBe(12.5)
+    expect(byId.scripts.note).toContain('2 个')
+    expect(byId.scripts.items.map((item) => item.id)).toEqual(['script-list', 'script-trash'])
+    expect(byId.runs.size).toBe(4_000_000)
+    expect(byId.runs.items.map((item) => item.size)).toEqual([3_000_000, 1_000_000])
+    expect(byId.logs.size).toBe(500_000)
     expect(byId.database.size).toBe(2_000_000)
-    expect(byId.database.percent).toBe(25)
-    expect(byId.artifacts.percent).toBe(37.5)
     expect(byId.database.note).toContain('可回收')
-    expect(byId.scripts.note).toContain('2 个脚本')
+    expect(byId.other.size).toBe(500_000)
     // 占比之和 ≈ 100（四舍五入到 0.1）
-    const sum = breakdown.rows.reduce((acc, row) => acc + row.percent, 0)
+    const sum = breakdown.groups.reduce((acc, group) => acc + group.percent, 0)
     expect(Math.abs(sum - 100)).toBeLessThanOrEqual(0.2)
   })
 
   it('全 0 / 缺字段时 total=0、占比 0，不产生 NaN', () => {
     const breakdown = buildStorageBreakdown(ZERO_STATS)
     expect(breakdown.total).toBe(0)
-    for (const row of breakdown.rows) {
-      expect(row.size).toBe(0)
-      expect(row.percent).toBe(0)
-      expect(Number.isNaN(row.percent)).toBe(false)
+    for (const group of breakdown.groups) {
+      expect(group.size).toBe(0)
+      expect(group.percent).toBe(0)
+      expect(Number.isNaN(group.percent)).toBe(false)
     }
   })
 })
@@ -80,11 +84,12 @@ describe('cleanupPlan 清理科目', () => {
     expect(CLEANUP_ITEMS.map((item) => item.id)).toEqual([
       'expired_runs',
       'orphan_files',
-      'vacuum',
       'diag_logs',
       'runtime_log',
+      'vacuum',
       'script_trash',
     ])
+    expect(CLEANUP_ITEMS.every((item) => item.group.length > 0)).toBe(true)
     expect(new Set(CLEANUP_ITEMS.map((item) => item.id)).size).toBe(6)
     for (const item of CLEANUP_ITEMS) expect(item.riskLabel.length).toBeGreaterThan(0)
 
@@ -94,9 +99,10 @@ describe('cleanupPlan 清理科目', () => {
     // 这三项只能靠 dry_run 估算
     expect(estimateOf('expired_runs', STATS)).toBeNull()
     expect(estimateOf('orphan_files', STATS)).toBeNull()
-    expect(estimateOf('script_trash', STATS)).toBeNull()
-    expect(estimateNote('script_trash', STATS)).toContain('2 个脚本')
-    expect(estimateNote('expired_runs', STATS)).toBe('预览时估算')
+    // 回收站脚本的占用现在可以直接从 stats 估算
+    expect(estimateOf('script_trash', STATS)).toBe(200_000)
+    expect(estimateNote('expired_runs', STATS)).toBe('按保留天数')
+    expect(estimateNote('orphan_files', STATS)).toBe('预览时估算')
     expect(estimateOf('vacuum', undefined)).toBeNull()
   })
 

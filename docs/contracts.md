@@ -508,7 +508,8 @@ POST /api/maintenance/orphans {dry_run?}；POST /api/maintenance/vacuum。
   `db_free_bytes`（SQLite freelist 可回收空间，VACUUM 后释放）、`artifacts_size`（artifacts 目录实际占用）、
   `reports_size`（reports 目录）、`diag_size`（镜像诊断日志）、`log_size`（autotest.log 轮转文件）、
   `other_size`（data_dir 里未归类杂项）、`data_dir_size`（data_dir 递归总占用）、`scripts_dir_size`
-  （scripts_dir 递归，含 `.trash`）、`trash_scripts`（回收站脚本数）、`runs`/`artifacts`（DB 行数）、
+  （scripts_dir 递归，含 `.trash`）、`trash_scripts` / `trash_scripts_size`（回收站脚本数 / 占用）、
+  `runs`/`artifacts`（DB 行数）、
   `oldest_run_at`、`retention_days`。
 - `POST /api/maintenance/orphans {dry_run?=true}`：清理 reports/artifacts 目录中 DB 已无引用的
   文件（历史删除运行记录遗留的孤儿报告/产物）→ `{dry_run, report_files, report_bytes,

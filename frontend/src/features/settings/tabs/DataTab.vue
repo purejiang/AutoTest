@@ -13,7 +13,6 @@ import {
   useHealth,
   useMaintenanceStats,
   type CleanupItemId,
-  type CleanupSelectedResult,
 } from '@/api/settings'
 import { copyText } from '@/lib/clipboard'
 import { formatBytes, formatDateTime } from '@/lib/format'
@@ -28,11 +27,13 @@ import {
   buildStorageBreakdown,
   cleanupConfirmText,
   CLEANUP_ITEMS,
-  describeCleanupResult,
+  describeCleanupDetail,
   estimateNote,
   estimateOf,
   summarizeSelection,
+  type CleanupGroup,
   type CleanupRisk,
+  type StorageGroup,
 } from '../lib/cleanupPlan'
 import { useSettingsDraftContext } from '../useSettingsDraft'
 
@@ -65,32 +66,44 @@ watch(
 )
 
 const breakdown = computed(() => (stats.value ? buildStorageBreakdown(stats.value) : null))
-// 一条 100% 分段条代替每行一条进度条：一眼看出谁占大头。
-const barSegments = computed(() =>
-  (breakdown.value?.rows ?? []).filter((row) => row.size > 0),
-)
+// 一条 100% 分段条代替每科一条进度条：一眼看出谁占大头。
+const barSegments = computed(() => (breakdown.value?.groups ?? []).filter((group) => group.size > 0))
 const barAria = computed(() => {
   const data = breakdown.value
   if (!data || data.total === 0) return '暂无磁盘占用数据'
-  return data.rows.map((row) => `${row.label} ${row.percent.toFixed(1)}%`).join('，')
+  return data.groups.map((group) => `${group.label} ${group.percent.toFixed(1)}%`).join('，')
 })
 
-// ---- 清理中心：多选科目 ----
+function groupItemsText(group: StorageGroup): string {
+  const parts = group.items
+    .filter((item) => item.size > 0)
+    .map((item) => `${item.label} ${formatBytes(item.size)}`)
+  return parts.length > 0 ? parts.join(' · ') : (group.note ?? '')
+}
+
+// ---- 清理（内嵌在「存储统计」卡里，点「清理」展开勾选） ----
+const cleanupOpen = ref(false)
 const selectedItems = ref<CleanupItemId[]>([])
 const summary = computed(() => summarizeSelection(selectedItems.value, stats.value))
+const CLEANUP_GROUP_ORDER: CleanupGroup[] = ['运行产物', '日志与诊断', '数据库', '脚本']
+const cleanupGroups = computed(() =>
+  CLEANUP_GROUP_ORDER.map((name) => ({
+    name,
+    items: CLEANUP_ITEMS.filter((item) => item.group === name),
+  })),
+)
 const allSelected = computed(() => selectedItems.value.length === CLEANUP_ITEMS.length)
-const previewPending = ref(false)
-const runPending = ref(false)
-const cleanupResult = ref<CleanupSelectedResult | null>(null)
-const resultRows = computed(() => (cleanupResult.value ? describeCleanupResult(cleanupResult.value) : []))
-const failedRows = computed(() => resultRows.value.filter((row) => !row.ok))
-const resultHeadline = computed(() => {
-  const result = cleanupResult.value
-  if (!result) return ''
-  return result.dry_run
-    ? `预览结果 · 预计释放 ${formatBytes(result.freed_bytes)}（未删除任何数据）`
-    : `清理完成 · 已释放 ${formatBytes(result.freed_bytes)}`
-})
+
+type ItemState = { state: 'idle' | 'pending' | 'ok' | 'failed'; freedBytes: number; text: string }
+const itemStates = ref<Record<string, ItemState>>({})
+const previewing = ref(false)
+const running = ref(false)
+const cleanupBusy = computed(() => previewing.value || running.value)
+const cleanupOutcome = ref('')
+
+function stateOf(id: CleanupItemId): ItemState {
+  return itemStates.value[id] ?? { state: 'idle', freedBytes: 0, text: '' }
+}
 
 function isSelected(id: CleanupItemId): boolean {
   return selectedItems.value.includes(id)
@@ -100,10 +113,16 @@ function toggleItem(id: CleanupItemId, checked: boolean): void {
   selectedItems.value = checked
     ? [...new Set([...selectedItems.value, id])]
     : selectedItems.value.filter((item) => item !== id)
+  const next = { ...itemStates.value }
+  delete next[id]
+  itemStates.value = next
+  cleanupOutcome.value = ''
 }
 
 function toggleAll(): void {
   selectedItems.value = allSelected.value ? [] : CLEANUP_ITEMS.map((item) => item.id)
+  itemStates.value = {}
+  cleanupOutcome.value = ''
 }
 
 function riskTone(risk: CleanupRisk): 'green' | 'amber' | 'red' {
@@ -112,10 +131,11 @@ function riskTone(risk: CleanupRisk): 'green' | 'amber' | 'red' {
   return 'green'
 }
 
-function clearResult(): void {
-  cleanupResult.value = null
+function toggleCleanupPanel(): void {
+  cleanupOpen.value = !cleanupOpen.value
 }
 
+/** 逐项执行：每项单独请求，行内展示 pending → 结果（可选预览 dry_run）。 */
 async function runSelected(dryRun: boolean): Promise<void> {
   if (selectedItems.value.length === 0) {
     ElMessage.info('先选择要清理的科目')
@@ -123,7 +143,7 @@ async function runSelected(dryRun: boolean): Promise<void> {
   }
   if (!dryRun) {
     try {
-      await ElMessageBox.confirm(cleanupConfirmText(selectedItems.value, stats.value), '清理选中项', {
+      await ElMessageBox.confirm(cleanupConfirmText(selectedItems.value, stats.value), '一键清理', {
         type: 'warning',
         confirmButtonText: '清理',
         cancelButtonText: '取消',
@@ -132,25 +152,49 @@ async function runSelected(dryRun: boolean): Promise<void> {
       return
     }
   }
-  const pending = dryRun ? previewPending : runPending
+  const ids = [...selectedItems.value]
+  const pending = dryRun ? previewing : running
   pending.value = true
-  try {
-    const result = await cleanupSelected.mutateAsync({
-      items: [...selectedItems.value],
-      retention_days: retentionDays.value,
-      dry_run: dryRun,
-    })
-    cleanupResult.value = result
-    if (dryRun) {
-      ElMessage.success(`预览完成：预计释放 ${formatBytes(result.freed_bytes)}（未删除任何数据）`)
-    } else {
-      ElMessage.success(`清理完成：释放 ${formatBytes(result.freed_bytes)}`)
-      await statsQuery.refetch()
+  cleanupOutcome.value = ''
+  itemStates.value = Object.fromEntries(
+    ids.map((id) => [id, { state: 'pending' as const, freedBytes: 0, text: dryRun ? '估算中…' : '清理中…' }]),
+  )
+  let totalBytes = 0
+  let failures = 0
+  for (const id of ids) {
+    try {
+      const result = await cleanupSelected.mutateAsync({
+        items: [id],
+        retention_days: retentionDays.value,
+        dry_run: dryRun,
+      })
+      const failure = result.failed.find((item) => item.item === id)
+      if (failure) {
+        itemStates.value[id] = { state: 'failed', freedBytes: 0, text: failure.message }
+        failures += 1
+        continue
+      }
+      const item = result.items.find((entry) => entry.item === id)
+      const freedBytes = item?.freed_bytes ?? 0
+      totalBytes += freedBytes
+      itemStates.value[id] = {
+        state: 'ok',
+        freedBytes,
+        text: item ? describeCleanupDetail(id, item.detail) : '',
+      }
+    } catch (error) {
+      itemStates.value[id] = { state: 'failed', freedBytes: 0, text: describeApiError(error) }
+      failures += 1
     }
-  } catch (error) {
-    ElMessage.error(describeApiError(error))
-  } finally {
-    pending.value = false
+  }
+  pending.value = false
+  cleanupOutcome.value = dryRun
+    ? `预览完成 · 预计释放 ${formatBytes(totalBytes)}（未删除任何数据）`
+    : `清理完成 · 已释放 ${formatBytes(totalBytes)}${failures > 0 ? ` · ${failures} 项失败` : ''}`
+  if (dryRun) ElMessage.success(`预览完成：预计释放 ${formatBytes(totalBytes)}`)
+  else {
+    ElMessage.success(`清理完成：释放 ${formatBytes(totalBytes)}`)
+    await statsQuery.refetch()
   }
 }
 
@@ -295,15 +339,24 @@ async function clearAllRuns(): Promise<void> {
       />
     </SettingsSection>
 
-    <!-- ============================================================ 存储统计（科目 + 占比） -->
+    <!-- ============================================================ 存储统计 + 清理（同一张卡） -->
     <SettingsSection
       title="存储统计"
-      desc="按科目统计实际占用；占比相对「数据目录 + 脚本目录」。"
+      desc="按大类统计实际占用；清理也在这里展开，逐项执行。"
     >
       <template #actions>
         <el-button size="small" :loading="statsQuery.isFetching.value" @click="statsQuery.refetch()">
           <SignalIcon name="refresh" :size="12" />
           刷新统计
+        </el-button>
+        <el-button
+          size="small"
+          :type="cleanupOpen ? 'primary' : 'default'"
+          :aria-expanded="cleanupOpen"
+          @click="toggleCleanupPanel"
+        >
+          <SignalIcon name="trash" :size="12" />
+          {{ cleanupOpen ? '收起清理' : '清理' }}
         </el-button>
       </template>
 
@@ -332,18 +385,16 @@ async function clearAllRuns(): Promise<void> {
           </div>
         </div>
 
-        <div class="storage-legend">
-          <div
-            v-for="row in breakdown.rows"
-            :key="row.id"
-            class="storage-legend-item"
-            :title="row.note ?? undefined"
-          >
-            <span :class="['storage-dot', `seg-${row.id}`]" aria-hidden="true" />
-            <span class="storage-legend-label">{{ row.label }}</span>
-            <em v-if="row.note" class="storage-legend-note">{{ row.note }}</em>
-            <strong class="storage-legend-size">{{ formatBytes(row.size) }}</strong>
-            <span class="storage-legend-percent">{{ row.percent.toFixed(1) }}%</span>
+        <div class="storage-groups">
+          <div v-for="group in breakdown.groups" :key="group.id" class="storage-group">
+            <div class="storage-group-head">
+              <span :class="['storage-dot', `seg-${group.id}`]" aria-hidden="true" />
+              <span class="storage-group-label">{{ group.label }}</span>
+              <em v-if="group.note" class="storage-group-note">{{ group.note }}</em>
+              <strong class="storage-group-size">{{ formatBytes(group.size) }}</strong>
+              <span class="storage-group-percent">{{ group.percent.toFixed(1) }}%</span>
+            </div>
+            <p v-if="group.items.length > 0" class="storage-group-items">{{ groupItemsText(group) }}</p>
           </div>
         </div>
 
@@ -353,112 +404,130 @@ async function clearAllRuns(): Promise<void> {
           <span>最早记录 {{ formatDateTime(stats.oldest_run_at) }}</span>
           <span>保留 {{ stats.retention_days }} 天</span>
         </div>
+
+        <!-- ============================================================ 清理面板（展开式） -->
+        <div v-if="cleanupOpen" class="cleanup-panel">
+          <div class="cleanup-head">
+            <span class="cleanup-title">选择要清理的科目</span>
+            <span class="cleanup-hint">逐项执行，每项独立显示进度；单行失败不影响其他行</span>
+            <el-button text size="small" class="cleanup-all" @click="toggleAll">
+              {{ allSelected ? '清空选择' : '全选' }}
+            </el-button>
+          </div>
+
+          <div class="cleanup-groups">
+            <div v-for="group in cleanupGroups" :key="group.name" class="cleanup-group">
+              <div class="cleanup-group-title">{{ group.name }}</div>
+              <div
+                v-for="item in group.items"
+                :key="item.id"
+                :class="[
+                  'cleanup-row',
+                  { selected: isSelected(item.id), failed: stateOf(item.id).state === 'failed' },
+                ]"
+              >
+                <button
+                  type="button"
+                  class="cleanup-row-toggle"
+                  :aria-pressed="isSelected(item.id)"
+                  :title="`${item.desc}（${item.riskLabel}）`"
+                  @click="toggleItem(item.id, !isSelected(item.id))"
+                >
+                  <span class="cleanup-check" aria-hidden="true">
+                    <SignalIcon v-if="isSelected(item.id)" name="check" :size="10" />
+                  </span>
+                  <span class="cleanup-row-label">{{ item.label }}</span>
+                  <StatusTag :tone="riskTone(item.risk)">{{ item.riskLabel }}</StatusTag>
+                </button>
+                <span class="cleanup-row-estimate">
+                  {{ estimateOf(item.id, stats) !== null
+                    ? formatBytes(estimateOf(item.id, stats) ?? 0)
+                    : estimateNote(item.id, stats) }}
+                </span>
+                <span class="cleanup-row-status">
+                  <span
+                    v-if="stateOf(item.id).state === 'pending'"
+                    class="cleanup-spinner"
+                    aria-label="进行中"
+                  />
+                  <span v-else-if="stateOf(item.id).state === 'ok'" class="cleanup-ok">
+                    ✓ {{ formatBytes(stateOf(item.id).freedBytes) }}
+                  </span>
+                  <span
+                    v-else-if="stateOf(item.id).state === 'failed'"
+                    class="cleanup-fail"
+                    :title="stateOf(item.id).text"
+                  >
+                    ✕ 失败
+                  </span>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div v-if="isSelected('expired_runs')" class="cleanup-retention">
+            <span class="hint">保留</span>
+            <el-input-number
+              v-model="retentionDays"
+              size="small"
+              :min="1"
+              :max="3650"
+              controls-position="right"
+              class="cleanup-days"
+              aria-label="清理保留天数（天）"
+            />
+            <span class="hint">天；更早的已结束运行会被删除（进行中不受影响）</span>
+          </div>
+
+          <div class="cleanup-footer">
+            <div class="cleanup-footer-summary">
+              <strong>已选 {{ summary.count }} 项</strong>
+              <span class="cleanup-footer-text">· {{ summary.text }}</span>
+            </div>
+            <div class="cleanup-footer-actions">
+              <el-button
+                size="small"
+                :disabled="summary.count === 0 || cleanupBusy"
+                :loading="previewing"
+                @click="runSelected(true)"
+              >
+                预览
+              </el-button>
+              <el-button
+                type="danger"
+                size="small"
+                :disabled="summary.count === 0 || cleanupBusy"
+                :loading="running"
+                @click="runSelected(false)"
+              >
+                一键清理
+              </el-button>
+            </div>
+          </div>
+
+          <p v-if="cleanupOutcome" class="cleanup-outcome" aria-live="polite">{{ cleanupOutcome }}</p>
+        </div>
       </template>
     </SettingsSection>
 
-    <!-- ============================================================ 清理中心（多选一键） -->
-    <SettingsSection
-      title="清理中心"
-      desc="勾选科目 → 预览 → 一键清理；单项失败不影响其他项。"
-      tone="danger"
-    >
-      <template #actions>
-        <el-button size="small" text @click="toggleAll">
-          {{ allSelected ? '清空选择' : '全选' }}
+    <SettingsSection title="危险操作" desc="不参与多选清理，需单独二次确认。" tone="danger">
+      <PrefRow
+        label="清除全部运行记录与产物"
+        hint="永久删除全部已结束的运行及其截图 / 录屏 / 日志 / 报告；脚本与设置不受影响，进行中的运行不会被删除。"
+      >
+        <el-button type="danger" size="small" :loading="clearingRuns" @click="clearAllRuns">
+          清除全部
         </el-button>
-      </template>
+      </PrefRow>
 
-      <div class="cleanup-chips">
-        <button
-          v-for="item in CLEANUP_ITEMS"
-          :key="item.id"
-          type="button"
-          :class="['cleanup-chip', `risk-${item.risk}`, { selected: isSelected(item.id) }]"
-          :aria-pressed="isSelected(item.id)"
-          :title="`${item.label}：${item.desc}（${item.riskLabel}）`"
-          @click="toggleItem(item.id, !isSelected(item.id))"
-        >
-          <span class="cleanup-check" aria-hidden="true">
-            <SignalIcon v-if="isSelected(item.id)" name="check" :size="10" />
-          </span>
-          <span class="cleanup-chip-label">{{ item.label }}</span>
-          <span v-if="estimateOf(item.id, stats) !== null" class="cleanup-chip-size">
-            {{ formatBytes(estimateOf(item.id, stats) ?? 0) }}
-          </span>
-          <span v-else class="cleanup-chip-note">{{ estimateNote(item.id, stats) }}</span>
-        </button>
-      </div>
-
-      <div v-if="isSelected('expired_runs')" class="cleanup-retention">
-        <span class="hint">保留</span>
-        <el-input-number
-          v-model="retentionDays"
-          size="small"
-          :min="1"
-          :max="3650"
-          controls-position="right"
-          class="cleanup-days"
-          aria-label="清理保留天数（天）"
-        />
-        <span class="hint">天；更早的已结束运行会被删除（进行中不受影响）</span>
-      </div>
-
-      <div class="cleanup-footer">
-        <div class="cleanup-footer-summary">
-          <strong>已选 {{ summary.count }} 项</strong>
-          <span class="cleanup-footer-text">· {{ summary.text }}</span>
-        </div>
-        <div class="cleanup-footer-actions">
-          <el-button
-            size="small"
-            :disabled="summary.count === 0"
-            :loading="previewPending"
-            @click="runSelected(true)"
-          >
-            预览
-          </el-button>
-          <el-button
-            type="danger"
-            size="small"
-            :disabled="summary.count === 0"
-            :loading="runPending"
-            @click="runSelected(false)"
-          >
-            清理选中项
-          </el-button>
-        </div>
-      </div>
-
-      <div v-if="cleanupResult" class="cleanup-result-panel">
-        <div class="cleanup-result-head">
-          <strong>{{ resultHeadline }}</strong>
-          <el-button text size="small" @click="clearResult">收起</el-button>
-        </div>
-        <div
-          v-for="row in resultRows"
-          :key="row.item"
-          :class="['cleanup-result-row', { failed: !row.ok }]"
-        >
-          <span class="cleanup-result-label">{{ row.label }}</span>
-          <span class="cleanup-result-text">{{ row.text }}</span>
-          <span class="cleanup-result-freed">{{ row.ok ? formatBytes(row.freedBytes) : '失败' }}</span>
-        </div>
-        <Notice v-if="failedRows.length > 0" severity="warning" variant="compact" class="cleanup-failed">
-          有 {{ failedRows.length }} 项失败：{{ failedRows.map((row) => row.label).join('、') }}
-          （可能正被占用或数据库正忙，可稍后重试）。
-        </Notice>
-      </div>
-
-      <div class="cleanup-highrisk">
-        <span class="cleanup-highrisk-label">高风险操作</span>
-        <el-button type="danger" text size="small" :loading="clearingRuns" @click="clearAllRuns">
-          清除全部运行记录与产物
+      <PrefRow
+        label="恢复默认设置"
+        hint="清空配置文件里的覆盖值，所有设置回到代码默认值；脚本、运行记录与产物不受影响。"
+      >
+        <el-button type="danger" size="small" :loading="resetPending" @click="resetSettings">
+          恢复默认
         </el-button>
-        <span class="cleanup-sep">·</span>
-        <el-button type="danger" text size="small" :loading="resetPending" @click="resetSettings">
-          恢复默认设置
-        </el-button>
-      </div>
+      </PrefRow>
     </SettingsSection>
   </div>
 </template>
@@ -529,48 +598,44 @@ async function clearAllRuns(): Promise<void> {
   transition: width 200ms var(--ease-out);
 }
 
-/* 科目配色（仅数据可视化用；与图例 dot 同一组） */
-.seg-database {
-  background: var(--accent);
+/* 大类配色（仅数据可视化用；与图例 dot 同一组） */
+.seg-scripts {
+  background: var(--muted-2);
 }
 
-.seg-artifacts {
-  background: var(--info);
-}
-
-.seg-reports {
+.seg-runs {
   background: var(--warn);
 }
 
-.seg-diag {
-  background: var(--pass);
+.seg-logs {
+  background: var(--info);
 }
 
-.seg-log {
-  background: var(--muted);
-}
-
-.seg-scripts {
-  background: var(--muted-2);
+.seg-database {
+  background: var(--accent);
 }
 
 .seg-other {
   background: var(--line-strong);
 }
 
-.storage-legend {
+.storage-groups {
   display: grid;
-  gap: 2px 18px;
+  gap: 1px 20px;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   padding: 2px 0 8px;
 }
 
-.storage-legend-item {
+.storage-group {
+  min-width: 0;
+  padding: 4px 0;
+}
+
+.storage-group-head {
   display: flex;
   gap: 6px;
   align-items: center;
   min-width: 0;
-  padding: 3px 0;
 }
 
 .storage-dot {
@@ -580,34 +645,45 @@ async function clearAllRuns(): Promise<void> {
   border-radius: 2px;
 }
 
-.storage-legend-label {
+.storage-group-label {
+  color: var(--ink);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.storage-group-note {
   overflow: hidden;
-  color: var(--ink-2);
-  font-size: 11px;
+  color: var(--muted-2);
+  font-size: 10px;
+  font-style: normal;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.storage-legend-note {
-  color: var(--muted-2);
-  font-size: 10px;
-  font-style: normal;
-  white-space: nowrap;
-}
-
-.storage-legend-size {
+.storage-group-size {
   margin-left: auto;
   color: var(--ink);
   font-family: var(--mono);
   font-size: 11px;
+  white-space: nowrap;
 }
 
-.storage-legend-percent {
+.storage-group-percent {
   width: 40px;
   color: var(--muted-2);
   font-size: 10px;
   font-variant-numeric: tabular-nums;
   text-align: right;
+}
+
+.storage-group-items {
+  margin: 2px 0 0 13px;
+  overflow: hidden;
+  color: var(--muted-2);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .storage-meta {
@@ -620,39 +696,91 @@ async function clearAllRuns(): Promise<void> {
   font-size: 10.5px;
 }
 
-/* ---------------------------------------------------------------- 清理中心 */
-.cleanup-chips {
+/* ---------------------------------------------------------------- 清理面板 */
+.cleanup-panel {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.cleanup-head {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 2px 0 10px;
-}
-
-.cleanup-chip {
-  display: inline-flex;
-  gap: 6px;
+  gap: 8px;
   align-items: center;
-  height: 30px;
-  padding: 0 10px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background: var(--panel);
-  color: var(--ink-2);
-  font-size: 11.5px;
-  cursor: pointer;
-  transition:
-    border-color var(--d1) var(--ease-out),
-    background var(--d1) var(--ease-out);
+  flex-wrap: wrap;
+  padding-bottom: 8px;
 }
 
-.cleanup-chip:hover {
-  border-color: var(--line-strong);
+.cleanup-title {
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.cleanup-hint {
+  color: var(--muted-2);
+  font-size: 10.5px;
+}
+
+.cleanup-all {
+  margin-left: auto;
+}
+
+.cleanup-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cleanup-group {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+
+.cleanup-group-title {
+  flex: none;
+  width: 68px;
+  padding-top: 6px;
+  color: var(--muted-2);
+  font-size: 10px;
+  text-align: right;
+}
+
+.cleanup-group .cleanup-row {
+  flex: 1;
+  min-width: 0;
+}
+
+.cleanup-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+}
+
+.cleanup-row:hover {
   background: var(--panel-2);
 }
 
-.cleanup-chip.selected {
+.cleanup-row.selected {
   border-color: var(--accent-line);
   background: var(--accent-soft);
+}
+
+.cleanup-row-toggle {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 11.5px;
+  cursor: pointer;
 }
 
 .cleanup-check {
@@ -668,24 +796,56 @@ async function clearAllRuns(): Promise<void> {
   color: #fff;
 }
 
-.cleanup-chip.selected .cleanup-check {
+.cleanup-row.selected .cleanup-check {
   border-color: var(--accent-fill);
   background: var(--accent-fill);
 }
 
-.cleanup-chip-size {
+.cleanup-row-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cleanup-row-estimate {
+  margin-left: auto;
   color: var(--muted);
   font-family: var(--mono);
-  font-size: 10.5px;
-}
-
-.cleanup-chip-note {
-  color: var(--muted-2);
   font-size: 10px;
+  white-space: nowrap;
 }
 
-.cleanup-chip.risk-danger .cleanup-chip-label {
+.cleanup-row-status {
+  flex: none;
+  min-width: 60px;
+  color: var(--muted-2);
+  font-family: var(--mono);
+  font-size: 10px;
+  text-align: right;
+}
+
+.cleanup-ok {
+  color: var(--pass);
+}
+
+.cleanup-fail {
   color: var(--fail);
+}
+
+.cleanup-spinner {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  border: 1.5px solid var(--line-strong);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: cleanup-spin 700ms linear infinite;
+}
+
+@keyframes cleanup-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .cleanup-retention {
@@ -693,7 +853,7 @@ async function clearAllRuns(): Promise<void> {
   gap: 6px;
   align-items: center;
   flex-wrap: wrap;
-  margin: 0 0 10px;
+  margin: 8px 0;
   color: var(--muted-2);
 }
 
@@ -708,7 +868,7 @@ async function clearAllRuns(): Promise<void> {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  padding: 9px 11px;
+  padding: 8px 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--panel-2);
@@ -731,98 +891,39 @@ async function clearAllRuns(): Promise<void> {
   display: flex;
   gap: 8px;
   align-items: center;
-  flex-wrap: wrap;
   margin-left: auto;
 }
 
-.cleanup-result-panel {
-  margin-top: 10px;
-  padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface-2);
-}
-
-.cleanup-result-head {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  justify-content: space-between;
-  color: var(--ink);
-  font-size: 11.5px;
-}
-
-.cleanup-result-row {
-  display: grid;
-  grid-template-columns: 132px minmax(0, 1fr) 88px;
-  gap: 10px;
-  padding: 4px 0;
-  border-top: 1px dashed var(--line-soft);
+.cleanup-outcome {
+  margin: 8px 0 0;
+  color: var(--ink-2);
   font-size: 11px;
 }
 
-.cleanup-result-row:first-of-type {
-  margin-top: 4px;
-}
-
-.cleanup-result-label {
-  color: var(--ink);
-}
-
-.cleanup-result-text {
-  color: var(--muted-2);
-}
-
-.cleanup-result-freed {
-  color: var(--pass);
-  font-family: var(--mono);
-  text-align: right;
-}
-
-.cleanup-result-row.failed .cleanup-result-label,
-.cleanup-result-row.failed .cleanup-result-freed {
-  color: var(--fail);
-}
-
-.cleanup-failed {
-  margin-top: 6px;
-}
-
-.cleanup-highrisk {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  flex-wrap: wrap;
-  margin-top: 10px;
-  padding-top: 9px;
-  border-top: 1px solid var(--line-soft);
-  color: var(--muted-2);
-  font-size: 10.5px;
-}
-
-.cleanup-highrisk-label {
-  color: var(--muted);
-  font-family: var(--mono);
-  font-size: 10px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.cleanup-sep {
-  color: var(--line-strong);
-}
-
-@media (max-width: 720px) {
-  .storage-legend {
+@media (max-width: 860px) {
+  .storage-groups {
     grid-template-columns: 1fr;
   }
 
+  .cleanup-group {
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .cleanup-group-title {
+    width: auto;
+    padding-top: 2px;
+    text-align: left;
+  }
+}
+
+@media (max-width: 640px) {
   .storage-total-value {
     font-size: 19px;
   }
 
-  .cleanup-result-row {
-    grid-template-columns: 96px minmax(0, 1fr) 76px;
+  .cleanup-row-estimate {
+    display: none;
   }
 }
 </style>

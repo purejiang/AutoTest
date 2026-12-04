@@ -21,26 +21,37 @@ export interface PlanStats {
   data_dir_size?: number
   scripts_dir_size?: number
   trash_scripts?: number
+  trash_scripts_size?: number
   runs: number
   artifacts: number
   oldest_run_at: string | null
   retention_days: number
 }
 
-// ---------------------------------------------------------------- 存储统计
+// ---------------------------------------------------------------- 存储统计（按大类分组）
 
-export interface StorageSubjectRow {
-  id: 'database' | 'artifacts' | 'reports' | 'diag' | 'log' | 'scripts' | 'other'
+/** 大类下的子项（如「运行产物」下的产物/报告）；没有子项的大类为空数组。 */
+export interface StorageItem {
+  id: string
   label: string
   size: number
-  /** 0–100，保留一位小数，用于占比条与文字。 */
+}
+
+export type StorageGroupId = 'scripts' | 'runs' | 'logs' | 'database' | 'other'
+
+export interface StorageGroup {
+  id: StorageGroupId
+  label: string
+  size: number
+  /** 0–100，保留一位小数。 */
   percent: number
-  /** 副标：如数据库可回收空间、脚本回收站数量。 */
+  /** 副标：数据库可回收、脚本回收站数量等。 */
   note: string | null
+  items: StorageItem[]
 }
 
 export interface StorageBreakdown {
-  rows: StorageSubjectRow[]
+  groups: StorageGroup[]
   /** 数据目录 + 脚本目录的总占用（占比分母）。 */
   total: number
 }
@@ -55,47 +66,85 @@ function percentOf(size: number, total: number): number {
   return Math.round((size / total) * 1000) / 10
 }
 
-/** 按科目拆存储占用：数据库 / 运行产物 / 运行报告 / 镜像诊断 / 运行日志 / 脚本目录 / 其他。 */
+/**
+ * 按大类拆存储占用（用户视角）：
+ * - 脚本：脚本列表 + 回收站（脚本目录整体）
+ * - 运行产物：运行产物文件 + 运行报告
+ * - 日志与诊断：运行日志 + 镜像诊断日志
+ * - 数据库：SQLite（db + WAL + shm）
+ * - 其他：data_dir 里未归类杂项（配置/变量等）
+ */
 export function buildStorageBreakdown(stats: PlanStats): StorageBreakdown {
-  const db = safeNumber(stats.db_size)
+  const scriptsTotal = safeNumber(stats.scripts_dir_size)
+  const trashSize = safeNumber(stats.trash_scripts_size)
+  const scriptsActive = Math.max(0, scriptsTotal - trashSize)
   const artifacts = safeNumber(stats.artifacts_size)
   const reports = safeNumber(stats.reports_size)
   const diag = safeNumber(stats.diag_size)
   const log = safeNumber(stats.log_size)
+  const db = safeNumber(stats.db_size)
   const other = safeNumber(stats.other_size)
-  const scripts = safeNumber(stats.scripts_dir_size)
-  const dataDir = safeNumber(stats.data_dir_size) || db + artifacts + reports + diag + log + other
-  const total = dataDir + scripts
-  const dbFree = safeNumber(stats.db_free_bytes)
-  const trash = safeNumber(stats.trash_scripts)
+  const total = scriptsTotal + artifacts + reports + diag + log + db + other
 
-  const rows: StorageSubjectRow[] = [
+  const groups: StorageGroup[] = [
+    {
+      id: 'scripts',
+      label: '脚本',
+      size: scriptsTotal,
+      percent: percentOf(scriptsTotal, total),
+      note: safeNumber(stats.trash_scripts) > 0 ? `回收站 ${safeNumber(stats.trash_scripts)} 个` : null,
+      items: [
+        { id: 'script-list', label: '脚本列表', size: scriptsActive },
+        { id: 'script-trash', label: '回收站', size: trashSize },
+      ],
+    },
+    {
+      id: 'runs',
+      label: '运行产物',
+      size: artifacts + reports,
+      percent: percentOf(artifacts + reports, total),
+      note: null,
+      items: [
+        { id: 'run-artifacts', label: '产物文件', size: artifacts },
+        { id: 'run-reports', label: '运行报告', size: reports },
+      ],
+    },
+    {
+      id: 'logs',
+      label: '日志与诊断',
+      size: log + diag,
+      percent: percentOf(log + diag, total),
+      note: null,
+      items: [
+        { id: 'run-log', label: '运行日志', size: log },
+        { id: 'mirror-diag', label: '镜像诊断', size: diag },
+      ],
+    },
     {
       id: 'database',
       label: '数据库',
       size: db,
       percent: percentOf(db, total),
-      note: dbFree > 0 ? `可回收 ${formatBytes(dbFree)}` : null,
+      note: safeNumber(stats.db_free_bytes) > 0 ? `可回收 ${formatBytes(safeNumber(stats.db_free_bytes))}` : null,
+      items: [],
     },
-    { id: 'artifacts', label: '运行产物', size: artifacts, percent: percentOf(artifacts, total), note: null },
-    { id: 'reports', label: '运行报告', size: reports, percent: percentOf(reports, total), note: null },
-    { id: 'diag', label: '镜像诊断日志', size: diag, percent: percentOf(diag, total), note: null },
-    { id: 'log', label: '运行日志', size: log, percent: percentOf(log, total), note: null },
     {
-      id: 'scripts',
-      label: '脚本目录',
-      size: scripts,
-      percent: percentOf(scripts, total),
-      note: trash > 0 ? `回收站 ${trash} 个脚本` : null,
+      id: 'other',
+      label: '其他',
+      size: other,
+      percent: percentOf(other, total),
+      note: '配置 / 变量等',
+      items: [],
     },
-    { id: 'other', label: '其他（配置 / 变量等）', size: other, percent: percentOf(other, total), note: null },
   ]
-  return { rows, total }
+  return { groups, total }
 }
 
 // ---------------------------------------------------------------- 清理科目
 
 export type CleanupRisk = 'safe' | 'caution' | 'danger'
+
+export type CleanupGroup = '运行产物' | '日志与诊断' | '数据库' | '脚本'
 
 export interface CleanupItemMeta {
   id: CleanupItemId
@@ -103,6 +152,7 @@ export interface CleanupItemMeta {
   desc: string
   risk: CleanupRisk
   riskLabel: string
+  group: CleanupGroup
 }
 
 /** 清理科目清单（顺序即 UI 顺序；与后端 cleanup-selected 的 item id 一一对应）。 */
@@ -113,6 +163,7 @@ export const CLEANUP_ITEMS: readonly CleanupItemMeta[] = [
     desc: '按保留天数删除已结束的运行记录、产物文件与报告；进行中的任务不会被删除。',
     risk: 'danger',
     riskLabel: '不可恢复',
+    group: '运行产物',
   },
   {
     id: 'orphan_files',
@@ -120,13 +171,7 @@ export const CLEANUP_ITEMS: readonly CleanupItemMeta[] = [
     desc: '清理 reports / artifacts 目录里数据库已无引用的文件；仍被引用的文件不会动。',
     risk: 'safe',
     riskLabel: '只删无引用',
-  },
-  {
-    id: 'vacuum',
-    label: '数据库整理',
-    desc: 'checkpoint + VACUUM 回收 SQLite 空闲页与 WAL；执行瞬间数据库短暂不可写。',
-    risk: 'caution',
-    riskLabel: '短暂锁库',
+    group: '运行产物',
   },
   {
     id: 'diag_logs',
@@ -134,6 +179,7 @@ export const CLEANUP_ITEMS: readonly CleanupItemMeta[] = [
     desc: 'data/diag 下的镜像性能 JSONL；只影响事后分析，不影响运行记录。',
     risk: 'safe',
     riskLabel: '可重建',
+    group: '日志与诊断',
   },
   {
     id: 'runtime_log',
@@ -141,6 +187,15 @@ export const CLEANUP_ITEMS: readonly CleanupItemMeta[] = [
     desc: 'autotest.log 轮转一次并删除旧备份；当前日志从新文件继续记录。',
     risk: 'safe',
     riskLabel: '可重建',
+    group: '日志与诊断',
+  },
+  {
+    id: 'vacuum',
+    label: '数据库整理',
+    desc: 'checkpoint + VACUUM 回收 SQLite 空闲页与 WAL；执行瞬间数据库短暂不可写。',
+    risk: 'caution',
+    riskLabel: '短暂锁库',
+    group: '数据库',
   },
   {
     id: 'script_trash',
@@ -148,6 +203,7 @@ export const CLEANUP_ITEMS: readonly CleanupItemMeta[] = [
     desc: '永久删除回收站里的脚本；仍被引用/占用的条目跳过并在结果里报告。',
     risk: 'caution',
     riskLabel: '永久删除',
+    group: '脚本',
   },
 ]
 
@@ -171,6 +227,8 @@ export function estimateOf(
       return safeNumber(stats.log_size)
     case 'vacuum':
       return safeNumber(stats.db_free_bytes)
+    case 'script_trash':
+      return safeNumber(stats.trash_scripts_size)
     default:
       return null
   }
@@ -178,11 +236,9 @@ export function estimateOf(
 
 /** 无法给出精确大小科目时的副标（如回收站条目数）。 */
 export function estimateNote(id: CleanupItemId, stats: PlanStats | null | undefined): string | null {
-  if (id === 'script_trash') {
-    const count = safeNumber(stats?.trash_scripts)
-    return count > 0 ? `回收站 ${count} 个脚本` : '回收站为空'
-  }
-  return '预览时估算'
+  if (id === 'expired_runs') return '按保留天数'
+  if (id === 'orphan_files') return '预览时估算'
+  return null
 }
 
 export interface SelectionSummary {

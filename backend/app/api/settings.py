@@ -202,6 +202,7 @@ def maintenance_stats(session: Session = Depends(get_db)) -> dict[str, Any]:
     diag_size = _dir_size(data_dir / "diag")
     log_size = sum(_size_of(path) for path in _log_files(data_dir))
     scripts_size = _dir_size(scripts_dir)
+    trash_size = _dir_size(trash_dir)
     data_dir_size = _dir_size(data_dir)
     # data_dir 里未归类的部分（配置、变量、产物/报告/诊断/日志之外的杂项）
     other_size = max(0, data_dir_size - db_size - artifacts_size - reports_size - diag_size - log_size)
@@ -216,6 +217,7 @@ def maintenance_stats(session: Session = Depends(get_db)) -> dict[str, Any]:
         "other_size": other_size,
         "data_dir_size": data_dir_size,
         "scripts_dir_size": scripts_size,
+        "trash_scripts_size": trash_size,
         "trash_scripts": len(list(trash_dir.glob("*.json"))) if trash_dir.is_dir() else 0,
         "runs": runs,
         "artifacts": artifacts,
