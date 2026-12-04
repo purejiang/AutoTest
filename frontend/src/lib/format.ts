@@ -177,6 +177,7 @@ export {
   TERMINAL_RUN_STATUSES,
   isActiveRunStatus,
   isTerminalRunStatus,
+  resolveLiveRunStatus,
   runProgressTone,
   runTerminalTitle,
 } from './runStatus'
@@ -321,6 +322,7 @@ const EVENT_TONE: Record<string, Tone> = {
   step_finished: 'green',
   step_skipped: 'gray',
   step_retry: 'amber',
+  step_late: 'amber',
   assert_result: 'cyan',
   log: 'gray',
   screenshot: 'violet',
@@ -358,6 +360,7 @@ const EVENT_LABEL: Record<string, string> = {
   when_started: '条件检查',
   when_result: '条件结果',
   step_retry: '重试',
+  step_late: '节奏落后',
 }
 
 export function runEventLabel(type: string): string {
@@ -408,6 +411,8 @@ export function summarizeRunEvent(event: { type: string; payload?: Record<string
     }
     case 'step_retry':
       return `${str(pick(payload, 'step_id'))} 第 ${str(pick(payload, 'attempt'))} 次重试：${str(pick(payload, 'error'))}`
+    case 'step_late':
+      return `${str(pick(payload, 'step_id'))} 比录制节奏晚 ${str(pick(payload, 'late_ms'))}ms（间隔 ${str(pick(payload, 'gap_ms'))}ms；下一步起自动回到节奏）`
     case 'assert_result':
       return `${str(pick(payload, 'step_id'))} 断言 ${str(pick(payload, 'kind'))} ${pick(payload, 'passed') ? '通过' : '未通过'} · ${str(pick(payload, 'detail'))}`
     case 'log':

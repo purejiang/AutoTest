@@ -268,6 +268,21 @@ function setRetryInterval(value: number | null | undefined): void {
           <span class="hint">主开关；节点里还要单独开启才会截图。</span>
         </div>
       </el-form-item>
+      <el-form-item label="每个节点执行后截图" class="full">
+        <div class="row wrap">
+          <el-switch
+            data-test="script-screenshot-each-step"
+            :model-value="settings.screenshot_each_step"
+            size="small"
+            aria-label="是否每个节点执行后截图"
+            @update:model-value="patchSettings({ screenshot_each_step: Boolean($event) })"
+          />
+          <span class="hint">
+            调试用：每次动作后拍一张并自动圈出点击位置，挂到该节点证据里。每步多一次
+            screencap（真机约 0.2~0.4s），长脚本会明显变慢。
+          </span>
+        </div>
+      </el-form-item>
     </div>
 
     <div class="section-label">采集</div>

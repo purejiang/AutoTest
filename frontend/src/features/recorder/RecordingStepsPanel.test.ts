@@ -67,6 +67,17 @@ describe('RecordingStepsPanel', () => {
     expect(rows[1]!.classes()).toContain('is-low')
   })
 
+  it('shows the event sequence number so users can tell which step it is', () => {
+    const wrapper = mountPanel()
+    const rows = wrapper.findAll('.rec-step')
+    expect(rows[0]!.find('.rseq').text()).toBe('1')
+    expect(rows[1]!.find('.rseq').text()).toBe('2')
+    expect(rows[0]!.find('.rseq').attributes('title')).toBe('第 1 步')
+    // seq 与列表顺序一致（按 seq 排序）
+    const seqs = wrapper.findAll('.rseq').map((node) => node.text())
+    expect(seqs).toEqual(['1', '2'])
+  })
+
   it('highlights the current row and emits select on click', async () => {
     const wrapper = mountPanel({ currentSeq: 2 })
     const rows = wrapper.findAll('.rec-step')

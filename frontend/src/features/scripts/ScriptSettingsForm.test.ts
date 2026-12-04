@@ -54,7 +54,7 @@ describe('ScriptSettingsForm 采集开关', () => {
   it('全局关闭时 logcat / 抓包开关置灰，其它开关不受影响', () => {
     const wrapper = mountForm(normalizeDraft({ steps: [] }))
 
-    expect(wrapper.findAll('.fake-switch')).toHaveLength(4)
+    expect(wrapper.findAll('.fake-switch')).toHaveLength(5)  // 失败截图 + 逐节点截图各一个
     expect(wrapper.find('[data-test="capture-logcat"]').attributes('data-disabled')).toBe('true')
     expect(wrapper.find('[data-test="capture-network"]').attributes('data-disabled')).toBe('true')
     expect(wrapper.find('[data-test="script-screenshot"]').attributes('data-disabled')).toBe('false')

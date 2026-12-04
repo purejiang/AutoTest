@@ -10,7 +10,7 @@ import {
 } from './settingsGroups'
 import { isSettingsTab } from './settingsTabs'
 
-// 与后端 backend/app/config.py SETTINGS_SCHEMA 对齐的 33 个 key。
+// 与后端 backend/app/config.py SETTINGS_SCHEMA 对齐的 34 个 key。
 const SCHEMA_KEYS = [
   'adb.path',
   'adb.connect_timeout_s',
@@ -33,6 +33,7 @@ const SCHEMA_KEYS = [
   'recording.confirm_before_save',
   'recording.screenshot',
   'recording.target_mode',
+  'recording.gap_cap_ms',
   'recording.video',
   'recording.video_size',
   'recording.video_bit_rate',

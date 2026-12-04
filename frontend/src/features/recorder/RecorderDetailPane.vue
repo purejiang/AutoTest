@@ -31,6 +31,7 @@ import StatusTag from '@/components/StatusTag.vue'
 
 import ConvertToScriptDialog, { type ConvertSubmitOptions } from './ConvertToScriptDialog.vue'
 import RecorderPlayerOverlay from './RecorderPlayerOverlay.vue'
+import ScreenshotPreviewDialog from './ScreenshotPreviewDialog.vue'
 import RecorderTimeline from './RecorderTimeline.vue'
 import RecordingStepsPanel from './RecordingStepsPanel.vue'
 import { mergeCustomSteps, type CustomNodeDraft } from './lib/customNodes'
@@ -40,6 +41,8 @@ import { buildDetailTimeline } from './lib/detailTimeline'
 import {
   eventCoordText,
   eventFrameLabel,
+  eventScreenshotAgeMs,
+  eventScreenshotAgeText,
   eventScreenshotUrl,
 } from './lib/eventDisplay'
 import { eventPoint, findEventPoint, parseRecordingVideoMeta } from './lib/recordingVideo'
@@ -174,14 +177,35 @@ const previewEvent = computed<RecordingEvent | null>(() => {
   return activeEvent.value
 })
 const previewUrl = computed(() => (previewEvent.value ? eventScreenshotUrl(previewEvent.value) : null))
+// 新录制的截图落盘时已烘焙标记（payload.screenshot_annotated）；有标记时不再叠 CSS 点，避免两个圈
+const previewAnnotated = computed(
+  () => previewEvent.value?.payload?.screenshot_annotated === true,
+)
+// 大图预览：element-plus 自带 viewer 只显示原图，放大会丢掉点击特效；改成项目内的覆盖层预览
+const shotPreviewOpen = ref(false)
+
+function openShotPreview(): void {
+  if (!previewUrl.value) return
+  shotPreviewOpen.value = true
+}
 const previewLabel = computed(() => (previewEvent.value ? eventFrameLabel(previewEvent.value) : '未选择事件'))
+const previewAgeMs = computed(() => {
+  const event = previewEvent.value
+  return event ? eventScreenshotAgeMs(event) : null
+})
+const previewAgeText = computed(() => {
+  const event = previewEvent.value
+  return event ? eventScreenshotAgeText(event) : null
+})
 const previewDetail = computed(() => {
   const event = previewEvent.value
   if (!event) return ''
   const confidence =
     event.confidence === 'low' ? '低置信度' : event.confidence === 'medium' ? '中置信度' : '高置信度'
   const reason = String(event.payload?.confidence_reason ?? '').trim()
-  return `${eventCoordText(event)} · ${confidence}${reason ? ` · ${reason}` : ''}`
+  // 截图是「操作前采样帧」：明确标出比点击早多久，避免拿它和点击瞬间画面对比
+  const shot = previewAgeText.value ? `截图${previewAgeText.value}` : ''
+  return [eventCoordText(event), confidence, shot, reason].filter(Boolean).join(' · ')
 })
 /** 手机预览里的触控点位置（百分比）。 */
 const screenSize = computed<{ width: number; height: number } | null>(() => {
@@ -675,23 +699,29 @@ defineExpose({
         </Notice>
 
         <div class="rec-top">
-          <div class="rec-phone" :title="previewUrl ? '点击放大截图' : previewLabel">
+          <div class="rec-phone" :title="previewUrl ? '点击放大截图' : previewLabel" @click="openShotPreview">
             <div class="rec-phone-frame">
               <div class="rec-phone-screen">
                 <el-image
                   v-if="previewUrl"
                   :src="previewUrl"
-                  :preview-src-list="[previewUrl]"
                   fit="cover"
                   class="rec-phone-shot"
-                  preview-teleported
                 />
                 <div v-else class="rec-phone-empty">
                   <SignalIcon name="phone" :size="22" />
                   <span>{{ events.length > 0 ? '暂无截图' : '暂无事件' }}</span>
                 </div>
-                <i v-if="previewPoint" class="rec-phone-point" :style="previewPoint" aria-hidden="true" />
+                <i
+                  v-if="previewPoint && !previewAnnotated"
+                  class="rec-phone-point"
+                  :style="previewPoint"
+                  aria-hidden="true"
+                />
                 <b class="rec-phone-label">{{ previewLabel }}</b>
+                <b v-if="previewAgeText" class="rec-phone-age" :title="'截图是操作前采样帧，比本次点击早 ' + ((previewAgeMs ?? 0) / 1000).toFixed(1) + 's'">
+                  {{ previewAgeText }}
+                </b>
               </div>
             </div>
             <span class="rec-phone-detail" :title="previewDetail">{{ previewDetail }}</span>
@@ -816,6 +846,16 @@ defineExpose({
         @update:content-ms="onPlayerContent"
         @update:playing="onPlayerPlaying"
         @select-event="selectEvent"
+      />
+
+      <ScreenshotPreviewDialog
+        :open="shotPreviewOpen"
+        :url="previewUrl"
+        :event="previewEvent"
+        :screen="screenSize"
+        :annotated="previewAnnotated"
+        :age-ms="previewAgeMs"
+        @close="shotPreviewOpen = false"
       />
     </template>
   </section>
@@ -963,6 +1003,20 @@ defineExpose({
 .rec-phone-shot {
   width: 100%;
   height: 100%;
+}
+
+.rec-phone-age {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(4, 6, 9, 0.72);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 8.5px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
 }
 
 .rec-phone-shot :deep(img) {

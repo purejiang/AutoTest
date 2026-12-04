@@ -108,6 +108,7 @@ defineExpose({ scrollToCurrent: () => scrollRef.value?.scrollTo({ top: 0 }) })
           @click.stop
           @change="toggleSelect(row.seq, $event)"
         />
+        <span class="rseq mono" :title="`第 ${row.seq} 步`">{{ row.seq }}</span>
         <span class="rtime">{{ row.timeText }}</span>
         <StatusTag class="rtag" :tone="row.kindTone">{{ row.kindTag }}</StatusTag>
         <span class="rdesc" :title="row.description">{{ row.description }}</span>
@@ -161,7 +162,7 @@ defineExpose({ scrollToCurrent: () => scrollRef.value?.scrollTo({ top: 0 }) })
 
 .rec-step {
   display: grid;
-  grid-template-columns: 42px 46px minmax(0, 1fr) auto;
+  grid-template-columns: 30px 42px 46px minmax(0, 1fr) auto;
   gap: 10px;
   align-items: center;
   padding: 7px 6px;
@@ -173,7 +174,7 @@ defineExpose({ scrollToCurrent: () => scrollRef.value?.scrollTo({ top: 0 }) })
 }
 
 .rec-step.has-check {
-  grid-template-columns: 18px 42px 46px minmax(0, 1fr) auto;
+  grid-template-columns: 18px 30px 42px 46px minmax(0, 1fr) auto;
 }
 
 .rec-step:hover {
@@ -201,6 +202,17 @@ defineExpose({ scrollToCurrent: () => scrollRef.value?.scrollTo({ top: 0 }) })
 
 .step-check {
   margin: 0;
+}
+
+.rseq {
+  color: var(--muted-2);
+  font-size: 10px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.rec-step.is-current .rseq {
+  color: var(--accent);
 }
 
 .rtime {

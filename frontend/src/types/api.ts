@@ -202,6 +202,11 @@ export interface ScriptSettings {
   default_delay_before_ms: number
   /** 全节点默认执行后停顿；节点 delay_after_ms=0 时生效（0 = 不停顿） */
   default_delay_after_ms: number
+  /**
+   * 回放节奏口径：gaps = 执行前整段 sleep(delay_before_ms)（手写/旧脚本）；
+   * anchored = delay_before_ms 是「上一动作起点 → 本步动作起点」的最小间隔，节点自身耗时不累积（录制转换生成）。
+   */
+  timeline_mode: 'gaps' | 'anchored'
   on_fail: 'abort' | 'continue'
   logcat: boolean
   /** logcat 范围：device=整机；app=只保留脚本涉及应用（运行时按 PID 过滤）。 */
@@ -212,6 +217,8 @@ export interface ScriptSettings {
   network_capture: boolean
   retry: Retry | null
   screenshot_on_fail: boolean
+  /** 运行监听：每个节点执行完补一张截图（自动圈出点击位置）。默认关，每步多一次 screencap。 */
+  screenshot_each_step: boolean
   /** 新建节点默认重跑安全性：只作为新节点初值，不参与运行时继承。 */
   default_rerun_safety: RerunSafety
 }

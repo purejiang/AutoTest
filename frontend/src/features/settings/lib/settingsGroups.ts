@@ -27,6 +27,7 @@ export const GROUP_KEYS: Record<KeyGroup, readonly string[]> = {
     'recording.confirm_before_save',
     'recording.target_mode',
     'recording.screenshot',
+    'recording.gap_cap_ms',
     'recording.video',
     'recording.video_size',
     'recording.video_bit_rate',

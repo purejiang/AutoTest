@@ -57,6 +57,26 @@ export function eventScreenshotUrl(event: RecordingEvent): string | null {
   return typeof value === 'string' && value.trim() ? value : null
 }
 
+/**
+ * 截图比「本次操作」早多少毫秒（操作前采样帧的年龄）。
+ *
+ * 截图是后台采样的操作前画面，不是点击瞬间抓的：活跃期约 0.5s 一张，空闲 2s 一张，
+ * 所以可能比点击早零点几秒（上限 2.5s，更旧的帧不挂）。返回 null 表示没有该信息（老录制）。
+ */
+export function eventScreenshotAgeMs(event: RecordingEvent): number | null {
+  const value = (event.payload as Record<string, unknown> | null | undefined)?.screenshot_age_ms
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null
+  return Math.round(value)
+}
+
+/** 「早 0.6s」/「近实时」文案；null 表示没有截图年龄信息。 */
+export function eventScreenshotAgeText(event: RecordingEvent): string | null {
+  const age = eventScreenshotAgeMs(event)
+  if (age === null) return null
+  if (age < 150) return '近实时'
+  return `早 ${(age / 1000).toFixed(1)}s`
+}
+
 export function eventScreenshotError(event: RecordingEvent): string {
   const value = event.payload.screenshot_error
   return typeof value === 'string' ? value : ''

@@ -117,6 +117,7 @@ const DEFAULT_SETTINGS: ScriptSettings = {
   default_timeout_ms: 8000,
   default_delay_before_ms: 0,
   default_delay_after_ms: 0,
+  timeline_mode: 'gaps',
   on_fail: 'abort',
   logcat: false,
   logcat_scope: 'device',
@@ -124,6 +125,7 @@ const DEFAULT_SETTINGS: ScriptSettings = {
   network_capture: false,
   retry: null,
   screenshot_on_fail: true,
+  screenshot_each_step: false,
   default_rerun_safety: 'safe',
 }
 
@@ -159,6 +161,7 @@ export function normalizeDraft(raw: Partial<ScriptData>): ScriptData {
       ...(raw.settings ?? {}),
       // 旧脚本可能没有该字段或存过 null；统一按关闭处理。
       network_capture: Boolean(raw.settings?.network_capture),
+      screenshot_each_step: Boolean(raw.settings?.screenshot_each_step),
       logcat_scope: raw.settings?.logcat_scope === 'app' ? 'app' : 'device',
       logcat_package: String(raw.settings?.logcat_package ?? ''),
       default_rerun_safety:

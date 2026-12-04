@@ -2,7 +2,14 @@ import { describe, expect, it } from 'vitest'
 
 import type { RecordingEvent } from '@/types/api'
 
-import { buildRecordingEventRows, eventFrameLabel, eventKindTag, recordingEventDescription } from './eventDisplay'
+import {
+  buildRecordingEventRows,
+  eventFrameLabel,
+  eventKindTag,
+  eventScreenshotAgeMs,
+  eventScreenshotAgeText,
+  recordingEventDescription,
+} from './eventDisplay'
 
 function event(overrides: Partial<RecordingEvent> & { seq: number; kind: string }): RecordingEvent {
   return {
@@ -64,5 +71,27 @@ describe('eventDisplay · 事件行', () => {
     expect(rows[3]!.meta).toBe('swipe-1')
     expect(rows[0]!.frameLabel).toBe('click · 登录')
     expect(eventFrameLabel(event({ seq: 9, kind: 'tap', payload: { x: 10, y: 20 } }))).toBe('click · 点击 (10, 20)')
+  })
+})
+
+describe('eventDisplay · 截图年龄（操作前采样帧）', () => {
+  it('reads screenshot_age_ms and formats it', () => {
+    const recent = event({ seq: 1, kind: 'tap', payload: { screenshot_age_ms: 60 } })
+    const older = event({ seq: 2, kind: 'tap', payload: { screenshot_age_ms: 640 } })
+    expect(eventScreenshotAgeMs(recent)).toBe(60)
+    expect(eventScreenshotAgeText(recent)).toBe('近实时')
+    expect(eventScreenshotAgeMs(older)).toBe(640)
+    expect(eventScreenshotAgeText(older)).toBe('早 0.6s')
+  })
+
+  it('returns null when the field is missing or invalid (old recordings)', () => {
+    expect(eventScreenshotAgeMs(event({ seq: 1, kind: 'tap' }))).toBeNull()
+    expect(eventScreenshotAgeText(event({ seq: 1, kind: 'tap' }))).toBeNull()
+    expect(
+      eventScreenshotAgeMs(event({ seq: 1, kind: 'tap', payload: { screenshot_age_ms: 'nope' } })),
+    ).toBeNull()
+    expect(
+      eventScreenshotAgeMs(event({ seq: 1, kind: 'tap', payload: { screenshot_age_ms: -5 } })),
+    ).toBeNull()
   })
 })
