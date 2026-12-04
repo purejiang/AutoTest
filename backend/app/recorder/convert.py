@@ -51,11 +51,15 @@ _SKIP_KINDS: set[str] = set()
 
 # 回放时序：把录制事件之间的真实间隔还原成节点的 delay_before_ms，
 # 否则回放会「瞬间连点」，而页面动画/网络都没跟上（用户反馈「运行和操作不一样」）。
-# 步骤间隔还原上限：人类等加载/看界面可能是十几秒，不能截断成 3s（否则回放"太快"）
-_STEP_DELAY_MAX_MS = 15_000
+# 步骤间隔还原上限：人类等加载/看界面可能是十几秒，不能截断成 3s（否则回放"太快"）。
+# 实际上限取设置 recording.gap_cap_ms（默认 60s）；下面的常量只是读不到配置时的兜底。
+_STEP_DELAY_MAX_MS = 60_000
 # 轨迹采样上限（与录制端一致）
 _MAX_GESTURE_PATH = 240
 _FIRST_STEP_DELAY_MS = 800
+TIMELINE_MODE_GAPS = "gaps"
+TIMELINE_MODE_ANCHORED = "anchored"
+TIMELINE_MODES = (TIMELINE_MODE_GAPS, TIMELINE_MODE_ANCHORED)
 
 # rerun_safety：录制出来的手势/输入/按键都按 safe 处理（契约 §3）
 _SAFE_TYPES = {"click", "long_click", "swipe", "drag", "input", "key"}
@@ -495,12 +499,41 @@ def _event_timestamp(event: Any) -> float | None:
     return None
 
 
-def _gap_delay_ms(previous_ts: float | None, current_ts: float | None) -> int:
-    """两次操作之间的真实间隔 → 节点 delay_before_ms（上限 3s，避免录到长离开）。"""
+def _gap_delay_ms(
+    previous_ts: float | None,
+    current_ts: float | None,
+    cap_ms: int | None = None,
+) -> int:
+    """两次操作之间的真实间隔 → 节点 delay_before_ms。
+
+    ``cap_ms`` 来自设置 ``recording.gap_cap_ms``（默认 60s）；None 时用模块兜底常量。
+    入参是「动作起点」时间（见 ``_event_onset_ts``），所以长按/滑动的手势时长不会被
+    算进下一次等待里。
+    """
     if previous_ts is None or current_ts is None:
         return 0
+    cap = _STEP_DELAY_MAX_MS if cap_ms is None else max(0, int(cap_ms))
     gap = int(round((current_ts - previous_ts) * 1000))
-    return max(0, min(_STEP_DELAY_MAX_MS, gap))
+    return max(0, min(cap, gap))
+
+
+def _event_onset_ts(event: Any) -> float | None:
+    """事件「动作起点」时间（秒）：``created_at - duration_ms``。
+
+    物理录制的 ``created_at`` 是手势**结束**落库的时刻；如果直接拿它当下一次间隔的基准，
+    长按/滑动会把自己的时长多算进等待里（单次可达几百毫秒）。没有 duration 的点按
+    或缺时间戳的事件，退回 ``_event_timestamp``。
+    """
+    end_ts = _event_timestamp(event)
+    if end_ts is None:
+        return None
+    try:
+        duration_ms = float(_event_payload(event).get("duration_ms") or 0)
+    except (TypeError, ValueError):
+        duration_ms = 0.0
+    if duration_ms <= 0:
+        return end_ts
+    return end_ts - duration_ms / 1000.0
 
 
 TARGET_MODE_POINT = "point"
@@ -676,6 +709,7 @@ def events_to_script(
     include_seqs: Iterable[int] | None = None,
     seq_from: int | None = None,
     seq_to: int | None = None,
+    gap_cap_ms: int | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """录制事件 -> 契约 §3 脚本。
 
@@ -685,6 +719,8 @@ def events_to_script(
     - app 启动/切换事件会生成 app 节点（保证回放从同一界面开始）；
     - target_mode=point（默认）：点击/长按记绝对坐标（游戏/自绘 UI 唯一可靠方式）；
       target_mode=element：优先元素定位，失败退回坐标；
+    - 节奏：``delay_before_ms`` = 相邻事件「动作起点」的间隔（上限 ``gap_cap_ms``），
+      生成脚本 ``settings.timeline_mode="anchored"``，回放按上一动作起点锚定、不累积滞后；
     - warnings 为面向用户的中文提示（坐标定位、低置信度、疑似滚动等）。
 
     返回 (script, warnings)，script 结构可通过 `schemas.validate_script()`。
@@ -715,7 +751,9 @@ def events_to_script(
     low_confidence_nodes = 0
     swipe_count = 0
     skipped = 0
-    previous_ts: float | None = None
+    # 「动作起点」基准：created_at - duration_ms；相邻事件按起点算间隔，手势时长不进等待。
+    previous_onset_ts: float | None = None
+    capped_gaps = 0
     name_counters: dict[str, int] = {}
 
     for event in events:
@@ -755,7 +793,7 @@ def events_to_script(
         if confidence == CONFIDENCE_LOW:
             low_confidence_nodes += 1
 
-        event_ts = _event_timestamp(event)
+        onset_ts = _event_onset_ts(event)
 
         # point 模式下点击都是坐标定位：输入事件的目标（元素）在回放时未必可靠，
         # 统一改为「先点击上一个触点坐标聚焦，再输入」。
@@ -774,7 +812,7 @@ def events_to_script(
                             "enabled": True,
                             "when": None,
                             "timeout_ms": None,
-                            "delay_before_ms": _gap_delay_ms(previous_ts, event_ts) if steps else _FIRST_STEP_DELAY_MS,
+                            "delay_before_ms": _gap_delay_ms(previous_onset_ts, onset_ts, gap_cap_ms) if steps else _FIRST_STEP_DELAY_MS,
                             "delay_after_ms": 300,
                             "retry": None,
                             "on_fail": None,
@@ -794,13 +832,21 @@ def events_to_script(
                 params["target"] = None
                 description = (description + "；目标由上一节点点击聚焦").strip("；")
 
+        # 节奏基准用「动作起点」：上一步手势自身的时长不再被算进这一次等待里。
         delay = (
             _FIRST_STEP_DELAY_MS
             if not steps
-            else _gap_delay_ms(previous_ts, event_ts)
+            else _gap_delay_ms(previous_onset_ts, onset_ts, gap_cap_ms)
         )
-        if event_ts is not None:
-            previous_ts = event_ts
+        if onset_ts is not None and previous_onset_ts is not None and steps:
+            raw_gap = int(round((onset_ts - previous_onset_ts) * 1000))
+            if raw_gap > delay:
+                capped_gaps += 1
+                description = (
+                    description + f"；原间隔 {raw_gap / 1000:.1f}s 已按上限 {delay / 1000:.1f}s 截断"
+                )[:500]
+        if onset_ts is not None:
+            previous_onset_ts = onset_ts
 
         steps.append(
             {
@@ -832,6 +878,8 @@ def events_to_script(
             # 录制脚本不额外加默认停顿：节奏由事件时间间隔还原到节点的 delay_before_ms。
             "default_delay_before_ms": 0,
             "default_delay_after_ms": 0,
+            # 回放按「上一动作起点」锚定：节点自身执行/记账耗时被后续等待吸收，不累积滞后。
+            "timeline_mode": TIMELINE_MODE_ANCHORED,
             "on_fail": "abort",
             "logcat": False,
             "logcat_scope": "device",
@@ -857,7 +905,14 @@ def events_to_script(
             )
     delayed_steps = sum(1 for step in steps if int(step.get("delay_before_ms") or 0) > 0)
     if delayed_steps:
-        warnings.append(f"已按录制时的操作间隔还原 {delayed_steps} 个节点的延迟（回放更接近人工节奏）")
+        warnings.append(
+            f"已按录制时的操作间隔还原 {delayed_steps} 个节点的延迟（回放按上一动作起点锚定节奏，不累积滞后）"
+        )
+    if capped_gaps:
+        cap_text = f"{(gap_cap_ms if gap_cap_ms is not None else _STEP_DELAY_MAX_MS) / 1000:.0f}s"
+        warnings.append(
+            f"{capped_gaps} 个操作间隔超过保留上限 {cap_text}，已截断（可在设置「录制间隔保留上限」调大）"
+        )
     if skipped:
         warnings.append(f"{skipped} 个事件无法转换，已跳过")
     if coordinate_nodes and target_mode == TARGET_MODE_ELEMENT:

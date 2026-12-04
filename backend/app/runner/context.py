@@ -549,12 +549,16 @@ class RunContext:
         step_id: str | None = None,
         node_address: str | None = None,
         cancel_event: threading.Event | None = None,
+        annotation: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """driver.screenshot() → artifacts/run_<id>/xxx.png + artifacts 行 + screenshot 事件。
 
         ``force=False`` 时，超时/停止后返回的迟到截图不落盘；``force=True`` 仅供引擎
         在节点失败后记录失败现场（此时 attempt 已取消）。失败现场线程会显式传
         ``step_id/node_address/cancel_event``，避免主循环进入下一节点后字段串台。
+
+        ``annotation`` 为 ``annotate.marks_from_*`` 产出的标记描述（点击点/起终点连线），
+        落盘前画到截图上——录制截图、节点截图、失败截图共用同一套标注。
         """
         if cancel_event is not None and cancel_event.is_set():
             raise StepTimeout("screenshot cancelled before capture")
@@ -585,6 +589,10 @@ class RunContext:
         data = bytes(raw)
         if cancel_event is not None and cancel_event.is_set():
             raise StepTimeout("screenshot cancelled before write")
+        if annotation:
+            from ..annotate import annotate_raster  # 局部导入：标注是可选的旁路能力
+
+            data = annotate_raster(data, annotation)
         path.write_bytes(data)
 
         artifact_id: int | None = None
@@ -600,6 +608,7 @@ class RunContext:
                     meta={
                         "step_id": step_id,
                         "node_address": address,
+                        **({"annotated": True} if annotation else {}),
                     },
                 )
                 session.add(artifact)

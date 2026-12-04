@@ -13,6 +13,8 @@ dependencies = [
     "jinja2>=3.1",
     "python-multipart>=0.0.9",
     "websockets>=12.0",
+    # 截图标注（圈出点击位置）直接用；uiautomator2 也依赖它，这里显式声明。
+    "pillow>=10.0",
 ]
 
 [project.optional-dependencies]

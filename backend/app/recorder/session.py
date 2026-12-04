@@ -33,6 +33,7 @@ from sqlalchemy.exc import IntegrityError
 
 from .. import config
 from ..android.driver import KEY_CODES, resolve_key
+from ..annotate import annotate_file, marks_from_event_payload
 from ..db import session_scope
 from ..errors import ApiError
 from ..logs import logger
@@ -64,13 +65,17 @@ _LINUX_KEYCODE_TO_NAME: dict[int, str] = {
 }
 _SERIAL_RE = re.compile(r"[^A-Za-z0-9_.-]+")
 
-# 预览截图采样：活跃期（最近有事件）约 1s 一张，空闲约 4s 一张；
-# 事件落库时挂“最近一帧”（一定早于动作），超过 8s 的旧帧宁可不挂。
-_PREVIEW_ACTIVE_INTERVAL_S = 1.0
-_PREVIEW_IDLE_INTERVAL_S = 4.0
-_PREVIEW_ACTIVE_WINDOW_S = 4.0
-_PREVIEW_SETTLE_S = 0.3
-_PREVIEW_MAX_AGE_S = 8.0
+# 预览截图采样：截图是「操作前采样帧」，不是点击瞬间抓的（同步抓会阻塞触摸并拍到动作之后）。
+# 采样越密，截图越接近点击时刻，但每次 screencap 在无线 ADB 上要 0.2~0.5s，所以：
+# - 活跃期（最近 6s 有事件）0.5s 一张；
+# - 空闲 2s 一张（长时间不操作时也在刷新，避免下次点击挂到很旧的画面）；
+# - 动作后 0.15s 补一帧，供下一个事件当「操作前画面」；
+# - 超过 2.5s 的旧帧宁可不挂，并在 payload 记 screenshot_age_ms 让前端显示「早 N.Ns」。
+_PREVIEW_ACTIVE_INTERVAL_S = 0.5
+_PREVIEW_IDLE_INTERVAL_S = 2.0
+_PREVIEW_ACTIVE_WINDOW_S = 6.0
+_PREVIEW_SETTLE_S = 0.15
+_PREVIEW_MAX_AGE_S = 2.5
 
 
 # ================================================================ 事件总线（WS 用）
@@ -340,7 +345,8 @@ class _BaseRecorder:
         if frame is None:
             return
         source, captured_at, captured_iso, suffix = frame
-        if time.monotonic() - captured_at > _PREVIEW_MAX_AGE_S or not source.exists():
+        age_s = max(0.0, time.monotonic() - captured_at)
+        if age_s > _PREVIEW_MAX_AGE_S or not source.exists():
             return
         directory = self._shots_dir()
         directory.mkdir(parents=True, exist_ok=True)
@@ -352,7 +358,8 @@ class _BaseRecorder:
         url = config.artifact_url(path)
         if not url:
             return
-        frame_payload: dict[str, Any] | None = None
+        # 把点击点/滑动起终点画到“操作前画面”上：详情页与脚本预览一眼能看到点在哪。
+        # 标注失败不影响截图本身（annotate 内部吞异常）。
         with session_scope() as db:
             event = db.get(RecordingEvent, (str(self.recording_id), int(seq)))
             if event is None:
@@ -360,6 +367,12 @@ class _BaseRecorder:
             payload = dict(event.payload or {})
             payload["screenshot"] = url
             payload["screenshot_at"] = captured_iso
+            # 截图是「操作前采样帧」：把比点击早多久记下来，前端显示「早 N.Ns」，
+            # 避免用户拿它和点击瞬间（尤其动画/转场中的画面）直接对比。
+            payload["screenshot_age_ms"] = int(round(age_s * 1000))
+            marks = marks_from_event_payload(payload)
+            if marks and annotate_file(path, marks):
+                payload["screenshot_annotated"] = True
             event.payload = payload
             frame_payload = {
                 "kind": "event_update",
@@ -369,8 +382,7 @@ class _BaseRecorder:
                 "confidence": event.confidence,
                 "ts": event.created_at,
             }
-        if frame_payload is not None:
-            RecordingEventBus.publish(str(self.recording_id), frame_payload)
+        RecordingEventBus.publish(str(self.recording_id), frame_payload)
 
     def _stop_preview_sampler(self) -> None:
         self._preview_stop.set()
@@ -1343,6 +1355,14 @@ def _scope_note(
     return f"（{'；'.join(bits)}）" if bits else ""
 
 
+def _gap_cap_ms() -> int:
+    """转脚本时间隔保留上限（``recording.gap_cap_ms``）；读不到配置时用 convert 兜底常量。"""
+    try:
+        return int(config.get("recording.gap_cap_ms", convert._STEP_DELAY_MAX_MS))
+    except (TypeError, ValueError):  # pragma: no cover - 配置被写坏
+        return convert._STEP_DELAY_MAX_MS
+
+
 def to_script(
     recording_id: str,
     name: str | None = None,
@@ -1398,6 +1418,7 @@ def to_script(
             mode = convert.TARGET_MODE_POINT
     if mode not in convert.TARGET_MODES:
         mode = convert.TARGET_MODE_POINT
+    gap_cap_ms = _gap_cap_ms()
     script, warnings = convert.events_to_script(
         events,
         script_name,
@@ -1408,6 +1429,7 @@ def to_script(
         include_seqs=include_seqs,
         seq_from=seq_from,
         seq_to=seq_to,
+        gap_cap_ms=gap_cap_ms,
     )
     if not script.get("steps"):
         raise ApiError(

@@ -109,6 +109,9 @@ DEFAULTS: dict[str, Any] = {
     "recording.hierarchy_refresh_ms": 500,
     "recording.target_mode": "point",
     "recording.screenshot": True,
+    # 录制转脚本时单次操作间隔的保留上限（ms）。人类等加载/看界面可能是十几到几十秒，
+    # 旧实现硬截 15s 会让回放提前开点；默认 60s 基本等于不截断。
+    "recording.gap_cap_ms": 60_000,
     "recording.video": True,
     "recording.video_size": "original",
     "recording.video_bit_rate": 4_000_000,
@@ -298,6 +301,15 @@ SETTINGS_SCHEMA: list[dict[str, Any]] = [
         ],
         "desc": "录制转脚本的默认定位方式",
         "help": "坐标最稳；元素定位更耐分辨率变化，失败会回退坐标。",
+    },
+    {
+        "key": "recording.gap_cap_ms",
+        "type": "int",
+        "title": "录制间隔保留上限（ms）",
+        "min": 1000,
+        "max": 600_000,
+        "desc": "转脚本时单次操作间隔最多保留多久",
+        "help": "录制时等待加载/结算的长间隔按原值还原；超过该上限才截断，并在节点描述里注明。回放按「上一动作起点」锚定节奏，节点自身耗时不会累积成滞后。",
     },
     {
         "key": "recording.video",

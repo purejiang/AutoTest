@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC
+
 import pytest
 
 from app.android.driver import FakeDriver
@@ -367,7 +369,78 @@ def test_swipe_keeps_recorded_path_and_long_waits_are_not_truncated() -> None:
         {"x": 560, "y": 1000, "dt_ms": 130},
         {"x": 540, "y": 600, "dt_ms": 200},
     ]
-    assert steps[2]["delay_before_ms"] == 8000
+    # 动作起点差：event3 起点 7.95s（8.0 − 50ms 点按）− event2 起点 −0.3s（swipe 自身 300ms）
+    assert steps[2]["delay_before_ms"] == 8250
+    assert validate_script(script)["valid"] is True
+
+
+# ---------------------------------------------------------------- 回放节奏（anchored）
+def _ts(seconds: float) -> str:
+    base = 1_735_689_600  # 2025-01-01T00:00:00Z
+    from datetime import datetime
+
+    return datetime.fromtimestamp(base + seconds, tz=UTC).isoformat()
+
+
+def _timed(seq: int, onset_s: float, duration_ms: int = 50) -> dict:
+    """物理录制事件：created_at 是手势结束时刻，duration_ms 是手势时长。"""
+    from datetime import datetime
+
+    base = 1_735_689_600
+    created = datetime.fromtimestamp(base + onset_s + duration_ms / 1000.0, tz=UTC).isoformat()
+    return {
+        "seq": seq,
+        "kind": "tap",
+        "confidence": "medium",
+        "created_at": created,
+        "payload": {"x": 100 + seq, "y": 200, "duration_ms": duration_ms, "source": "physical"},
+    }
+
+
+def test_gap_uses_action_onset_not_gesture_end() -> None:
+    """间隔按「动作起点」算：上一步是 700ms 长按时，等待不应多出这 700ms。"""
+    events = [_timed(1, 0.0, duration_ms=700), _timed(2, 2.0, duration_ms=50)]
+    script, _warnings = convert.events_to_script(events, "起点")
+    # 旧实现（按 created_at 差）会得到 2000 - 700 + 50 = 1350ms，把长按时长算漏
+    assert script["steps"][1]["delay_before_ms"] == 2000
+
+
+def test_long_gap_is_not_clamped_to_15s_by_default() -> None:
+    """回归：真实 33.8s 的等待以前被硬截成 15s，回放提前开点。"""
+    events = [_timed(1, 0.0), _timed(2, 33.8)]
+    script, warnings = convert.events_to_script(events, "长等待")
+    assert script["steps"][1]["delay_before_ms"] == 33_800
+    assert not any("截断" in warning for warning in warnings)
+
+
+def test_gap_cap_comes_from_argument_and_is_annotated() -> None:
+    events = [_timed(1, 0.0), _timed(2, 40.0), _timed(3, 45.0)]
+    script, warnings = convert.events_to_script(events, "上限", gap_cap_ms=20_000)
+    steps = script["steps"]
+    assert steps[1]["delay_before_ms"] == 20_000
+    assert "原间隔 40.0s" in steps[1]["description"]
+    assert "上限 20.0s" in steps[1]["description"]
+    # 未超上限的间隔不受影响
+    assert steps[2]["delay_before_ms"] == 5_000
+    assert any("1 个操作间隔超过保留上限 20s" in warning for warning in warnings)
+
+
+def test_converted_script_uses_anchored_timeline() -> None:
+    events = [_timed(1, 0.0), _timed(2, 1.5)]
+    script, warnings = convert.events_to_script(events, "锚定")
+    assert script["settings"]["timeline_mode"] == "anchored"
+    assert validate_script(script)["valid"] is True
+    assert any("锚定" in warning for warning in warnings)
+
+
+def test_events_without_timestamp_keep_zero_gap_and_still_valid() -> None:
+    """无时间戳的事件：间隔退回 0，脚本仍可校验通过。"""
+    events = [
+        {"seq": 1, "kind": "tap", "payload": {"x": 1, "y": 2}, "confidence": "medium"},
+        {"seq": 2, "kind": "tap", "payload": {"x": 3, "y": 4}, "confidence": "medium"},
+    ]
+    script, _warnings = convert.events_to_script(events, "无时间戳")
+    assert script["steps"][1]["delay_before_ms"] == 0
     assert validate_script(script)["valid"] is True
 
 

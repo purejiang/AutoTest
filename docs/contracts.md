@@ -215,6 +215,19 @@ goto 目标、sub_script 存在性 warning）用 `schemas.validate_script()`。
   **0 = 跟随脚本默认**（`settings.default_delay_before_ms` / `settings.default_delay_after_ms`，默认 0 即不停顿），
   **非 0 = 该节点自定义**（覆盖默认，不叠加）。录制转换把真实操作间隔还原进节点 `delay_before_ms`
   （这些值 >0 即自定义），生成脚本的 `settings.default_delay_*` 固定写 0，所以录制回放节奏不受默认停顿影响。
+- 回放节奏口径 `settings.timeline_mode`（`gaps` | `anchored`，默认 `gaps`）：
+  - `gaps`（手写/旧脚本）：执行前整段 `sleep(delay_before_ms)`；节点自身执行与记账耗时**不在**间隔内，
+    会逐步累积滞后（真机实测 ≈188ms/步，248 步 ≈46s，表现为「前几步对、跑着跑着就不对」）；
+  - `anchored`（录制转换生成）：`delay_before_ms` 表示「**上一动作起点 → 本步动作起点**」的最小间隔。
+    引擎以最后一次动作开始执行的活跃时刻为锚，等待 = `max(0, 间隔 − 已流逝)`；执行耗时被后续等待吸收，
+    不累积。某一步特别慢只影响该步（输出 `late_ms`），下一步立即回到节奏，不会连点。`run_from` / `goto`
+    跳转后以目标节点为新锚，不会为对齐绝对时间而空等。锚在**每次 attempt** 开始时刷新（retry 后不连点）；
+    disabled / when 不满足的节点不更新锚。`delay_after_ms` 仍生效，但会被下一节点的锚定等待吸收。
+  - 录制转换的间隔按「动作起点」（`created_at − duration_ms`）计算，长按/滑动的手势时长不会多算进等待；
+    单次间隔上限取设置 `recording.gap_cap_ms`（默认 60000ms，旧实现硬截 15s），超限截断并在节点
+    `description` 与转换 `warnings` 注明。
+  - anchored 下步骤 `output.schedule = {gap_ms, wait_ms, late_ms, interval_ms}`；`late_ms ≥ 1000` 时发
+    `step_late` 运行事件（含 `step_id / late_ms / gap_ms / anchor_step_id`，5s 内不重复报）。
 - 失败处理顺序（与 UI 文案一致）：
   1. `when` 条件：`require` 不满足 → 节点直接 failed，**不重试**；`optional` 不满足 → skipped。
   2. 动作异常：可重试且已有重试次数未用完 → 等待 `interval_ms` 后重试同一动作；`retry.count` 是
@@ -225,9 +238,19 @@ goto 目标、sub_script 存在性 warning）用 `schemas.validate_script()`。
   4. `on_fail`（节点优先，其次脚本 `settings.on_fail`）：`abort` 中止整个运行 / `continue` 继续下一
      节点 / `goto` 跳到目标节点（重入会重置目标及之后节点的重试计数）。
   5. `screenshot_on_fail`：节点开关 **且** 脚本 `settings.screenshot_on_fail` 都为真才保存截图。
+     失败截图会把「本来要点哪」画上去：目标/起终点是 `by=point` 时会圈出坐标（见 §「截图标注」）。
      子脚本容器因内部节点失败而失败（错误码 `SUB_SCRIPT_FAILED`）时，失败截图与失败现场
      （logcat/域名）只由内部失败节点记录，容器不重复保存；容器错误消息只标明失败节点
      （`sub script <id> failed at step <step_id>`），完整错误留在内部节点结果里。
+  5b. `settings.screenshot_each_step`（默认 false，调试用）：每个**通过**节点执行完补拍一张截图，
+     与失败截图/`screenshot` 节点互不重复（`screenshot` 节点不补拍）。截图写入该节点产物
+     （`artifacts` 行 `step_result_id` 指向该步，运行详情「节点证据」可见），步骤 `output`
+     追加 `screenshot_artifact_id`。代价：每步多一次 screencap（真机 0.2~0.4s，无线 ADB 更慢）；
+     anchored 节奏下耗时会被下一次等待吸收，不累积滞后。
+  5c. **截图标注**：三处截图（录制事件截图 / 逐节点截图 / 失败截图）落盘前都会把操作位置画上去：
+     点按画红圈 + 十字准星（白描边保证深浅背景都可见），滑动/拖拽画起点红圈 + 终点蓝圈 + 连线。
+     坐标就是设备当前方向像素，直接按原图落点绘制；标注失败（图片损坏/Pillow 异常）时保留原图，
+     不影响录制与运行；`< 8px` 的占位图不画。截图 artifact `meta.annotated=true` 表示已标注。
   6. 子脚本传播：子脚本内部有失败节点但**没有中断**（失败节点按 `on_fail=continue/goto` 处理，
      子脚本跑到最后）时，父级 `sub_script` 节点仍记为失败（`SUB_SCRIPT_FAILED`，
      `error.handled=true`，消息 `sub script <id> completed with N failed step(s)`），但父脚本
@@ -487,10 +510,14 @@ POST /api/recordings/{id}/to_script {name?,include_kinds?,exclude_seqs?,include_
 - 默认不限总时长（`recording.video_max_minutes=0`）；磁盘剩余 < `recording.video_min_free_mb`（默认 500）
   时只停录屏，录制事件继续；达到上限状态 `capped`。
 - 设备没有 `screenrecord`（HarmonyOS/EMUI 常见）→ `skipped`，前端回放降级为坐标示意图，录制不中断。
-- 每个录制事件挂“操作前最近一帧”：后台采样线程活跃期约 1s、空闲约 4s 抓一张（优先 u2 JPEG，
-  回退全量 PNG），事件落库时复制为 `payload.screenshot` = `/artifacts/recordings/<id>/shots/<seq>.jpg`
-  （旧录制为 `.png`），`payload.screenshot_at` 是该帧抓取时间；超过 8s 的旧帧宁可不挂，
-  也不拿动作后的画面充数。删除事件/录制会同时清理 jpg/png。
+- 每个录制事件挂“操作前最近一帧”：后台采样线程活跃期约 0.5s、空闲约 2s 抓一张（优先 u2 JPEG，
+  回退全量 PNG），动作后再等 0.15s 补一帧供下一个事件用。事件落库时复制为
+  `payload.screenshot` = `/artifacts/recordings/<id>/shots/<seq>.jpg`（旧录制为 `.png`）。
+  **截图是采样帧，不是点击瞬间**：`payload.screenshot_at` 是抓取时间，`payload.screenshot_age_ms`
+  记录它比本次操作早多少毫秒（前端显示「早 0.6s / 近实时」）；超过 2.5s 的旧帧宁可不挂，
+  也不拿动作后的画面充数。要精确画面请用录制详情「在视频中定位」。
+  截图落盘前会把点击点/滑动起终点画上去（`payload.screenshot_annotated=true`）。
+  删除事件/录制会同时清理 jpg/png。
 - 分段 mp4 收尾校验（v0.2.8 修复）：按顶层 box 链查找 `moov`（兼容 moov 在尾/在前、64 位 largesize），
   不再依赖固定 64KB 尾部窗口；长录制（>约 100s）不会被误判为损坏而删除。
 - `DELETE /api/recordings/{id}/video`：只删视频文件（segments 置空、meta.video.status=deleted），保留事件；

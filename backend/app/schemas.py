@@ -443,6 +443,12 @@ class ScriptSettings(LooseModel):
     # 默认 0 = 不额外停顿；录制转换生成的脚本同样写 0，保留录制还原的真实间隔。
     default_delay_before_ms: int = Field(default=0, ge=0, le=600_000)
     default_delay_after_ms: int = Field(default=0, ge=0, le=600_000)
+    # 回放节奏口径：
+    # - gaps（默认，手写/旧脚本）：执行前 sleep(delay_before_ms)，节点自身耗时不在间隔内，
+    #   会逐步累积滞后；
+    # - anchored（录制转换生成）：delay_before_ms 表示「上一步动作起点 → 本步动作起点」的
+    #   最小间隔，引擎用上一动作起点做锚，执行/记账耗时被后续等待吸收，不累积。
+    timeline_mode: Literal["gaps", "anchored"] = "gaps"
     on_fail: Literal["abort", "continue"] = "abort"
     logcat: bool = False
     # logcat 范围：device=整机；app=只保留脚本涉及应用（按运行时 PID 过滤）。
@@ -453,6 +459,9 @@ class ScriptSettings(LooseModel):
     network_capture: bool = False
     retry: Retry | None = None
     screenshot_on_fail: bool = True
+    # 运行监听：每个节点执行完补一张截图（自动圈出点击位置）。默认关：
+    # 每步多一次 screencap（真机 ~0.2-0.4s，无线 ADB 更慢），长脚本会明显变慢。
+    screenshot_each_step: bool = False
     # 新建节点默认重跑安全性：只作为新节点初值，不参与运行时继承。
     default_rerun_safety: Literal["safe", "destructive", "stateful"] = "safe"
 

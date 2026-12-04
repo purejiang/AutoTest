@@ -107,3 +107,88 @@ def test_preview_temp_is_cleaned_on_stop(temp_db):
     worker._stop_preview_sampler()
     assert not (shots / ".preview.jpg").exists()
     assert worker._preview_frame is None
+
+
+def test_attached_shot_is_annotated_with_click_point(temp_db):
+    """录制事件截图要圈出点击位置：详情页/脚本预览一眼能看出点在哪。"""
+    import io
+
+    from PIL import Image
+
+    from app.android.driver import FakeDriver
+
+    class ShotDriver(FakeDriver):
+        def screenshot_jpeg(self, quality: int = 80) -> bytes:
+            buffer = io.BytesIO()
+            Image.new("RGB", (240, 480), (18, 18, 18)).save(buffer, format="JPEG", quality=85)
+            return buffer.getvalue()
+
+    _make_recording("rec_shot_annot")
+    worker = WebRecorderSession("rec_shot_annot", "fake-shot", lambda serial: ShotDriver(serial))
+    try:
+        worker._capture_preview_frame()
+        assert worker._record_event("tap", {"x": 120, "y": 240, "duration_ms": 40}) is not None
+    finally:
+        worker._stop_preview_sampler()
+
+    path = config.artifacts_dir() / "recordings/rec_shot_annot/shots/0001.jpg"
+    assert path.is_file()
+    with Image.open(path) as image:
+        rgb = image.convert("RGB")
+        # 点击点附近被画上红色标记，远处保持原底色
+        r, g, b = rgb.getpixel((120, 240))
+        assert r > 180 and g < 120 and b < 120, (r, g, b)
+        assert rgb.getpixel((10, 10)) == (18, 18, 18)
+
+
+def test_swipe_shot_is_annotated_with_start_and_end(temp_db):
+    import io
+
+    from PIL import Image
+
+    from app.android.driver import FakeDriver
+
+    class ShotDriver(FakeDriver):
+        def screenshot_jpeg(self, quality: int = 80) -> bytes:
+            buffer = io.BytesIO()
+            Image.new("RGB", (240, 480), (18, 18, 18)).save(buffer, format="JPEG", quality=85)
+            return buffer.getvalue()
+
+    _make_recording("rec_shot_swipe")
+    worker = WebRecorderSession("rec_shot_swipe", "fake-shot", lambda serial: ShotDriver(serial))
+    try:
+        worker._capture_preview_frame()
+        assert (
+            worker._record_event(
+                "swipe",
+                {"from": {"x": 60, "y": 80}, "to": {"x": 200, "y": 400}, "duration_ms": 300},
+            )
+            is not None
+        )
+    finally:
+        worker._stop_preview_sampler()
+
+    path = config.artifacts_dir() / "recordings/rec_shot_swipe/shots/0001.jpg"
+    with Image.open(path) as image:
+        rgb = image.convert("RGB")
+        r, g, b = rgb.getpixel((60, 80))  # 起点红
+        assert r > 180 and g < 120 and b < 120
+        r2, g2, b2 = rgb.getpixel((200, 400))  # 终点蓝
+        assert b2 > 180 and r2 < 120
+
+
+def test_attached_shot_records_age_metadata(temp_db):
+    """截图是操作前采样帧：payload 记 screenshot_age_ms，前端据此显示「早 N.Ns」。"""
+    _make_recording("rec_shot_age")
+    worker = WebRecorderSession("rec_shot_age", "fake-shot", lambda serial: FakeDriver(serial))
+    try:
+        worker._capture_preview_frame()
+        assert worker._record_event("tap", {"x": 10, "y": 20}) is not None
+    finally:
+        worker._stop_preview_sampler()
+    with db.session_scope() as session:
+        event = session.get(models.RecordingEvent, ("rec_shot_age", 1))
+        age = event.payload.get("screenshot_age_ms")
+        assert isinstance(age, int) and age >= 0
+        assert event.payload.get("screenshot_at")
+

@@ -24,6 +24,7 @@ from typing import Any
 from sqlalchemy import select, update
 
 from .. import config
+from ..annotate import marks_from_step_output, marks_from_step_params
 from ..artifacts import artifact_row, safe_artifact_name
 from ..capture import logcat, network
 from ..db import session_scope
@@ -419,6 +420,11 @@ def run_script_with_context(ctx: RunContext) -> dict[str, Any]:
     retry_used: dict[str, int] = {}
     index = 0
     last_error: dict[str, Any] | None = None
+    # 锚定节奏（settings.timeline_mode="anchored"，录制转换脚本）：
+    # 上一次动作开始执行的活跃时刻；本步等待 = 间隔 - (now - 锚)，节点自身耗时被吸收、不累积。
+    timeline = _TimelineAnchors(ctx)
+    step_schedule: dict[str, Any] | None = None
+    last_late_warn_ms = -10**12
 
     try:
         while index < len(steps):
@@ -579,7 +585,36 @@ def run_script_with_context(ctx: RunContext) -> dict[str, Any]:
                         details=when_error.get("details"),
                     )
 
-            ctx.sleep_interruptible(_step_delay_ms(ctx, step, "delay_before_ms"))
+            step_schedule = None
+            gap_ms = _step_delay_ms(ctx, step, "delay_before_ms")
+            if timeline.anchored and timeline.anchor_ms is not None and gap_ms > 0:
+                now_ms = ctx.active_elapsed_ms()
+                wait_ms = max(0, gap_ms - (now_ms - timeline.anchor_ms))
+                late_ms = max(0, now_ms - timeline.anchor_ms - gap_ms)
+                step_schedule = {
+                    "gap_ms": int(gap_ms),
+                    "wait_ms": int(wait_ms),
+                    "late_ms": int(late_ms),
+                    "interval_ms": int(now_ms + wait_ms - timeline.anchor_ms),
+                }
+                if late_ms >= _STEP_LATE_WARN_MS and now_ms - last_late_warn_ms >= _STEP_LATE_WARN_COOLDOWN_MS:
+                    last_late_warn_ms = now_ms
+                    _safe_emit(
+                        ctx.run_id,
+                        "step_late",
+                        {
+                            "step_id": step.id,
+                            "name": step.name,
+                            "index": index,
+                            "late_ms": int(late_ms),
+                            "gap_ms": int(gap_ms),
+                            "anchor_step_id": timeline.anchor_step_id,
+                        },
+                    )
+                delay_ms = wait_ms
+            else:
+                delay_ms = gap_ms
+            ctx.sleep_interruptible(delay_ms)
 
             retry_count, retry_interval = _retry_policy(ctx, step)
             attempts = 0
@@ -626,6 +661,8 @@ def run_script_with_context(ctx: RunContext) -> dict[str, Any]:
                 _safe_emit(ctx.run_id, "step_started", started_payload)
                 started_iso = now_iso()
                 started_active = ctx.active_elapsed_ms()
+                # 锚 = 本步动作真正开始执行的时刻（每次 attempt 都刷新，retry 后不会连点）。
+                timeline.mark(step.id, started_active)
                 timeout_ms = _step_timeout(ctx, step)
                 attempt = ctx.begin_step(timeout_ms)
                 try:
@@ -708,7 +745,9 @@ def run_script_with_context(ctx: RunContext) -> dict[str, Any]:
                     step_duration = max(0, ctx.active_elapsed_ms() - started_active)
                     retry_used[step.id] = 0
                     ctx.sleep_interruptible(_step_delay_ms(ctx, step, "delay_after_ms"))
-                    _record_attempt(
+                    if step_schedule is not None:
+                        output = {**dict(output or {}), "schedule": step_schedule}
+                    step_result_id = _record_attempt(
                         ctx,
                         step,
                         index,
@@ -720,6 +759,8 @@ def run_script_with_context(ctx: RunContext) -> dict[str, Any]:
                         output,
                         when_info=when_info,
                     )
+                    # 可选：每个节点执行完补一张截图（圈出点击位置），挂在该步证据里。
+                    _capture_step_screenshot(ctx, step, step_result_id, output)
                     outcomes[step.id] = "passed"
                     break
                 finally:
@@ -947,6 +988,36 @@ _SCRIPT_DELAY_ATTR = {
     "delay_before_ms": "default_delay_before_ms",
     "delay_after_ms": "default_delay_after_ms",
 }
+
+# anchored 节奏下，某步比录制计划晚到 ≥1s 才提示；连续迟到时至少间隔 5s 再报一次，避免刷屏。
+_STEP_LATE_WARN_MS = 1000
+_STEP_LATE_WARN_COOLDOWN_MS = 5000
+
+
+class _TimelineAnchors:
+    """锚定节奏状态：``delay_before_ms`` = 「上一动作起点 → 本步动作起点」的最小间隔。
+
+    仅当脚本 ``settings.timeline_mode == "anchored"``（录制转换生成）时生效；
+    手写/旧脚本保持 gaps 语义（执行前整段 sleep），行为与之前完全一致。
+    锚在每个动作**开始执行**时刷新（含 retry 的每次 attempt），所以：
+
+    - 节点自身执行 + 记账耗时被后续等待吸收，不会逐步累积成滞后；
+    - 某一步特别慢只影响它自己（``late_ms``），下一步立刻回到节奏，不会连点；
+    - run_from / goto 跳转后以目标节点为新的锚，不会为了对齐绝对时间而长时间空等。
+    """
+
+    def __init__(self, ctx: RunContext) -> None:
+        settings = getattr(ctx.script.parsed, "settings", None)
+        mode = str(getattr(settings, "timeline_mode", "gaps") or "gaps")
+        self.anchored = mode == "anchored"
+        self.anchor_ms: int | None = None
+        self.anchor_step_id: str | None = None
+
+    def mark(self, step_id: str, active_ms: int) -> None:
+        if not self.anchored:
+            return
+        self.anchor_ms = int(active_ms)
+        self.anchor_step_id = str(step_id)
 
 
 def _step_delay_ms(ctx: RunContext, step: Any, attr: str) -> int:
@@ -1250,6 +1321,58 @@ def _insert_step_result(
     return step_result_id, merged, sub_meta
 
 
+def _should_screenshot_each_step(ctx: RunContext, step: Any) -> bool:
+    """运行逐节点截图：脚本 settings 打开、且不是 screenshot 节点（避免重复拍）。
+
+    纯调试开关（默认关）：每步多一次 screencap，长脚本会明显变慢；锚定节奏下这点
+    耗时会被下一次等待吸收，不会累积成滞后。
+    """
+    if str(getattr(step, "type", "") or "") == "screenshot":
+        return False
+    return bool(getattr(ctx.script.parsed.settings, "screenshot_each_step", False))
+
+
+def _capture_step_screenshot(
+    ctx: RunContext,
+    step: Any,
+    step_result_id: int,
+    output: dict[str, Any] | None,
+) -> None:
+    """节点执行完补拍一张（圈出本次点击/滑动位置），挂到该步证据并写回 output。
+
+    失败/超时/停止导致的迟到截图不落盘（``force=False``）；截图本身失败只记 debug，
+    绝不影响运行结论。
+    """
+    if not step_result_id or not _should_screenshot_each_step(ctx, step):
+        return
+    if ctx.should_stop() or ctx.cancelled_by_ancestor():
+        return
+    try:
+        marks = marks_from_step_output(output)
+        info = ctx.save_screenshot(
+            f"{step.id}-step",
+            step_result_id,
+            step_id=step.id,
+            node_address=ctx.current_node_address,
+            annotation=marks,
+        )
+    except Exception as exc:  # noqa: BLE001 - 调试证据不能影响运行
+        logger.debug("step screenshot failed run=%s step=%s: %s", ctx.run_id, step.id, exc)
+        return
+    artifact_id = info.get("artifact_id")
+    if not artifact_id:
+        return
+    try:
+        with session_scope() as session:
+            row = session.get(StepResult, int(step_result_id))
+            if row is not None:
+                merged = dict(row.output or {})
+                merged["screenshot_artifact_id"] = int(artifact_id)
+                row.output = merged
+    except Exception:  # noqa: BLE001 - 反写失败不影响证据本身
+        logger.debug("step screenshot output update failed run=%s step=%s", ctx.run_id, step.id)
+
+
 def _capture_failure_screenshot(
     ctx: RunContext,
     step: Any,
@@ -1262,6 +1385,8 @@ def _capture_failure_screenshot(
         0.1,
         int(ctx.limits.get("failure_screenshot_timeout_ms", 5_000) or 5_000) / 1000.0,
     )
+    # 失败现场也圈出「本来要点哪」：目标/起终点是 by=point 时才有标记。
+    marks = marks_from_step_params(getattr(step, "params", None))
 
     def _target() -> None:
         try:
@@ -1272,6 +1397,7 @@ def _capture_failure_screenshot(
                 step_id=step.id,
                 node_address=address,
                 cancel_event=cancel,
+                annotation=marks,
             )
         except (StepTimeout, ParentStepCancelled):
             logger.debug("failure screenshot cancelled run=%s step=%s", ctx.run_id, step.id)
