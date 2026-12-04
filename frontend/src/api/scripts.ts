@@ -2,7 +2,13 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
 import { computed, toValue, type MaybeRefOrGetter } from 'vue'
 
-import type { BulkDeleteResult, Script, ScriptData, ScriptValidation } from '@/types/api'
+import type {
+  BulkDeleteFailure,
+  BulkDeleteResult,
+  Script,
+  ScriptData,
+  ScriptValidation,
+} from '@/types/api'
 
 import { del, downloadFile, get, itemsOf, post, put, totalOf, type ItemsLike } from './client'
 
@@ -39,11 +45,62 @@ export interface ScriptListResult {
   total: number
 }
 
+// ---------------------------------------------------------------- 回收站（v0.3 软删除）
+/** 回收站条目：脚本字段 + 删除时间 + 预计永久删除时间。 */
+export interface ScriptTrashItem extends Script {
+  deleted_at: string | null
+  purge_at: string | null
+}
+
+export interface ScriptTrashListParams {
+  limit?: number
+  offset?: number
+}
+
+export interface ScriptTrashListResult {
+  items: ScriptTrashItem[]
+  total: number
+  retention_days: number
+}
+
+/** DELETE /scripts/{id}（软删除）返回。 */
+export interface ScriptDeleteResult {
+  ok: boolean
+  id: string
+  deleted_at: string
+  purge_at: string | null
+}
+
+/** DELETE /scripts/{id}/purge（永久删除）返回。 */
+export interface ScriptPurgeResult {
+  ok: boolean
+  id: string
+}
+
+/** POST /scripts/trash/empty（清空回收站）返回；failed 为仍被引用的条目。 */
+export interface ScriptTrashEmptyResult {
+  purged: number
+  failed: BulkDeleteFailure<string>[]
+}
+
+/** 回收站保留天数兜底（后端返回 retention_days，缺失时按契约 30 天展示）。 */
+export const SCRIPT_TRASH_RETENTION_DAYS = 30
+
 export const scriptKeys = {
   all: ['scripts'] as const,
   lists: () => [...scriptKeys.all, 'list'] as const,
   list: (params: ScriptListParams) => [...scriptKeys.lists(), params] as const,
   detail: (id: string) => [...scriptKeys.all, 'detail', id] as const,
+  trash: () => [...scriptKeys.all, 'trash'] as const,
+  trashList: (params: ScriptTrashListParams) => [...scriptKeys.trash(), params] as const,
+}
+
+/**
+ * 脚本写操作统一失效：列表 / 详情 / 回收站（trash 挂在 scriptKeys.all 下）。
+ * 软删除后脚本从 active 列表消失、回收站出现，两处必须同时刷新。
+ */
+function invalidateScriptCaches(queryClient: ReturnType<typeof useQueryClient>): void {
+  void queryClient.invalidateQueries({ queryKey: scriptKeys.all })
 }
 
 // ---------------------------------------------------------------- 查询
@@ -84,15 +141,40 @@ export function useScript(id: MaybeRefOrGetter<string | undefined>, options: { e
   })
 }
 
+export function useScriptTrash(
+  params: MaybeRefOrGetter<ScriptTrashListParams> = {},
+  options: { enabled?: MaybeRefOrGetter<boolean> } = {},
+) {
+  const resolved = computed(() => toValue(params))
+  return useQuery({
+    queryKey: computed(() => scriptKeys.trashList(resolved.value)),
+    queryFn: async ({ signal }) => {
+      const raw = await get<ScriptTrashListResult>('/scripts/trash', {
+        signal,
+        query: { limit: resolved.value.limit, offset: resolved.value.offset },
+      })
+      return {
+        items: itemsOf<ScriptTrashItem>(raw),
+        total: totalOf<ScriptTrashItem>(raw),
+        retention_days:
+          typeof raw.retention_days === 'number' && raw.retention_days > 0
+            ? raw.retention_days
+            : SCRIPT_TRASH_RETENTION_DAYS,
+      }
+    },
+    placeholderData: keepPreviousData,
+    enabled: computed(() => toValue(options.enabled ?? true)),
+    staleTime: 3000,
+  })
+}
+
 // ---------------------------------------------------------------- 变更
 
 export function useCreateScript() {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (payload: CreateScriptPayload) => post<Script>('/scripts', payload),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: scriptKeys.all })
-    },
+    onSuccess: () => invalidateScriptCaches(queryClient),
   })
 }
 
@@ -104,7 +186,7 @@ export function useUpdateScript(id: MaybeRefOrGetter<string | undefined>) {
       put<Script>(`/scripts/${encodeURIComponent(resolved.value as string)}`, payload),
     onSuccess: (script) => {
       if (resolved.value) queryClient.setQueryData(scriptKeys.detail(resolved.value), script)
-      void queryClient.invalidateQueries({ queryKey: scriptKeys.all })
+      invalidateScriptCaches(queryClient)
     },
   })
 }
@@ -113,8 +195,9 @@ export function useRestoreScriptFromRun() {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (runId: number) => post<Script>('/scripts/restore-from-run', { run_id: runId }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: scriptKeys.all })
+    onSuccess: (script) => {
+      queryClient.setQueryData(scriptKeys.detail(script.id), script)
+      invalidateScriptCaches(queryClient)
     },
   })
 }
@@ -122,10 +205,9 @@ export function useRestoreScriptFromRun() {
 export function useDeleteScript() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (id: string) => del<unknown>(`/scripts/${encodeURIComponent(id)}`),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: scriptKeys.all })
-    },
+    // 软删除：脚本移入回收站（30 天内可恢复），返回 deleted_at/purge_at。
+    mutationFn: (id: string) => del<ScriptDeleteResult>(`/scripts/${encodeURIComponent(id)}`),
+    onSuccess: () => invalidateScriptCaches(queryClient),
   })
 }
 
@@ -133,9 +215,7 @@ export function useBulkDeleteScripts() {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (ids: string[]) => post<BulkDeleteResult<string>>('/scripts/bulk-delete', { ids }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: scriptKeys.all })
-    },
+    onSuccess: () => invalidateScriptCaches(queryClient),
   })
 }
 
@@ -144,9 +224,7 @@ export function useDuplicateScript() {
   return useMutation({
     mutationFn: ({ id, name }: { id: string; name?: string }) =>
       post<Script>(`/scripts/${encodeURIComponent(id)}/duplicate`, name ? { name } : {}),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: scriptKeys.all })
-    },
+    onSuccess: () => invalidateScriptCaches(queryClient),
   })
 }
 
@@ -160,9 +238,39 @@ export function useImportScript() {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (payload: ImportScriptPayload) => post<Script>('/scripts/import', payload),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: scriptKeys.all })
+    onSuccess: () => invalidateScriptCaches(queryClient),
+  })
+}
+
+/** 从回收站恢复（保留原 id）；恢复后 active 列表与回收站同时失效。 */
+export function useRestoreScript() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) =>
+      post<Script>(`/scripts/${encodeURIComponent(id)}/restore`),
+    onSuccess: (script) => {
+      queryClient.setQueryData(scriptKeys.detail(script.id), script)
+      invalidateScriptCaches(queryClient)
     },
+  })
+}
+
+/** 永久删除回收站里的脚本；被 active / 回收站内其他脚本引用 → 409（failed 走全局错误提示）。 */
+export function usePurgeScript() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) =>
+      del<ScriptPurgeResult>(`/scripts/${encodeURIComponent(id)}/purge`),
+    onSuccess: () => invalidateScriptCaches(queryClient),
+  })
+}
+
+/** 清空回收站：被 active 脚本引用的条目跳过，返回 purged/failed 汇总。 */
+export function useEmptyScriptTrash() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: () => post<ScriptTrashEmptyResult>('/scripts/trash/empty'),
+    onSuccess: () => invalidateScriptCaches(queryClient),
   })
 }
 

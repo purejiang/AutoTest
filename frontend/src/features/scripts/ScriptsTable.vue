@@ -27,6 +27,8 @@ const props = defineProps<{
   filterActive: boolean
   batchBusy: boolean
   deletePending: boolean
+  /** 回收站条数：为 0 时列表空态不提示恢复入口。 */
+  trashCount: number
 }>()
 
 const emit = defineEmits<{
@@ -46,6 +48,7 @@ const emit = defineEmits<{
   create: []
   import: []
   'clear-filters': []
+  'open-trash': []
 }>()
 
 const selectedSet = computed(() => new Set(props.selectedIds))
@@ -280,14 +283,18 @@ function openOrigin(script: Script): void {
               ? '没有匹配的脚本'
               : filterActive
                 ? '当前页没有该来源的脚本'
-                : '还没有脚本'
+                : trashCount > 0
+                  ? '当前没有脚本'
+                  : '还没有脚本'
           "
           :description="
             searchActive
               ? '搜索会查询全部脚本；可以换个关键词或清除搜索。'
               : filterActive
                 ? '来源筛选只在当前页内生效；可以切换来源或翻页继续查找。'
-                : '手动新建一个脚本，或从 JSON 文件导入。'
+                : trashCount > 0
+                  ? `删除的脚本在回收站，可在 30 天内恢复（${trashCount} 个）。`
+                  : '手动新建一个脚本，或从 JSON 文件导入。'
           "
         >
           <template #actions>
@@ -295,6 +302,9 @@ function openOrigin(script: Script): void {
               清除筛选
             </el-button>
             <template v-else>
+              <el-button v-if="trashCount > 0" size="small" @click="emit('open-trash')">
+                打开回收站（{{ trashCount }}）
+              </el-button>
               <el-button size="small" type="primary" @click="emit('create')">新建脚本</el-button>
               <el-button size="small" @click="emit('import')">导入 JSON</el-button>
             </template>

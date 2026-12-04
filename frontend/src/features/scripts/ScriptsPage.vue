@@ -17,6 +17,7 @@ import {
   useDuplicateScript,
   useImportScript,
   useScripts,
+  useScriptTrash,
 } from '@/api/scripts'
 import { safeParseJson } from '@/lib/format'
 import { notifyBulkDeleteResult } from '@/lib/bulk'
@@ -47,6 +48,7 @@ import {
 import { toggleAllSelection, toggleSelection } from './lib/selection'
 import RunHistoryPanel from './RunHistoryPanel.vue'
 import ScriptsTable from './ScriptsTable.vue'
+import TrashDrawer from './TrashDrawer.vue'
 import './scripts.css'
 
 type ScriptTab = 'library' | 'runs'
@@ -92,6 +94,11 @@ const scriptsQuery = useScripts(
 const runsCountQuery = useRuns(computed(() => ({ limit: 1 })), { refetchInterval: false })
 // 页头「今日运行 / 通过率」与平均耗时的数据源：最近 200 条运行（后端没有统计接口）。
 const recentRunsQuery = useRuns(computed(() => ({ limit: 200 })), { refetchInterval: false })
+
+// 回收站条数（badge）；打开抽屉后恢复/永久删除都会通过 scriptKeys.all 失效刷新。
+const trashQuery = useScriptTrash(computed(() => ({ limit: 1 })))
+const trashCount = computed(() => trashQuery.data.value?.total ?? 0)
+const trashOpen = ref(false)
 
 const createMutation = useCreateScript()
 const duplicateMutation = useDuplicateScript()
@@ -299,16 +306,16 @@ async function handleRowCommand(command: string, script: Script): Promise<void> 
   if (command === 'delete') {
     try {
       await ElMessageBox.confirm(
-        `删除「${script.name || script.id}」后不可恢复（不会删除历史运行记录）。`,
-        '删除脚本',
-        { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
+        `删除「${script.name || script.id}」后将移入回收站，可在 30 天内恢复；30 天后永久删除（不会删除历史运行记录）。`,
+        '删除脚本（移入回收站）',
+        { type: 'warning', confirmButtonText: '移入回收站', cancelButtonText: '取消' },
       )
     } catch {
       return
     }
     try {
       await deleteMutation.mutateAsync(script.id)
-      ElMessage.success(`已删除「${script.name || script.id}」`)
+      ElMessage.success(`已移入回收站「${script.name || script.id}」，30 天内可恢复`)
       clearSelection()
     } catch {
       // 全局错误提示
@@ -359,9 +366,9 @@ async function bulkDeleteScripts(): Promise<void> {
   if (ids.length === 0) return
   try {
     await ElMessageBox.confirm(
-      `删除选中的 ${ids.length} 个脚本？删除后不可恢复，但不会删除历史运行记录；单条失败不会阻塞其他条。`,
-      '批量删除脚本',
-      { type: 'warning', confirmButtonText: '删除选中', cancelButtonText: '取消' },
+      `删除选中的 ${ids.length} 个脚本？将移入回收站，可在 30 天内恢复，30 天后永久删除；单条失败不会阻塞其他条。`,
+      '批量删除脚本（移入回收站）',
+      { type: 'warning', confirmButtonText: '移入回收站', cancelButtonText: '取消' },
     )
   } catch {
     return
@@ -369,6 +376,7 @@ async function bulkDeleteScripts(): Promise<void> {
   try {
     const result = await bulkDeleteMutation.mutateAsync(ids)
     notifyBulkDeleteResult(result, '脚本')
+    if (result.deleted > 0) ElMessage.info('已移入回收站，可在 30 天内恢复')
     clearSelection()
     await refreshScripts()
   } catch {
@@ -490,6 +498,17 @@ async function handleImportFile(event: Event): Promise<void> {
         <p class="pagehead-meta">{{ headerMeta }}</p>
       </div>
       <div v-if="activeTab === 'library'" class="pagehead-actions">
+        <el-tooltip content="回收站" placement="bottom">
+          <button
+            class="icon-btn bordered trash-entry"
+            type="button"
+            aria-label="打开回收站"
+            @click="trashOpen = true"
+          >
+            <SignalIcon name="trash" :size="15" />
+            <span v-if="trashCount > 0" class="trash-badge">{{ trashCount > 99 ? '99+' : trashCount }}</span>
+          </button>
+        </el-tooltip>
         <el-button @click="triggerImport">
           <span class="btn-with-icon"><SignalIcon name="download" :size="14" />导入</span>
         </el-button>
@@ -634,6 +653,7 @@ async function handleImportFile(event: Event): Promise<void> {
         :filter-active="hasActiveFilter"
         :batch-busy="batchBusy"
         :delete-pending="bulkDeleteMutation.isPending.value"
+        :trash-count="trashCount"
         @toggle-row="toggleRow"
         @toggle-all="toggleAllVisible"
         @update:page="page = $event"
@@ -650,6 +670,7 @@ async function handleImportFile(event: Event): Promise<void> {
         @create="openManual"
         @import="triggerImport"
         @clear-filters="clearFilters"
+        @open-trash="trashOpen = true"
       />
 
       <div v-if="subScriptHint" class="sub-script-hint">
@@ -659,6 +680,13 @@ async function handleImportFile(event: Event): Promise<void> {
     </template>
 
     <RunHistoryPanel v-else ref="runHistoryRef" :search="runsSearch" />
+
+    <TrashDrawer
+      :open="trashOpen"
+      @update:open="trashOpen = $event"
+      @restored="refreshScripts"
+      @purged="refreshScripts"
+    />
 
     <el-dialog v-model="manualOpen" title="新建脚本" width="520px" append-to-body>
       <el-form label-position="top" size="small">
@@ -789,6 +817,27 @@ async function handleImportFile(event: Event): Promise<void> {
 .chip-scope-hint {
   margin-left: 6px;
   white-space: nowrap;
+}
+
+.trash-entry {
+  position: relative;
+}
+
+.trash-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 4px;
+  border-radius: 7px;
+  background: var(--accent-fill);
+  color: var(--el-color-white, #fff);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 14px;
+  text-align: center;
 }
 
 .filter-popover {

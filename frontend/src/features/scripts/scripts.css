@@ -541,3 +541,11 @@
   flex-wrap: wrap;
   width: 100%;
 }
+
+
+/* ---------------------------------------------------------------- 回收站抽屉（v0.3 软删除） */
+.trash-drawer .el-drawer__body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
