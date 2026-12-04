@@ -381,6 +381,11 @@ const landscape = computed(() => {
   return Boolean(device && device.screen_width > device.screen_height)
 })
 
+// 关闭「触控位置」时清掉上一次坐标，避免残留显示或与层级树光标混淆。
+watch(touchPositionEnabled, (enabled) => {
+  if (!enabled) pointerReadout.value = null
+})
+
 const displayPrefs = computed<Record<DisplayPrefName, boolean>>(() => ({
   touchPosition: touchPositionEnabled.value,
   touchRipple: rippleEnabled.value,
