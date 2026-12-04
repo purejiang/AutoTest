@@ -65,6 +65,15 @@ watch(
 )
 
 const breakdown = computed(() => (stats.value ? buildStorageBreakdown(stats.value) : null))
+// 一条 100% 分段条代替每行一条进度条：一眼看出谁占大头。
+const barSegments = computed(() =>
+  (breakdown.value?.rows ?? []).filter((row) => row.size > 0),
+)
+const barAria = computed(() => {
+  const data = breakdown.value
+  if (!data || data.total === 0) return '暂无磁盘占用数据'
+  return data.rows.map((row) => `${row.label} ${row.percent.toFixed(1)}%`).join('，')
+})
 
 // ---- 清理中心：多选科目 ----
 const selectedItems = ref<CleanupItemId[]>([])
@@ -286,10 +295,10 @@ async function clearAllRuns(): Promise<void> {
       />
     </SettingsSection>
 
-    <!-- ============================================================ 存储统计（按科目） -->
+    <!-- ============================================================ 存储统计（科目 + 占比） -->
     <SettingsSection
       title="存储统计"
-      desc="按科目统计实际磁盘占用；占比相对「数据目录 + 脚本目录」总占用。"
+      desc="按科目统计实际占用；占比相对「数据目录 + 脚本目录」。"
     >
       <template #actions>
         <el-button size="small" :loading="statsQuery.isFetching.value" @click="statsQuery.refetch()">
@@ -298,37 +307,46 @@ async function clearAllRuns(): Promise<void> {
         </el-button>
       </template>
 
-      <el-skeleton v-if="statsQuery.isLoading.value" :rows="5" animated />
+      <el-skeleton v-if="statsQuery.isLoading.value" :rows="3" animated />
       <Notice v-else-if="statsQuery.isError.value" severity="warning" title="统计加载失败">
         {{ describeApiError(statsQuery.error.value) }}
       </Notice>
       <template v-else-if="stats && breakdown">
-        <div class="storage-list">
-          <div v-for="row in breakdown.rows" :key="row.id" class="storage-row">
-            <div class="storage-main">
-              <span class="storage-label">{{ row.label }}</span>
-              <span v-if="row.note" class="storage-note">{{ row.note }}</span>
-            </div>
-            <div class="storage-bar" aria-hidden="true">
-              <span :style="{ width: `${Math.min(100, row.percent)}%` }" />
-            </div>
-            <div class="storage-metrics">
-              <span class="storage-percent">{{ row.percent.toFixed(1) }}%</span>
-              <strong class="storage-size">{{ formatBytes(row.size) }}</strong>
-            </div>
+        <div class="storage-top">
+          <div class="storage-total">
+            <span class="storage-total-label">总占用</span>
+            <strong class="storage-total-value">{{ formatBytes(breakdown.total) }}</strong>
+            <span v-if="stats.db_free_bytes" class="storage-total-hint">
+              · 可回收 {{ formatBytes(stats.db_free_bytes) }}
+            </span>
           </div>
-          <div class="storage-row storage-total">
-            <div class="storage-main">
-              <span class="storage-label">总计</span>
-              <span class="storage-note">数据目录 + 脚本目录</span>
-            </div>
-            <div class="storage-bar" aria-hidden="true"><span style="width: 100%" /></div>
-            <div class="storage-metrics">
-              <span class="storage-percent">100%</span>
-              <strong class="storage-size">{{ formatBytes(breakdown.total) }}</strong>
-            </div>
+          <div class="storage-bar" role="img" :aria-label="barAria">
+            <span
+              v-for="segment in barSegments"
+              :key="segment.id"
+              :class="['storage-seg', `seg-${segment.id}`]"
+              :style="{ width: `${segment.percent}%` }"
+              :title="`${segment.label} · ${formatBytes(segment.size)} · ${segment.percent.toFixed(1)}%`"
+            />
+            <span v-if="barSegments.length === 0" class="storage-bar-empty">暂无占用</span>
           </div>
         </div>
+
+        <div class="storage-legend">
+          <div
+            v-for="row in breakdown.rows"
+            :key="row.id"
+            class="storage-legend-item"
+            :title="row.note ?? undefined"
+          >
+            <span :class="['storage-dot', `seg-${row.id}`]" aria-hidden="true" />
+            <span class="storage-legend-label">{{ row.label }}</span>
+            <em v-if="row.note" class="storage-legend-note">{{ row.note }}</em>
+            <strong class="storage-legend-size">{{ formatBytes(row.size) }}</strong>
+            <span class="storage-legend-percent">{{ row.percent.toFixed(1) }}%</span>
+          </div>
+        </div>
+
         <div class="storage-meta">
           <span>运行记录 {{ stats.runs }}</span>
           <span>产物 {{ stats.artifacts }}</span>
@@ -341,55 +359,48 @@ async function clearAllRuns(): Promise<void> {
     <!-- ============================================================ 清理中心（多选一键） -->
     <SettingsSection
       title="清理中心"
-      desc="多选要清理的科目，先预览再一键清理；单项失败不影响其他项。"
+      desc="勾选科目 → 预览 → 一键清理；单项失败不影响其他项。"
       tone="danger"
     >
       <template #actions>
-        <el-button size="small" @click="toggleAll">{{ allSelected ? '清空选择' : '全选' }}</el-button>
+        <el-button size="small" text @click="toggleAll">
+          {{ allSelected ? '清空选择' : '全选' }}
+        </el-button>
       </template>
 
-      <div class="cleanup-list">
-        <div
+      <div class="cleanup-chips">
+        <button
           v-for="item in CLEANUP_ITEMS"
           :key="item.id"
-          :class="['cleanup-item', { selected: isSelected(item.id) }]"
+          type="button"
+          :class="['cleanup-chip', `risk-${item.risk}`, { selected: isSelected(item.id) }]"
+          :aria-pressed="isSelected(item.id)"
+          :title="`${item.label}：${item.desc}（${item.riskLabel}）`"
+          @click="toggleItem(item.id, !isSelected(item.id))"
         >
-          <el-checkbox
-            :model-value="isSelected(item.id)"
-            :aria-label="`选择 ${item.label}`"
-            @update:model-value="toggleItem(item.id, Boolean($event))"
-          />
-          <div class="cleanup-main">
-            <div class="cleanup-title">
-              <span>{{ item.label }}</span>
-              <StatusTag :tone="riskTone(item.risk)">{{ item.riskLabel }}</StatusTag>
-            </div>
-            <p class="cleanup-desc">{{ item.desc }}</p>
-            <!-- 过期运行需要保留天数：嵌在科目行内，避免再开一个输入框 -->
-            <div v-if="item.id === 'expired_runs'" class="cleanup-retention" @click.stop>
-              <span class="hint">保留</span>
-              <el-input-number
-                v-model="retentionDays"
-                size="small"
-                :min="1"
-                :max="3650"
-                controls-position="right"
-                class="cleanup-days"
-                aria-label="清理保留天数（天）"
-              />
-              <span class="hint">天内的数据；更早的已结束运行会被删除</span>
-            </div>
-          </div>
-          <div class="cleanup-estimate">
-            <template v-if="estimateOf(item.id, stats) !== null">
-              <span class="cleanup-estimate-label">可释放</span>
-              <strong>{{ formatBytes(estimateOf(item.id, stats) ?? 0) }}</strong>
-            </template>
-            <template v-else>
-              <span class="cleanup-estimate-label">{{ estimateNote(item.id, stats) }}</span>
-            </template>
-          </div>
-        </div>
+          <span class="cleanup-check" aria-hidden="true">
+            <SignalIcon v-if="isSelected(item.id)" name="check" :size="10" />
+          </span>
+          <span class="cleanup-chip-label">{{ item.label }}</span>
+          <span v-if="estimateOf(item.id, stats) !== null" class="cleanup-chip-size">
+            {{ formatBytes(estimateOf(item.id, stats) ?? 0) }}
+          </span>
+          <span v-else class="cleanup-chip-note">{{ estimateNote(item.id, stats) }}</span>
+        </button>
+      </div>
+
+      <div v-if="isSelected('expired_runs')" class="cleanup-retention">
+        <span class="hint">保留</span>
+        <el-input-number
+          v-model="retentionDays"
+          size="small"
+          :min="1"
+          :max="3650"
+          controls-position="right"
+          class="cleanup-days"
+          aria-label="清理保留天数（天）"
+        />
+        <span class="hint">天；更早的已结束运行会被删除（进行中不受影响）</span>
       </div>
 
       <div class="cleanup-footer">
@@ -438,25 +449,16 @@ async function clearAllRuns(): Promise<void> {
         </Notice>
       </div>
 
-      <div class="cleanup-subhead">高风险操作（不参与多选，需单独确认）</div>
-
-      <PrefRow
-        label="清除全部运行记录与产物"
-        hint="永久删除全部已结束的运行及其截图 / 录屏 / 日志 / 报告；脚本与设置不受影响，进行中的运行不会被删除。"
-      >
-        <el-button type="danger" size="small" :loading="clearingRuns" @click="clearAllRuns">
-          清除全部
+      <div class="cleanup-highrisk">
+        <span class="cleanup-highrisk-label">高风险操作</span>
+        <el-button type="danger" text size="small" :loading="clearingRuns" @click="clearAllRuns">
+          清除全部运行记录与产物
         </el-button>
-      </PrefRow>
-
-      <PrefRow
-        label="恢复默认设置"
-        hint="清空配置文件里的覆盖值，所有设置回到代码默认值；脚本、运行记录与产物不受影响。"
-      >
-        <el-button type="danger" size="small" :loading="resetPending" @click="resetSettings">
-          恢复默认
+        <span class="cleanup-sep">·</span>
+        <el-button type="danger" text size="small" :loading="resetPending" @click="resetSettings">
+          恢复默认设置
         </el-button>
-      </PrefRow>
+      </div>
     </SettingsSection>
   </div>
 </template>
@@ -471,143 +473,228 @@ async function clearAllRuns(): Promise<void> {
 }
 
 /* ---------------------------------------------------------------- 存储统计 */
-.storage-list {
-  padding: 4px 0;
-}
-
-.storage-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(90px, 1.2fr) 128px;
-  gap: 14px;
-  align-items: center;
-  padding: 7px 0;
-  border-bottom: 1px solid var(--line-soft);
-}
-
-.storage-row:last-child {
-  border-bottom: 0;
-}
-
-.storage-main {
+.storage-top {
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  min-width: 0;
+  gap: 8px;
+  padding: 4px 0 10px;
 }
 
-.storage-label {
+.storage-total {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.storage-total-label {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.storage-total-value {
   color: var(--ink);
-  font-size: 12px;
+  font-family: var(--mono);
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
 }
 
-.storage-note {
+.storage-total-hint {
   color: var(--muted-2);
   font-size: 10.5px;
-  line-height: 1.4;
 }
 
 .storage-bar {
-  height: 6px;
+  display: flex;
+  height: 12px;
   overflow: hidden;
-  border-radius: 999px;
+  border-radius: 6px;
   background: var(--surface-2);
 }
 
-.storage-bar > span {
+.storage-bar-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  color: var(--muted-2);
+  font-size: 10px;
+}
+
+.storage-seg {
   display: block;
   height: 100%;
-  border-radius: 999px;
+  min-width: 2px;
+  transition: width 200ms var(--ease-out);
+}
+
+/* 科目配色（仅数据可视化用；与图例 dot 同一组） */
+.seg-database {
   background: var(--accent);
 }
 
-.storage-metrics {
+.seg-artifacts {
+  background: var(--info);
+}
+
+.seg-reports {
+  background: var(--warn);
+}
+
+.seg-diag {
+  background: var(--pass);
+}
+
+.seg-log {
+  background: var(--muted);
+}
+
+.seg-scripts {
+  background: var(--muted-2);
+}
+
+.seg-other {
+  background: var(--line-strong);
+}
+
+.storage-legend {
+  display: grid;
+  gap: 2px 18px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: 2px 0 8px;
+}
+
+.storage-legend-item {
   display: flex;
-  align-items: baseline;
-  justify-content: flex-end;
-  gap: 8px;
-  font-variant-numeric: tabular-nums;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+  padding: 3px 0;
 }
 
-.storage-percent {
-  width: 40px;
+.storage-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+}
+
+.storage-legend-label {
+  overflow: hidden;
+  color: var(--ink-2);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.storage-legend-note {
   color: var(--muted-2);
-  font-size: 10.5px;
-  text-align: right;
+  font-size: 10px;
+  font-style: normal;
+  white-space: nowrap;
 }
 
-.storage-size {
+.storage-legend-size {
+  margin-left: auto;
   color: var(--ink);
   font-family: var(--mono);
   font-size: 11px;
 }
 
-.storage-total {
-  padding-top: 9px;
-  border-top: 1px solid var(--line);
-}
-
-.storage-total .storage-label {
-  font-weight: 600;
+.storage-legend-percent {
+  width: 40px;
+  color: var(--muted-2);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
 }
 
 .storage-meta {
   display: flex;
   flex-wrap: wrap;
   gap: 4px 14px;
-  padding: 8px 0 2px;
+  padding-top: 8px;
   border-top: 1px solid var(--line-soft);
   color: var(--muted-2);
   font-size: 10.5px;
 }
 
 /* ---------------------------------------------------------------- 清理中心 */
-.cleanup-list {
-  padding: 2px 0;
-}
-
-.cleanup-item {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) 132px;
-  gap: 10px;
-  align-items: start;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--line-soft);
-}
-
-.cleanup-item.selected {
-  background: var(--surface-2);
-}
-
-.cleanup-item > :first-child {
-  margin-top: 1px;
-}
-
-.cleanup-main {
-  min-width: 0;
-}
-
-.cleanup-title {
+.cleanup-chips {
   display: flex;
-  align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
-  color: var(--ink);
-  font-size: 12px;
-  font-weight: 500;
+  padding: 2px 0 10px;
 }
 
-.cleanup-desc {
-  margin: 2px 0 0;
+.cleanup-chip {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition:
+    border-color var(--d1) var(--ease-out),
+    background var(--d1) var(--ease-out);
+}
+
+.cleanup-chip:hover {
+  border-color: var(--line-strong);
+  background: var(--panel-2);
+}
+
+.cleanup-chip.selected {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.cleanup-check {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--panel);
+  color: #fff;
+}
+
+.cleanup-chip.selected .cleanup-check {
+  border-color: var(--accent-fill);
+  background: var(--accent-fill);
+}
+
+.cleanup-chip-size {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+.cleanup-chip-note {
   color: var(--muted-2);
-  font-size: 11px;
-  line-height: 1.5;
+  font-size: 10px;
+}
+
+.cleanup-chip.risk-danger .cleanup-chip-label {
+  color: var(--fail);
 }
 
 .cleanup-retention {
   display: flex;
-  align-items: center;
   gap: 6px;
+  align-items: center;
   flex-wrap: wrap;
-  margin-top: 6px;
+  margin: 0 0 10px;
+  color: var(--muted-2);
 }
 
 .cleanup-days {
@@ -615,49 +702,22 @@ async function clearAllRuns(): Promise<void> {
   width: 96px;
 }
 
-.cleanup-estimate {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 1px;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
-
-.cleanup-estimate-label {
-  color: var(--muted-2);
-  font-size: 10.5px;
-  line-height: 1.4;
-}
-
-.cleanup-estimate strong {
-  color: var(--ink);
-  font-family: var(--mono);
-  font-size: 11px;
-}
-
-/* 底部固定汇总条：滚动到清理中心任意位置都能看到「已选 / 预计释放」与操作 */
 .cleanup-footer {
-  position: sticky;
-  bottom: calc(8px + var(--status));
-  z-index: 5;
   display: flex;
+  gap: 10px;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
   flex-wrap: wrap;
-  margin: 10px 0;
   padding: 9px 11px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: var(--surface);
-  box-shadow: var(--shadow-md);
+  background: var(--panel-2);
 }
 
 .cleanup-footer-summary {
   display: flex;
-  align-items: baseline;
   gap: 6px;
+  align-items: baseline;
   min-width: 0;
   color: var(--ink);
   font-size: 11.5px;
@@ -669,14 +729,14 @@ async function clearAllRuns(): Promise<void> {
 
 .cleanup-footer-actions {
   display: flex;
-  align-items: center;
   gap: 8px;
+  align-items: center;
   flex-wrap: wrap;
   margin-left: auto;
 }
 
 .cleanup-result-panel {
-  margin: 4px 0 10px;
+  margin-top: 10px;
   padding: 8px 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -685,9 +745,9 @@ async function clearAllRuns(): Promise<void> {
 
 .cleanup-result-head {
   display: flex;
+  gap: 8px;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
   color: var(--ink);
   font-size: 11.5px;
 }
@@ -714,62 +774,55 @@ async function clearAllRuns(): Promise<void> {
 }
 
 .cleanup-result-freed {
-  color: var(--green);
+  color: var(--pass);
   font-family: var(--mono);
   text-align: right;
 }
 
 .cleanup-result-row.failed .cleanup-result-label,
 .cleanup-result-row.failed .cleanup-result-freed {
-  color: var(--red);
+  color: var(--fail);
 }
 
 .cleanup-failed {
   margin-top: 6px;
 }
 
-.cleanup-subhead {
-  margin-top: 4px;
-  padding: 10px 0 2px;
+.cleanup-highrisk {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding-top: 9px;
   border-top: 1px solid var(--line-soft);
   color: var(--muted-2);
   font-size: 10.5px;
 }
 
+.cleanup-highrisk-label {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.cleanup-sep {
+  color: var(--line-strong);
+}
+
 @media (max-width: 720px) {
-  .storage-row {
-    grid-template-columns: minmax(0, 1fr) 110px;
-    gap: 4px 12px;
+  .storage-legend {
+    grid-template-columns: 1fr;
   }
 
-  .storage-row .storage-bar {
-    grid-column: 1 / -1;
-    grid-row: 2;
-  }
-
-  .storage-metrics {
-    justify-content: flex-end;
-  }
-
-  .cleanup-item {
-    grid-template-columns: auto minmax(0, 1fr);
-  }
-
-  .cleanup-estimate {
-    grid-column: 2;
-    flex-direction: row;
-    align-items: baseline;
-    justify-content: flex-start;
-    gap: 6px;
+  .storage-total-value {
+    font-size: 19px;
   }
 
   .cleanup-result-row {
-    grid-template-columns: minmax(0, 1fr) 78px;
-  }
-
-  .cleanup-result-text {
-    grid-column: 1 / -1;
-    grid-row: 2;
+    grid-template-columns: 96px minmax(0, 1fr) 76px;
   }
 }
 </style>
