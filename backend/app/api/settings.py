@@ -145,6 +145,16 @@ def _db_size() -> int:
     return total
 
 
+def _sqlite_space(session: Session) -> tuple[int, int]:
+    """返回 (main db 有效字节, freelist 可回收字节)；不含 WAL。"""
+    page_count = int(session.execute(text("PRAGMA page_count")).scalar() or 0)
+    freelist = int(session.execute(text("PRAGMA freelist_count")).scalar() or 0)
+    page_size = int(session.execute(text("PRAGMA page_size")).scalar() or 0)
+    free = max(0, freelist * page_size)
+    live = max(0, (page_count - freelist) * page_size)
+    return live, free
+
+
 def _dir_size(directory: Path) -> int:
     total = 0
     if not directory.exists():
@@ -163,9 +173,18 @@ def maintenance_stats(session: Session = Depends(get_db)) -> dict[str, Any]:
     runs = int(session.execute(select(func.count()).select_from(models.Run)).scalar_one())
     artifacts = int(session.execute(select(func.count()).select_from(models.Artifact)).scalar_one())
     oldest = session.execute(select(func.min(models.Run.created_at))).scalar_one()
+    scripts_dir = config.scripts_dir()
+    trash_dir = scripts_dir / ".trash"
+    _, db_free_bytes = _sqlite_space(session)
     return {
+        # 数据库：db + -wal + -shm 的实际文件大小（运行记录体积按磁盘占用展示）
         "db_size": _db_size(),
+        "db_free_bytes": db_free_bytes,
         "artifacts_size": _dir_size(config.artifacts_dir()),
+        "reports_size": _dir_size(config.data_dir() / "reports"),
+        "data_dir_size": _dir_size(config.data_dir()),
+        "scripts_dir_size": _dir_size(scripts_dir),
+        "trash_scripts": len(list(trash_dir.glob("*.json"))) if trash_dir.is_dir() else 0,
         "runs": runs,
         "artifacts": artifacts,
         "oldest_run_at": oldest,

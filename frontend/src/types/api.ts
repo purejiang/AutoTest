@@ -580,7 +580,13 @@ export interface HealthResponse {
 
 export interface MaintenanceStats {
   db_size: number
+  /** SQLite freelist 可回收空间（VACUUM 后释放）；旧后端可能没有该字段。 */
+  db_free_bytes?: number
   artifacts_size: number
+  reports_size?: number
+  data_dir_size?: number
+  scripts_dir_size?: number
+  trash_scripts?: number
   runs: number
   artifacts: number
   oldest_run_at: string | null

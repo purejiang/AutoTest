@@ -58,7 +58,23 @@ def test_stats_shape(core_client) -> None:
     response = core_client.get("/api/maintenance/stats")
     assert response.status_code == 200
     body = response.json()
-    assert {"db_size", "artifacts_size", "runs", "artifacts", "oldest_run_at", "retention_days"} <= set(body)
+    assert {
+        "db_size",
+        "db_free_bytes",
+        "artifacts_size",
+        "reports_size",
+        "data_dir_size",
+        "scripts_dir_size",
+        "trash_scripts",
+        "runs",
+        "artifacts",
+        "oldest_run_at",
+        "retention_days",
+    } <= set(body)
+    assert body["db_free_bytes"] >= 0
+    assert body["data_dir_size"] >= body["artifacts_size"]
+    assert body["scripts_dir_size"] >= 0
+    assert body["trash_scripts"] >= 0
     assert body["runs"] == 1
     assert body["artifacts"] == 1
     assert body["artifacts_size"] >= 128

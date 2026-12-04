@@ -503,6 +503,11 @@ POST /api/recordings/{id}/to_script {name?,include_kinds?,exclude_seqs?,include_
 POST /api/runs/{id}/report {include_video?}；GET /api/reports?run_id=；
 GET /api/reports/{id}/download（zip，支持 Range）；DELETE /api/reports/{id}；
 GET /api/maintenance/stats；POST /api/maintenance/cleanup {retention_days?,dry_run?}。
+- `GET /api/maintenance/stats` 字段（只读）：`db_size`（db + -wal + -shm 实际文件大小）、
+  `db_free_bytes`（SQLite freelist 可回收空间，VACUUM 后释放）、`artifacts_size`（artifacts 目录实际占用）、
+  `reports_size`（reports 目录）、`data_dir_size`（data_dir 递归总占用）、`scripts_dir_size`
+  （scripts_dir 递归，含 `.trash`）、`trash_scripts`（回收站脚本数）、`runs`/`artifacts`（DB 行数）、
+  `oldest_run_at`、`retention_days`。
 报告 zip：`index.html` / `junit.xml` / `steps.json` / `screenshots/` /（可选）`videos/`；
 节点证据按 `artifact.step_result_id` 关联：失败节点的 logcat 与域名清单进 `evidence/`，并在
 `index.html` 节点详情的「失败现场文件」、`steps.json[].evidence`、junit `<system-out>` 中呈现；

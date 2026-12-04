@@ -244,7 +244,7 @@ async function clearAllRuns(): Promise<void> {
       />
     </SettingsSection>
 
-    <SettingsSection title="存储统计" desc="统计运行记录与产物占用，只读。">
+    <SettingsSection title="存储统计" desc="数据库 / 产物 / 报告 / 目录的实际占用，只读。">
       <template #actions>
         <el-button size="small" :loading="statsQuery.isFetching.value" @click="statsQuery.refetch()">
           <SignalIcon name="refresh" :size="12" />
@@ -268,6 +268,27 @@ async function clearAllRuns(): Promise<void> {
         </div>
         <div class="kv">
           <span>产物数量</span><strong>{{ stats.artifacts }}</strong>
+        </div>
+        <div class="kv">
+          <span>可回收空间</span>
+          <strong :title="'SQLite freelist 空闲页，可随数据库整理释放'">
+            {{ stats.db_free_bytes === undefined ? '—' : formatBytes(stats.db_free_bytes) }}
+          </strong>
+        </div>
+        <div class="kv">
+          <span>报告体积</span>
+          <strong>{{ stats.reports_size === undefined ? '—' : formatBytes(stats.reports_size) }}</strong>
+        </div>
+        <div class="kv">
+          <span>数据目录总占用</span>
+          <strong>{{ stats.data_dir_size === undefined ? '—' : formatBytes(stats.data_dir_size) }}</strong>
+        </div>
+        <div class="kv">
+          <span>脚本目录占用</span>
+          <strong>
+            {{ stats.scripts_dir_size === undefined ? '—' : formatBytes(stats.scripts_dir_size) }}
+            <template v-if="stats.trash_scripts"> · 回收站 {{ stats.trash_scripts }} 个</template>
+          </strong>
         </div>
         <div class="kv">
           <span>最早记录</span><strong>{{ formatDateTime(stats.oldest_run_at) }}</strong>
