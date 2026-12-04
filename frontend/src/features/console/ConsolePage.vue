@@ -499,8 +499,6 @@ function openMirrorSettings(): void {
           <AutoControlPanel
             v-else
             :serial="selectedSerial"
-            :device-name="selectedDeviceName"
-            :device-online="selectedDeviceOnline"
             @open-run="openRun"
             @open-all-runs="openAllRuns"
             @open-scripts="openScripts"

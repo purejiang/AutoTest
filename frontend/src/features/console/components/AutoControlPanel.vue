@@ -27,9 +27,7 @@ import {
 
 const props = defineProps<{
   serial: string | null
-  deviceName: string | null
-  /** 当前设备是否在线（环境行状态点）。 */
-  deviceOnline?: boolean
+  /** 当前设备是否在线（仅供队列提示） */
 }>()
 
 const emit = defineEmits<{
@@ -154,7 +152,6 @@ const queuedIds = computed(() => queue.items.map((item) => item.scriptId))
 const recentQuery = useRuns({ limit: 3, offset: 0 })
 const recentRuns = computed(() => recentQuery.data.value?.items ?? [])
 
-const host = computed(() => window.location.host)
 
 const canRun = computed(
   () => canStart.value && !queue.isEmpty && Boolean(props.serial) && !queue.isActive,
@@ -415,16 +412,6 @@ function openRun(runId: number): void {
       </button>
     </section>
 
-    <!-- 环境行 -->
-    <section class="console-sect">
-      <div class="console-envline" :title="`${deviceName || serial || '未选择设备'} · ${host}`">
-        <span class="dot" :class="serial && deviceOnline !== false ? 'online' : 'idle'" />
-        {{ serial ? `${deviceName || serial} · ${deviceOnline === false ? '离线' : '在线'}` : '未选择设备' }}
-        <span class="env-sep">·</span>
-        {{ host }}
-      </div>
-    </section>
-
     <!-- AI 占位（不接接口） -->
     <section class="console-sect console-auto-foot">
       <div class="console-ai-card">
@@ -481,7 +468,4 @@ function openRun(runId: number): void {
   white-space: nowrap;
 }
 
-.env-sep {
-  color: var(--line-strong);
-}
 </style>

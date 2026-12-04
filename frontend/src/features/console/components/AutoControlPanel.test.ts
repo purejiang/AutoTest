@@ -75,7 +75,7 @@ function mountPanel(withItem = true) {
     stop: vi.fn(),
   }
   const wrapper = mount(AutoControlPanel, {
-    props: { serial: 'dev-1', deviceName: 'Pixel 8', deviceOnline: true },
+    props: { serial: 'dev-1' },
     global: {
       provide: { [CONSOLE_RUNNER_KEY as symbol]: runner },
       stubs: {
@@ -142,11 +142,5 @@ describe('AutoControlPanel', () => {
     const { wrapper } = mountPanel(false)
     expect(wrapper.text()).toContain('队列为空')
     expect(wrapper.text()).toContain('添加脚本')
-  })
-
-  it('renders the environment line with device and host', () => {
-    const { wrapper } = mountPanel()
-    expect(wrapper.text()).toContain('Pixel 8 · 在线')
-    expect(wrapper.find('.console-envline').exists()).toBe(true)
   })
 })

@@ -776,16 +776,6 @@
   white-space: nowrap;
 }
 
-.console-envline {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  color: var(--muted-2);
-  font-family: var(--mono);
-  font-size: 9.5px;
-}
-
 .console-ai-card {
   padding: 11px;
   border: 1px solid var(--accent-line);
@@ -1565,11 +1555,6 @@
   height: 17px;
   padding: 0 6px;
   font-size: 9px;
-}
-
-.console-envline .dot {
-  width: 5px;
-  height: 5px;
 }
 
 .console-auto .console-runitem .rt {
