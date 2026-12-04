@@ -3,14 +3,11 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { setAuthToken } from '@/api/client'
-import { useDevices } from '@/api/devices'
 import { useGlobalActiveRun } from '@/api/runs'
 import { useSettings } from '@/api/settings'
 import { usePersistentFlag } from '@/composables/usePersistentFlag'
 import { useTheme } from '@/composables/useTheme'
-import { deviceLabel } from '@/lib/format'
 import { LOCAL_PREF_DEFAULTS, LOCAL_PREF_KEYS } from '@/lib/localPrefs'
-import { useUiStore } from '@/stores/ui'
 import AppStatusBar from '@/components/AppStatusBar.vue'
 import CommandPalette from '@/components/CommandPalette.vue'
 import SignalIcon from '@/components/SignalIcon.vue'
@@ -24,26 +21,6 @@ const { resolvedTheme, toggleTheme } = useTheme()
 
 const settingsQuery = useSettings()
 
-// 顶栏设备 chip：与状态栏/控制台共用同一份设备缓存（query key 相同，不会额外轮询）。
-const ui = useUiStore()
-const devicesQuery = useDevices({ refetchInterval: 5000, suppressError: true })
-const selectedDevice = computed(
-  () => devicesQuery.data.value?.find((device) => device.serial === ui.selectedSerial) ?? null,
-)
-const deviceChip = computed(() => {
-  const device = selectedDevice.value
-  if (!device) return null
-  const label = deviceLabel(device)
-  if (device.state !== 'device') {
-    return {
-      label,
-      state: device.state === 'unauthorized' ? '未授权' : '离线',
-      dot: device.state === 'unauthorized' ? 'paused' : 'offline',
-    }
-  }
-  if (device.busy) return { label, state: '占用中', dot: 'busy' }
-  return { label, state: '在线', dot: 'online' }
-})
 
 // 表格紧凑模式：html.compact-table 由全局样式消费（设置页开关同一 key）。
 const compactTable = usePersistentFlag(LOCAL_PREF_KEYS.compactTable, LOCAL_PREF_DEFAULTS.compactTable)
@@ -167,17 +144,6 @@ onBeforeUnmount(() => {
         </button>
 
         <div class="topbar-right">
-          <button
-            v-if="deviceChip"
-            type="button"
-            class="topbar-devchip"
-            :title="`当前设备：${deviceChip.label}`"
-            @click="navigate('/console')"
-          >
-            <span class="dot" :class="deviceChip.dot" />
-            <span class="devchip-name">{{ deviceChip.label }}</span>
-            <span class="devchip-state">{{ deviceChip.state }}</span>
-          </button>
           <button
             type="button"
             class="icon-btn theme-btn"
