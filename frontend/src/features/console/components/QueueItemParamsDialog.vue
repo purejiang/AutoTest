@@ -2,7 +2,9 @@
 // 队列项运行参数：脚本声明的变量可覆盖，留空 = 用脚本默认值；必填为空会在运行时被后端拒绝，这里先提示。
 import { computed, ref, watch } from 'vue'
 
+import { useRootVariables } from '@/api/variables'
 import type { Script } from '@/types/api'
+import VariableField from '@/components/VariableField.vue'
 
 const props = defineProps<{
   open: boolean
@@ -16,6 +18,23 @@ const emit = defineEmits<{
 }>()
 
 const draft = ref<Record<string, string>>({})
+
+// 值可引用根变量 + 本次队列项里的其他参数（后端创建运行时解析）。
+const rootQuery = useRootVariables()
+const rootVariables = computed<Record<string, string>>(() => rootQuery.data.value?.variables ?? {})
+
+/** 当前行可插入的引用：根变量 + 其他参数的当前值/脚本默认值（排除自身）。 */
+function variablesFor(name: string): Record<string, string> {
+  const out: Record<string, string> = { ...rootVariables.value }
+  for (const [key, raw] of Object.entries(declared.value)) {
+    const value = key in draft.value ? draft.value[key] : raw
+    if (key !== name && String(value ?? '').trim()) out[key] = String(value)
+  }
+  for (const [key, raw] of Object.entries(draft.value)) {
+    if (key !== name && !(key in out) && String(raw ?? '').trim()) out[key] = String(raw)
+  }
+  return out
+}
 
 const declared = computed<Record<string, string>>(() => props.script?.data?.variables ?? {})
 const required = computed(() => new Set(props.script?.data?.required_variables ?? []))
@@ -48,22 +67,26 @@ function save(): void {
     @update:model-value="(value: boolean) => !value && emit('close')"
   >
     <p class="console-hint" style="margin: -6px 0 12px">
-      只覆盖本次队列运行的变量；留空用脚本默认值。运行仍由右侧「运行队列」触发。
+      只覆盖本次队列运行的变量；留空用脚本默认值。值可用右侧 <code v-pre>{{ }}</code>
+      按钮插入根变量/其他参数引用（运行时解析），运行仍由右侧「运行队列」触发。
     </p>
 
     <div v-if="names.length === 0" class="console-hint">该脚本没有声明运行变量。</div>
 
     <div v-for="name in names" :key="name" class="console-field">
-      <label :for="`queue-var-${name}`">
+      <label>
         <span class="mono">{{ name }}</span>
         <span v-if="required.has(name)" class="tag amber">必填</span>
         <span v-else class="console-xs">默认：{{ declared[name] || '（空）' }}</span>
       </label>
-      <el-input
-        :id="`queue-var-${name}`"
-        v-model="draft[name]"
+      <VariableField
+        :model-value="draft[name] ?? ''"
+        :variables="variablesFor(name)"
+        source-label="根变量 / 本次参数"
         size="small"
+        :aria-label="name"
         :placeholder="declared[name] || '留空使用默认值'"
+        @update:model-value="(value: string) => (draft[name] = value)"
       />
     </div>
 

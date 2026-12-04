@@ -3,6 +3,9 @@
 // 只校验脚本声明的 required_variables；可选变量/根变量解析不在前端伪造（后端按 effective 校验）。
 import { computed, ref, watch } from 'vue'
 
+import { useRootVariables } from '@/api/variables'
+import VariableField from '@/components/VariableField.vue'
+
 import { draftStillMissing, type QueueParamGap } from '../lib/runParams'
 
 const props = defineProps<{
@@ -18,6 +21,21 @@ const emit = defineEmits<{
 }>()
 
 const drafts = ref<Record<string, Record<string, string>>>({})
+
+// 补齐值也可引用根变量 + 该脚本默认值/同脚本其他参数（后端最终解析）。
+const rootQuery = useRootVariables()
+const rootVariables = computed<Record<string, string>>(() => rootQuery.data.value?.variables ?? {})
+
+function variablesFor(gap: QueueParamGap, name: string): Record<string, string> {
+  const out: Record<string, string> = { ...rootVariables.value }
+  for (const [key, value] of Object.entries(gap.defaults ?? {})) {
+    if (key !== name && String(value ?? '').trim()) out[key] = String(value)
+  }
+  for (const [key, value] of Object.entries(drafts.value[gap.uid] ?? {})) {
+    if (key !== name && String(value ?? '').trim()) out[key] = String(value)
+  }
+  return out
+}
 
 watch(
   () => props.open,
@@ -64,7 +82,7 @@ function save(run: boolean): void {
   >
     <p class="console-hint" style="margin: -6px 0 12px">
       以下队列项声明的必填变量，在脚本默认值与队列覆盖里都为空。补齐后运行队列才不会在中途失败；
-      只校验脚本的必填变量，可选变量不拦截。
+      只校验脚本的必填变量；用 <code v-pre>{{ }}</code> 按钮可插入根变量引用（运行时解析）。
     </p>
 
     <div v-for="gap in gaps" :key="gap.uid" class="console-param-gap">
@@ -73,14 +91,16 @@ function save(run: boolean): void {
         <span class="tag amber">{{ gap.missing.length }} 个必填项</span>
       </div>
       <div v-for="name in gap.missing" :key="name" class="console-param-field">
-        <label :for="`queue-gap-${gap.uid}-${name}`">
+        <label>
           <span class="mono">{{ name }}</span>
           <span class="tag amber">必填</span>
         </label>
-        <el-input
-          :id="`queue-gap-${gap.uid}-${name}`"
+        <VariableField
           :model-value="drafts[gap.uid]?.[name] ?? ''"
+          :variables="variablesFor(gap, name)"
+          source-label="根变量 / 脚本默认值"
           size="small"
+          :aria-label="name"
           placeholder="填写必填值（脚本默认值为空）"
           @update:model-value="(value: string) => setValue(gap, name, value)"
         />
