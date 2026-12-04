@@ -232,26 +232,46 @@ function pickKey(key: string): void {
   color: #fff;
 }
 
-/* 横屏：贴底横排、靠右，避开左下角的运行传输条与画面中心。 */
+/* 横屏：贴底居中横排，图标+文字横排，避免挤在一起；运行中由父级 v-if 隐藏。 */
 .action-rail.is-landscape {
   top: auto;
-  right: 16px;
-  bottom: 12px;
+  right: auto;
+  bottom: 14px;
+  left: 50%;
   flex-direction: row;
+  align-items: center;
+  gap: 4px;
   width: auto;
-  padding: 5px;
-  transform: none;
+  padding: 6px 8px;
+  transform: translateX(-50%);
 }
 
 .action-rail.is-landscape .rail-btn {
-  width: 46px;
-  height: 42px;
+  flex-direction: row;
+  gap: 5px;
+  width: auto;
+  height: 38px;
+  padding: 0 10px;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.action-rail.is-landscape .rail-btn:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .action-rail.is-landscape .rail-divider {
   width: 1px;
-  height: 24px;
+  height: 22px;
   margin: auto 2px;
+}
+
+.action-rail.is-landscape .more-wrap {
+  width: auto;
+}
+
+.action-rail.is-landscape .more-wrap > .rail-btn {
+  width: auto;
 }
 
 .action-rail.is-landscape .more-menu {
@@ -267,10 +287,18 @@ function pickKey(key: string): void {
   }
 
   .action-rail.is-landscape {
-    right: 8px;
+    right: auto;
+    left: 50%;
     bottom: 8px;
     width: auto;
     flex-direction: row;
+    padding: 4px 6px;
+    transform: translateX(-50%);
+  }
+
+  .action-rail.is-landscape .rail-btn {
+    padding: 0 7px;
+    font-size: 9px;
   }
 
   .rail-btn {
