@@ -356,6 +356,72 @@ def test_create_run_missing_sub_script_is_rejected_before_start(api_client, runn
         assert session.query(models.Run).count() == 0
 
 
+def test_set_status_never_overwrites_terminal(api_client):
+    """引擎收尾后控制接口再写 paused/running/stopping 不能把终态改回活跃（僵尸根源）。"""
+    script = make_script([click_step("s1")], name="收尾竞争")
+    run_id = insert_run(script, serial="fake-test", status="running")
+    set_run_fields(run_id, status="stopped", ended_at="2026-12-07T07:31:50.404+00:00")
+
+    final = runs_api._set_status(run_id, "stopping")
+
+    assert final == "stopped"
+    assert get_run(run_id)["status"] == "stopped"
+
+
+def test_stop_race_keeps_terminal_status(api_client, monkeypatch):
+    """stop 请求与引擎收尾竞争：引擎先落终态时，stop 不能把状态改回 stopping。"""
+    script = make_script([click_step("s1")], name="停止竞争")
+    run_id = insert_run(script, serial="fake-test", status="running")
+    set_run_fields(run_id, started_at="2026-12-07T00:00:00.000+00:00")
+
+    def stop_and_finish(rid: int) -> dict:
+        # 模拟：控制块已置停止标志，同时引擎在返回前完成收尾
+        set_run_fields(int(rid), status="stopped", ended_at="2026-12-07T00:00:01.000+00:00")
+        return {"run_id": int(rid), "stop_requested": True, "paused": False}
+
+    monkeypatch.setattr(controls, "request_stop", stop_and_finish)
+
+    response = api_client.post(f"/api/runs/{run_id}/stop")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "stopped"
+    assert get_run(run_id)["status"] == "stopped"
+
+
+def test_active_run_skips_and_finalizes_zombie(api_client):
+    """ended_at 已写但状态还是 stopping 的历史僵尸：/runs/active 不能返回，且顺手收尾。"""
+    script = make_script([click_step("s1")], name="僵尸 K5-2")
+    run_id = insert_run(script, serial="fake-test", status="stopping")
+    set_run_fields(run_id, ended_at="2026-12-07T06:19:19.706+00:00")
+
+    response = api_client.get("/api/runs/active", params={"serial": "fake-test"})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["run"] is None
+    finalized = get_run(run_id)
+    assert finalized["status"] == "interrupted"
+    assert finalized["error"]["code"] == "ORPHAN_RUN"
+
+
+def test_startup_marks_leftover_active_runs_interrupted(api_client):
+    """进程启动（lifespan）要把上个进程遗留的活跃 Run 标成 interrupted。
+
+    之前 recover_interrupted_runs 只有测试在调，生产启动路径没接，导致热重载/崩溃后
+    僵尸运行一直留在 /runs/active 里，前端监控关不掉。
+    """
+    from starlette.testclient import TestClient
+
+    from app.main import create_app
+
+    script = make_script([click_step("s1")], name="热重载遗留")
+    run_id = insert_run(script, serial="fake-test", status="running")
+
+    with TestClient(create_app()):
+        pass
+
+    assert get_run(run_id)["status"] == "interrupted"
+
+
 def test_recover_interrupted_runs_marks_orphans(api_client):
     script = make_script([click_step("s1")], name="孤儿运行")
     run_id = insert_run(script, serial="fake-test", status="paused")

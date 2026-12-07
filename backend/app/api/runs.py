@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Body, Query
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 
 from .. import config
 from ..api_schemas import (
@@ -216,18 +216,33 @@ def list_runs(
 
 @router.get("/active")
 def get_active_run(serial: str | None = None) -> dict[str, Any]:
-    """当前活跃运行（queued/running/paused/stopping）；刷新控制台时恢复监控用。"""
+    """当前活跃运行（queued/running/paused/stopping）；刷新控制台时恢复监控用。
+
+    会顺手跳过并收尾历史僵尸：引擎已经结束（ended_at 已写、不在内存活跃表）但 DB 状态
+    还被控制接口写成活跃态。这类运行不能返回给前端，否则每次进控制台都会恢复出一个
+    关不掉的旧监控（且不是最近一次运行）。
+    """
     with session_scope() as session:
         stmt = (
             select(Run)
             .where(Run.status.in_(ACTIVE_RUN_STATUSES))
             .order_by(Run.id.desc())
-            .limit(1)
+            .limit(5)
         )
         if serial:
             stmt = stmt.where(Run.device_serial == str(serial))
-        run = session.execute(stmt).scalars().first()
-        return {"run": _run_dict(run) if run is not None else None}
+        candidates = list(session.execute(stmt).scalars().all())
+    for run in candidates:
+        if run.ended_at is not None and not engine.is_active(int(run.id)):
+            _finalize_orphan_run(
+                int(run.id),
+                "interrupted",
+                code="ORPHAN_RUN",
+                message="运行已结束但状态未收尾；已自动标记为中断。",
+            )
+            continue
+        return {"run": _run_dict(run)}
+    return {"run": None}
 
 
 @router.get("/{run_id}", response_model=RunDetailOut)
@@ -438,7 +453,13 @@ def resume_run(run_id: int, payload: dict[str, Any] | None = Body(default=None))
     }
 
 
-def _finalize_orphan_run(run_id: int, status: str = "stopped") -> dict[str, Any] | None:
+def _finalize_orphan_run(
+    run_id: int,
+    status: str = "stopped",
+    *,
+    code: str = "BACKEND_RESTARTED",
+    message: str = "后端重启，运行已中断；已按停止处理。",
+) -> dict[str, Any] | None:
     """没有内存控制块但 DB 仍是活跃状态的僵尸运行：直接落终态。
 
     典型场景：后端热重载/重启后，paused 运行还在 DB，但引擎线程和 controls 已经没了，
@@ -450,10 +471,7 @@ def _finalize_orphan_run(run_id: int, status: str = "stopped") -> dict[str, Any]
             return None
         run.status = status
         run.ended_at = now_iso()
-        run.error = {
-            "code": "BACKEND_RESTARTED",
-            "message": "后端重启，运行已中断；已按停止处理。",
-        }
+        run.error = {"code": code, "message": message}
         return {"run_id": int(run_id), "status": status}
 
 
@@ -470,8 +488,8 @@ def stop_run(run_id: int) -> dict[str, Any]:
         if finalized is None:
             raise ApiError("NOT_FOUND", f"run not found: {run_id}", {"run_id": int(run_id)})
         return finalized
-    _set_status(run_id, "stopping")
-    return {**state, "run_id": int(run_id), "status": "stopping"}
+    final_status = _set_status(run_id, "stopping")
+    return {**state, "run_id": int(run_id), "status": final_status}
 
 
 @router.post("/{run_id}/debug")
@@ -581,11 +599,25 @@ def _get_run_or_404(run_id: int) -> dict[str, Any]:
         return _run_dict(run)
 
 
-def _set_status(run_id: int, status: str) -> None:
+def _set_status(run_id: int, status: str) -> str:
+    """把**活跃**运行的状态改成 status（原子条件更新），返回改后的实际状态。
+
+    控制接口和引擎收尾存在竞争：引擎可能刚写完终态（ended_at 已落），随后这里再无条件
+    覆盖成 paused/running/stopping，就会留下「有结束时间却永远活跃」的僵尸运行；
+    /api/runs/active 每次都会把它当活跃运行返回，前端进控制台就弹出关不掉的旧监控。
+    条件更新保证不覆盖终态（终态不可回退）。
+    """
+    rid = int(run_id)
     with session_scope() as session:
-        run = session.get(Run, int(run_id))
-        if run is not None:
-            run.status = status
+        session.execute(
+            update(Run)
+            .where(Run.id == rid, Run.status.in_(ACTIVE_RUN_STATUSES))
+            .values(status=status)
+            .execution_options(synchronize_session=False)
+        )
+    with session_scope() as session:
+        run = session.get(Run, rid)
+        return str(run.status) if run is not None else status
 
 
 def _snapshot_step(run_id: int, step_id: str | None) -> dict[str, Any] | None:

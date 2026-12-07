@@ -464,6 +464,19 @@ GET /api/runs?status=&script_id=&limit=&offset=；GET /api/runs/{id}（含 steps
 用于回查运行参数；
 DELETE /api/runs/{id}（只允许终态，或没有活跃 future 的 stopping 僵尸；queued/running/paused 与
 active stopping → 409 CONFLICT，需先停止并等终态）；GET /api/runs/{id}/events?since_seq=&limit=；
+
+GET /api/runs/active?serial=（前端刷新控制台时恢复运行监控用）：返回该设备最新的活跃运行
+（`queued|running|paused|stopping`）。会**跳过并顺手收尾历史僵尸**——`ended_at` 已写、
+但内存里没有活跃引擎的「假活跃」运行（典型是控制接口和引擎收尾竞争导致 status 被覆盖成
+`stopping`）→ 标成 `interrupted`，`error.code=ORPHAN_RUN`，不返回给前端（否则每次进控制台
+都会恢复出一个关不掉的旧监控）。
+
+运行状态写入约定（防僵尸）：
+- 进程启动（lifespan）把上个进程遗留的所有活跃 Run 标成 `interrupted`（`error.code=BACKEND_RESTARTED`）；
+  后端热重载/崩溃后不会残留「看起来 paused/running、实际没有引擎」的运行；
+- pause/resume/stop/run_from 的状态写入是**原子条件更新**：只有 DB 里仍是活跃态才改，
+  终态不可回退（避免引擎刚写完 `stopped` 又被控制接口覆盖成 `stopping`）；
+- `POST /api/runs/{id}/stop` 返回的 `status` 是写后的**实际状态**：引擎已先收尾时返回终态而不是 `stopping`。
 POST /api/runs/{id}/pause；**POST** /api/runs/{id}/resume-check（返回 §7.3 预检字段）；
 POST /api/runs/{id}/resume {ack,resume_kind:"hot"}；POST /api/runs/{id}/stop；
 POST /api/runs/{id}/debug {action:"step"|"continue"|"run_from", step_id?}。

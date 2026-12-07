@@ -98,6 +98,16 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             logger.info("purged %d expired script(s) from trash", purged)
     except Exception:  # 清理失败不能阻塞启动
         logger.exception("failed to purge expired script trash")
+    # 上个进程（含开发热重载/崩溃）留下的活跃 Run 已经不可能继续执行：标记 interrupted，
+    # 否则 /api/runs/active 会一直把它们当活跃运行返回，前端每次进控制台都恢复监控。
+    try:
+        from .runner import engine as run_engine
+
+        recovered = run_engine.recover_interrupted_runs()
+        if recovered:
+            logger.info("marked %d leftover active run(s) as interrupted", recovered)
+    except Exception:  # 清理失败不能阻塞启动
+        logger.exception("failed to recover interrupted runs")
     logger.info("AutoTest backend ready (version %s, data_dir=%s)", __version__, config.data_dir())
     yield
     logger.info("AutoTest backend stopped")
