@@ -69,6 +69,7 @@ function mountPanel(withItem = true) {
     canStart: computed(() => true),
     startError: ref(null),
     paused: ref(false),
+    runStatus: computed(() => ''),
     currentStepLabel: computed(() => '第 1 / 8 步'),
     queueMode: false,
     startQueue: vi.fn(),
@@ -136,6 +137,28 @@ describe('AutoControlPanel', () => {
     const { wrapper, queue } = mountPanel()
     await wrapper.find('.qi-remove').trigger('click')
     expect(queue.items).toHaveLength(0)
+  })
+
+  it('moves queue items up/down (执行顺序 = 列表顺序)', async () => {
+    const { wrapper, queue } = mountPanel(false)
+    queue.add([
+      { scriptId: 's1', scriptName: '脚本一', stepCount: 2, variableCount: 0 },
+      { scriptId: 's2', scriptName: '脚本二', stepCount: 2, variableCount: 0 },
+    ])
+    await flushPromises()
+    const rows = () => wrapper.findAll('.console-queue-item')
+    expect(rows().map((row) => row.find('.qi-name').text())).toEqual(['脚本一', '脚本二'])
+
+    // 第二项上移 → 顺序对调
+    await rows()[1]!.findAll('.qi-move')[0]!.trigger('click')
+    expect(queue.items.map((entry) => entry.scriptId)).toEqual(['s2', 's1'])
+
+    // 第一项已经是第一个，上移按钮禁用
+    expect(rows()[0]!.findAll('.qi-move')[0]!.attributes('disabled')).toBeDefined()
+
+    // 再把它下移回去
+    await rows()[0]!.findAll('.qi-move')[1]!.trigger('click')
+    expect(queue.items.map((entry) => entry.scriptId)).toEqual(['s1', 's2'])
   })
 
   it('shows the empty queue hint when there are no items', () => {

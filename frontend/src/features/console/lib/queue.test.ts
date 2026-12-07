@@ -8,6 +8,7 @@ import {
   hasRunnableItem,
   isQueueActiveState,
   isRetryableStartError,
+  moveQueueItem,
   nextPendingItem,
   normalizePersistedItems,
   queueCounts,
@@ -49,6 +50,26 @@ describe('run queue · 移出/清空/顺序', () => {
   it('移出指定项后其余项顺序不变', () => {
     const queue = removeQueueItem(addQueueItems([], [item('a'), item('b'), item('c')]), 'uid-b')
     expect(queue.map((entry) => entry.scriptId)).toEqual(['a', 'c'])
+  })
+
+  it('moveQueueItem 上移/下移改变执行顺序', () => {
+    const queue = addQueueItems([], [item('a'), item('b'), item('c')])
+    expect(moveQueueItem(queue, 'uid-c', -1).map((entry) => entry.scriptId)).toEqual([
+      'a',
+      'c',
+      'b',
+    ])
+    expect(moveQueueItem(queue, 'uid-a', 1).map((entry) => entry.scriptId)).toEqual(['b', 'a', 'c'])
+  })
+
+  it('moveQueueItem 越界/未知 uid 时原样返回', () => {
+    const queue = addQueueItems([], [item('a'), item('b')])
+    expect(moveQueueItem(queue, 'uid-a', -1)).toEqual(queue)
+    expect(moveQueueItem(queue, 'uid-b', 1)).toEqual(queue)
+    expect(moveQueueItem(queue, 'ghost', 1)).toEqual(queue)
+    expect(moveQueueItem(queue, 'uid-a', 0)).toEqual(queue)
+    // 不原地修改
+    expect(queue.map((entry) => entry.scriptId)).toEqual(['a', 'b'])
   })
 
   it('清空后为空且没有可运行项', () => {

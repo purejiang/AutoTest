@@ -663,6 +663,35 @@
   font-size: 8.5px;
 }
 
+.qi-move-group {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: none;
+}
+
+.qi-move {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 13px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--muted-2);
+  cursor: pointer;
+}
+
+.qi-move:hover:not(:disabled) {
+  background: var(--panel-3);
+  color: var(--ink);
+}
+
+.qi-move:disabled {
+  opacity: 0.25;
+  cursor: not-allowed;
+}
+
 .qi-remove {
   display: grid;
   place-items: center;

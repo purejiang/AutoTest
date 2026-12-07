@@ -3,6 +3,7 @@
 import { computed, ref, watch } from 'vue'
 
 import { useScripts } from '@/api/scripts'
+import { orderedSelection } from '@/lib/orderedSelection'
 import type { Script } from '@/types/api'
 
 const props = defineProps<{
@@ -61,7 +62,8 @@ function toggleAll(): void {
 }
 
 function confirm(): void {
-  const picked = scripts.value.filter((script) => selected.value.has(script.id))
+  // selected 是 Set，保持勾选先后顺序；直接 filter 会被重排成列表顺序。
+  const picked = orderedSelection([...selected.value], scripts.value)
   if (picked.length === 0) return
   emit('add', picked)
   emit('close')
@@ -83,7 +85,7 @@ function scriptMeta(script: Script): string {
     @update:model-value="(value: boolean) => !value && emit('close')"
   >
     <p class="console-hint" style="margin: -6px 0 10px">
-      可多选，按添加顺序执行，失败即停；已在队列里的脚本置灰。
+      可多选，按勾选顺序加入队列（全选按列表顺序），失败即停；已在队列里的脚本置灰。
     </p>
 
     <el-input v-model="searchInput" size="small" placeholder="搜索脚本名称" clearable />
@@ -122,7 +124,7 @@ function scriptMeta(script: Script): string {
           {{ allSelected ? '取消全选' : '全选' }}
         </el-button>
         <span class="spacer" />
-        <span class="console-hint">已选 {{ selectedCount }} 项</span>
+        <span class="console-hint">已选 {{ selectedCount }} 项 · 按勾选顺序入队</span>
         <el-button size="small" @click="emit('close')">取消</el-button>
         <el-button size="small" type="primary" :disabled="selectedCount === 0" @click="confirm">
           加入队列

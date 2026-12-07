@@ -2,7 +2,9 @@
 // 新增图标：先改原型/精灵，再往这里加名字；SignalIcon 会在编译期校验名字。
 export const SIGNAL_ICON_NAMES = [
   'alert',
+  'arrow-down',
   'arrow-left',
+  'arrow-up',
   'bolt',
   'camera',
   'check',

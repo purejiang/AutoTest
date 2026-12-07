@@ -94,7 +94,7 @@ function openOrigin(script: Script): void {
     <div v-if="selectedIds.length > 0" class="batch-bar">
       <SignalIcon name="check" :size="13" />
       <strong>已选择 {{ selectedIds.length }} 项</strong>
-      <span class="small">批量运行会加入控制台队列</span>
+      <span class="small">批量运行按勾选顺序加入控制台队列</span>
       <span class="spacer" />
       <button class="batch-action" type="button" @click="emit('batch-run')">
         <SignalIcon name="play" :size="12" />运行

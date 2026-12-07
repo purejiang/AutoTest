@@ -11,6 +11,7 @@ import {
   clearQueue,
   isQueueActiveState,
   nextPendingItem,
+  moveQueueItem,
   normalizePersistedItems,
   queueCounts,
   queuePercent,
@@ -118,6 +119,12 @@ export const useRunQueueStore = defineStore('runQueue', () => {
     if (currentUid.value === uid) currentUid.value = null
   }
 
+  /** 上移/下移队列项（delta = -1 / +1）：顺序就是执行顺序，运行中禁止调整。 */
+  function move(uid: string, delta: number): void {
+    if (isActive.value) return
+    items.value = moveQueueItem(items.value, uid, delta)
+  }
+
   function clear(): void {
     if (isActive.value) return
     items.value = clearQueue()
@@ -177,6 +184,7 @@ export const useRunQueueStore = defineStore('runQueue', () => {
     selectScript,
     add,
     remove,
+    move,
     clear,
     setItemVariables,
     setStatus,

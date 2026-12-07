@@ -46,6 +46,7 @@ import {
   type ScriptSourceFilter,
 } from './lib/scriptList'
 import { toggleAllSelection, toggleSelection } from './lib/selection'
+import { orderedSelection } from '@/lib/orderedSelection'
 import RunHistoryPanel from './RunHistoryPanel.vue'
 import ScriptsTable from './ScriptsTable.vue'
 import TrashDrawer from './TrashDrawer.vue'
@@ -177,11 +178,10 @@ function clearFilters(): void {
 
 // ---------------------------------------------------------------- 多选
 const selectedIds = ref<string[]>([])
-const selectedSet = computed(() => new Set(selectedIds.value))
 const visibleIds = computed(() => visibleScripts.value.map((script) => script.id))
-const selectedScripts = computed(() =>
-  visibleScripts.value.filter((script) => selectedSet.value.has(script.id)),
-)
+// 按「勾选顺序」批量操作：selectedIds 本身就是勾选先后顺序（toggleSelection 追加到末尾），
+// 直接 filter 会被重排成列表顺序，用户按顺序勾选后入队顺序就乱了。
+const selectedScripts = computed(() => orderedSelection(selectedIds.value, visibleScripts.value))
 
 function clearSelection(): void {
   selectedIds.value = []

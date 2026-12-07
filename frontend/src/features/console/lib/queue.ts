@@ -79,6 +79,22 @@ export function removeQueueItem(items: readonly QueueItem[], uid: string): Queue
   return items.filter((item) => item.uid !== uid)
 }
 
+/**
+ * 上移/下移一项（delta = -1 / +1）。越界、找不到或 delta=0 时原样返回（新数组）。
+ * 顺序即执行顺序；运行中不允许调整由调用方（store.canEdit / UI 禁用）保证。
+ */
+export function moveQueueItem(items: readonly QueueItem[], uid: string, delta: number): QueueItem[] {
+  const index = items.findIndex((item) => item.uid === uid)
+  if (index < 0 || delta === 0) return [...items]
+  const target = index + delta
+  if (target < 0 || target >= items.length) return [...items]
+  const next = [...items]
+  const [moved] = next.splice(index, 1)
+  if (moved === undefined) return [...items]
+  next.splice(target, 0, moved)
+  return next
+}
+
 export function clearQueue(): QueueItem[] {
   return []
 }

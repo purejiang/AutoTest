@@ -238,6 +238,11 @@ function removeItem(item: QueueItem): void {
   queue.remove(item.uid)
 }
 
+/** 上移/下移：顺序即执行顺序，运行中禁用（store 里也有兜底守卫）。 */
+function moveItem(item: QueueItem, delta: number): void {
+  queue.move(item.uid, delta)
+}
+
 function clearQueue(): void {
   queue.clear()
 }
@@ -301,6 +306,28 @@ function openRun(runId: number): void {
           </span>
           <span :class="['tag', itemStatus(item).tone]" aria-live="polite">
             {{ itemStatus(item).label }}
+          </span>
+          <span class="qi-move-group">
+            <button
+              type="button"
+              class="qi-move"
+              title="上移（提前执行）"
+              aria-label="上移"
+              :disabled="queue.isActive || index === 0"
+              @click.stop="moveItem(item, -1)"
+            >
+              <SignalIcon name="arrow-up" :size="11" />
+            </button>
+            <button
+              type="button"
+              class="qi-move"
+              title="下移（延后执行）"
+              aria-label="下移"
+              :disabled="queue.isActive || index === queue.items.length - 1"
+              @click.stop="moveItem(item, 1)"
+            >
+              <SignalIcon name="arrow-down" :size="11" />
+            </button>
           </span>
           <button
             type="button"
