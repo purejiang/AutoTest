@@ -345,9 +345,13 @@ export function useQueueRunner(options: {
   }
 
   watch(
-    () => activeRunQuery.data.value,
-    (payload) => {
+    () => [activeRunQuery.data.value, activeRunQuery.isFetchedAfterMount.value] as const,
+    ([payload, fetchedAfterMount]) => {
       if (starting.value) return
+      // 只认「本次挂载后真正拉到的」数据：useQuery 挂载瞬间会先回放缓存（可能是离开控制台
+      // 前那次「活跃运行」快照），照它恢复监控就会「监控明明关了、切页回来又冒出来，
+      // 而且监控的还是旧运行」。等 isFetchedAfterMount 变真再决定。
+      if (!fetchedAfterMount) return
       const active = payload?.run ?? null
       if (active) {
         if (runId.value !== null) return
