@@ -20,6 +20,8 @@ export interface MirrorDiagSample {
   renderFps: number
   /** 单帧 drawImage 平均耗时（ms） */
   drawMs: number
+  /** 收到视频帧 → 画布呈现的延迟（ms，EMA） */
+  latencyMs?: number
   /** WebCodecs decodeQueueSize */
   queueSize: number
   /** 服务端丢帧 + 解码队列丢帧累计 */
@@ -37,10 +39,14 @@ export function formatMirrorDiag(sample: MirrorDiagSample): string {
   const maxFps = sample.maxFps === undefined ? '-' : sample.maxFps === 0 ? '不限' : String(sample.maxFps)
   const displayHz = sample.displayHz ? `${sample.displayHz}Hz` : '-'
   const drawMs = Number.isFinite(sample.drawMs) ? sample.drawMs.toFixed(1) : '-'
+  const latency =
+    sample.latencyMs !== undefined && Number.isFinite(sample.latencyMs)
+      ? sample.latencyMs.toFixed(1)
+      : '-'
   return (
     `[mirror-diag] serial=${sample.serial} stream=${size} ` +
     `设备出帧=${serverFps} 渲染=${Math.round(sample.renderFps)} ` +
-    `绘制=${drawMs}ms 队列=${sample.queueSize} 丢帧=${sample.dropped} 上限=${maxFps} 屏幕=${displayHz}`
+    `绘制=${drawMs}ms 延迟=${latency}ms 队列=${sample.queueSize} 丢帧=${sample.dropped} 上限=${maxFps} 屏幕=${displayHz}`
   )
 }
 
@@ -99,6 +105,7 @@ export function __selfTest(): string[] {
     serverFps: 120,
     renderFps: 58.4,
     drawMs: 2.34,
+    latencyMs: 42.2,
     queueSize: 1,
     dropped: 7,
     maxFps: 0,
@@ -107,6 +114,7 @@ export function __selfTest(): string[] {
   check(line.includes('设备出帧=120'), `设备出帧应为 120: ${line}`)
   check(line.includes('渲染=58'), `渲染应四舍五入为 58: ${line}`)
   check(line.includes('绘制=2.3ms'), `绘制应保留一位小数: ${line}`)
+  check(line.includes('延迟=42.2ms'), `延迟应保留一位小数: ${line}`)
   check(line.includes('队列=1'), `队列字段错误: ${line}`)
   check(line.includes('丢帧=7'), `丢帧字段错误: ${line}`)
   check(line.includes('上限=不限'), `0 应显示为“不限”: ${line}`)
@@ -116,6 +124,7 @@ export function __selfTest(): string[] {
     serial: 'x',
     renderFps: 30,
     drawMs: 0,
+    latencyMs: 0,
     queueSize: 0,
     dropped: 0,
     maxFps: 60,
@@ -124,6 +133,7 @@ export function __selfTest(): string[] {
   check(capped.includes('设备出帧=-'), `缺 serverFps 时应显示 -: ${capped}`)
   check(capped.includes('上限=60'), `上限 60 原样显示: ${capped}`)
   check(capped.includes('绘制=0.0ms'), `绘制 0 也要有单位: ${capped}`)
+  check(capped.includes('延迟=0.0ms'), `延迟 0 也要有单位: ${capped}`)
 
   buffer.length = 0
   for (let i = 0; i < BUFFER_LIMIT + 10; i++) recordMirrorDiag(`line-${i}`)

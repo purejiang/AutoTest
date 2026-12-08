@@ -79,8 +79,9 @@ macOS 还可以双击根目录的「停止AutoTest.command」。v0.2 默认构�
 | `frontend-react/` | v0.1.3 React + Ant Design **冻结备份**，只用于回滚/对照，不再继续开发 |
 | `frontend/dist/` | 后端唯一静态目录；Vue 构建默认输出到这里 |
 
-UI 设计基线：`docs/mockups/v0.3.0/`（Signal 深色仪器台，含 40 张预览）；实施计划与进度：
-`docs/v0.3.0-development-plan.md`。v0.3 起设计 token 在 `frontend/src/styles/tokens.css`，
+UI 设计基线：`docs/mockups/v0.3.0/`（Signal 深色仪器台，含 40 张预览）；v0.3.0 实施计划：
+`docs/v0.3.0-development-plan.md`；v0.3.1 开发计划（控制台 + 跨设备录制回放）：`docs/v0.3.1-development-plan.md`。
+v0.3 起设计 token 在 `frontend/src/styles/tokens.css`，
 外壳在 `shell.css`；旧变量名是别名，页面 scoped 样式不需要跟着改。
 
 回滚到 React 前端（后端无需修改，构建脚本会把 React 产物同步到 `frontend/dist`）：

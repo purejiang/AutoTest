@@ -2,7 +2,13 @@ import { describe, expect, it } from 'vitest'
 
 import type { StepResult } from '@/types/api'
 
-import { buildLiveStepRows, buildResultStepRows, leafProgress, subScriptPlansFromEvents } from './runSteps'
+import {
+  buildLiveStepRows,
+  buildResultStepRows,
+  groupLiveStepRows,
+  leafProgress,
+  subScriptPlansFromEvents,
+} from './runSteps'
 
 function result(partial: Partial<StepResult> & Pick<StepResult, 'id' | 'step_id'>): StepResult {
   return {
@@ -369,5 +375,74 @@ describe('sub_script plan 按 node_path 归属', () => {
       ['子脚本2', 0, null],
       ['B子节点', 1, 'B脚本'],
     ])
+  })
+})
+
+describe('groupLiveStepRows', () => {
+  it('按 depth 把子脚本节点挂到容器下，后续主节点回到根层', () => {
+    const plans = new Map([
+      [
+        'p1',
+        {
+          stepId: 'p1',
+          scriptId: 'child',
+          scriptName: '子脚本',
+          steps: [
+            { id: 'c1', name: '子点击1', type: 'click' },
+            { id: 'c2', name: '子点击2', type: 'click' },
+          ],
+        },
+      ],
+    ])
+    const rows = buildLiveStepRows(
+      [
+        { id: 'p1', name: '调用子脚本', type: 'sub_script' },
+        { id: 'p2', name: '后续点击', type: 'click' },
+      ],
+      [],
+      plans,
+    )
+
+    const groups = groupLiveStepRows(rows)
+    expect(groups.map((group) => group.row.id)).toEqual(['p1', 'p2'])
+    expect(groups[0]!.children.map((group) => group.row.id)).toEqual(['c1', 'c2'])
+    expect(groups[0]!.children[0]!.ancestors).toEqual([groups[0]!.row.key])
+    expect(groups[1]!.ancestors).toEqual([])
+  })
+
+  it('嵌套子脚本保留祖先链', () => {
+    const plans = subScriptPlansFromEvents([
+      {
+        type: 'sub_script_started',
+        payload: {
+          step_id: 'p1',
+          node_path: ['p1'],
+          script_id: 'child',
+          script_name: '子脚本',
+          steps: [{ id: 'c1', name: '嵌套调用', type: 'sub_script' }],
+        },
+      },
+      {
+        type: 'sub_script_started',
+        payload: {
+          step_id: 'c1',
+          node_path: ['p1', 'c1'],
+          script_id: 'grand',
+          script_name: '孙脚本',
+          steps: [{ id: 'g1', name: '孙节点', type: 'click' }],
+        },
+      },
+    ])
+    const rows = buildLiveStepRows(
+      [{ id: 'p1', name: '调用子脚本', type: 'sub_script' }],
+      [],
+      plans,
+    )
+    const groups = groupLiveStepRows(rows)
+    const nested = groups[0]!.children[0]!
+    const grand = nested.children[0]!
+    expect(nested.row.id).toBe('c1')
+    expect(grand.row.id).toBe('g1')
+    expect(grand.ancestors).toEqual([groups[0]!.row.key, nested.row.key])
   })
 })

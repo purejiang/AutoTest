@@ -18,7 +18,7 @@ from app.android import getevent
 from app.android.driver import FakeDriver
 from app.android.getevent import TouchSample
 from app.db import session_scope
-from app.models import Recording, RecordingEvent, Script, now_iso
+from app.models import Recording, RecordingEvent, now_iso
 from app.recorder import hooks
 from app.recorder import session as rec
 
@@ -204,8 +204,12 @@ def test_web_session_can_split_one_recording_into_multiple_scripts(
     for x in (100, 200, 300, 400):
         hooks.on_action("fake-1", "tap", {"x": x, "y": x, "duration_ms": 0}, pre)
 
-    first = rec.to_script(recording_id, name="前两点", seq_from=1, seq_to=2)
-    second = rec.to_script(recording_id, name="后两点", seq_from=3, seq_to=4)
+    first = rec.to_script(
+        recording_id, name="前两点", seq_from=1, seq_to=2, target_mode="point"
+    )
+    second = rec.to_script(
+        recording_id, name="后两点", seq_from=3, seq_to=4, target_mode="point"
+    )
     assert [step["params"]["target"]["x"] for step in first["data"]["steps"]] == [100, 200]
     assert [step["params"]["target"]["x"] for step in second["data"]["steps"]] == [300, 400]
     assert first["id"] != second["id"]
@@ -221,7 +225,7 @@ def test_web_session_can_split_one_recording_into_multiple_scripts(
     assert {item["id"] for item in listed["items"]} == {first["id"], second["id"]}
 
     # include_seqs 勾选式生成同样可用
-    selected = rec.to_script(recording_id, include_seqs=[2, 4])
+    selected = rec.to_script(recording_id, include_seqs=[2, 4], target_mode="point")
     assert [step["params"]["target"]["x"] for step in selected["data"]["steps"]] == [200, 400]
     assert "选中 2 个节点" in selected["notes"]
 
@@ -560,3 +564,19 @@ def test_physical_recorder_persists_capture_exception(temp_db, monkeypatch) -> N
     error = read_recording(recording_id).meta.get("capture_error")
     assert isinstance(error, str)
     assert "RuntimeError" in error
+
+
+def test_web_recording_carries_source_screen_into_point_targets(
+    temp_db, driver_getter
+) -> None:
+    """Web 录制写入 meta.screen；转 point 脚本时坐标带源分辨率，供换机换算。"""
+    recording_id = make_recording(temp_db, recording_id="rec_screen")
+    rec.create(recording_id, "fake-1", "web", driver_getter=driver_getter)
+    assert read_recording(recording_id).meta["screen"] == [1080, 2400]
+
+    pre = hooks.on_before_pointer("fake-1")
+    hooks.on_action("fake-1", "tap", {"x": 540, "y": 710, "duration_ms": 0}, pre)
+    result = rec.to_script(recording_id, name="跨设备", target_mode="point")
+    target = result["data"]["steps"][0]["params"]["target"]
+    assert target["by"] == "point"
+    assert target["source_screen"] == [1080, 2400]

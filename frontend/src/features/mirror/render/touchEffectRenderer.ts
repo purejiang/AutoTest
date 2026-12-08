@@ -58,6 +58,25 @@ interface ScriptAnimation {
   fadeMs: number
 }
 
+/** 脚本 path 的 dt_ms 是“相对按下时刻的偏移”，不是相邻增量；缺失时才按 duration 均分。 */
+export function scriptPathTimes(
+  raw: Array<{ dtMs?: number }>,
+  fallbackStep: number,
+): number[] {
+  let previous = 0
+  return raw.map((point, index) => {
+    const dt =
+      typeof point.dtMs === 'number' && Number.isFinite(point.dtMs)
+        ? Math.max(0, point.dtMs)
+        : index === 0
+          ? 0
+          : previous + Math.max(1, fallbackStep)
+    previous = Math.max(previous, dt)
+    return previous
+  })
+}
+
+
 export interface TouchEffectRendererOptions {
   /** 松手后轨迹淡出时长（ms） */
   trailFadeMs?: number
@@ -179,13 +198,9 @@ export class TouchEffectRenderer {
           ? [input.from, input.to]
           : []
       if (raw.length < 2) return
-      let elapsed = 0
       const fallbackStep = Math.max(1, (input.durationMs ?? 300) / Math.max(1, raw.length - 1))
-      points = raw.map((point, index) => {
-        const dt = point.dtMs ?? (index === 0 ? 0 : fallbackStep)
-        elapsed += Math.max(0, dt)
-        return { ...toPx(point), t: index === 0 ? 0 : elapsed }
-      })
+      const times = scriptPathTimes(raw, fallbackStep)
+      points = raw.map((point, index) => ({ ...toPx(point), t: times[index] ?? 0 }))
       durationMs = Math.max(input.durationMs ?? 0, points[points.length - 1].t, 120)
     }
     const startedAt = nowMs()

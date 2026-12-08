@@ -130,13 +130,13 @@ export function useLiveRun(options: LiveRunOptions) {
   })
   const currentStepElapsedText = computed(() => currentStepClock.text.value)
 
-  /** 「第 N / M 步」：运行中展示当前步（已完成数 + 1），终态展示已完成数。 */
+  /** 「第 N / M 节点」：运行中展示当前节点（已完成数 + 1），终态展示已完成数。 */
   const currentStepLabel = computed(() => {
-    if (totalSteps.value <= 0) return '等待步骤'
+    if (totalSteps.value <= 0) return '等待节点'
     const current = active.value
       ? Math.min(currentIndex.value + 1, totalSteps.value)
       : Math.min(currentIndex.value, totalSteps.value)
-    return `第 ${Math.max(1, current)} / ${totalSteps.value} 步`
+    return `第 ${Math.max(1, current)} / ${totalSteps.value} 节点`
   })
 
   /** 当前正在执行的步骤名（传输条 title/读屏用）。 */

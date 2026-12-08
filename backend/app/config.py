@@ -107,7 +107,7 @@ DEFAULTS: dict[str, Any] = {
     "recording.confirm_before_save": True,
     "recording.ring_buffer_ms": 1500,
     "recording.hierarchy_refresh_ms": 500,
-    "recording.target_mode": "point",
+    "recording.target_mode": "element",
     "recording.screenshot": True,
     # 录制转脚本时单次操作间隔的保留上限（ms）。人类等加载/看界面可能是十几到几十秒，
     # 旧实现硬截 15s 会让回放提前开点；默认 60s 基本等于不截断。
@@ -296,11 +296,11 @@ SETTINGS_SCHEMA: list[dict[str, Any]] = [
         "type": "enum",
         "title": "录制转脚本定位方式",
         "options": [
-            {"label": "绝对坐标（推荐）", "value": "point"},
-            {"label": "元素定位（失败回退坐标）", "value": "element"},
+            {"label": "元素优先（跨设备推荐）", "value": "element"},
+            {"label": "坐标（按源分辨率换算）", "value": "point"},
         ],
         "desc": "录制转脚本的默认定位方式",
-        "help": "坐标最稳；元素定位更耐分辨率变化，失败会回退坐标。",
+        "help": "元素优先用文本/资源 id，跨设备最稳；坐标模式会记录源设备分辨率，换机回放按当前屏幕比例换算。",
     },
     {
         "key": "recording.gap_cap_ms",

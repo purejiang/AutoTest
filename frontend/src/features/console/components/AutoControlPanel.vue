@@ -195,11 +195,11 @@ function itemMeta(item: QueueItem): string {
   return `${item.stepCount} 步 · ${vars}`
 }
 
-/** 队列项状态展示（对齐 mockup）：运行中/已完成绿、排队中黄、已停止/已取消红。 */
-function itemStatus(item: QueueItem): { label: string; tone: 'gray' | 'blue' | 'green' | 'red' | 'amber' } {
+/** 队列项状态展示：运行中 cyan、已完成绿、排队中黄、已停止/已取消红。 */
+function itemStatus(item: QueueItem): { label: string; tone: 'gray' | 'blue' | 'green' | 'red' | 'amber' | 'cyan' } {
   switch (item.status) {
     case 'running':
-      return { label: '运行中', tone: 'green' }
+      return { label: '运行中', tone: 'cyan' }
     case 'passed':
       return { label: '已完成', tone: 'green' }
     case 'failed':
@@ -248,6 +248,8 @@ function clearQueue(): void {
 }
 
 function selectItem(item: QueueItem): void {
+  // 运行中固定选中当前项，避免右侧变量/参数面板跟着手动点击漂走。
+  if (queue.isActive && item.uid !== queue.currentUid) return
   queue.select(item.uid)
 }
 
@@ -293,7 +295,7 @@ function openRun(runId: number): void {
         <div
           v-for="(item, index) in queue.items"
           :key="item.uid"
-          :class="['console-queue-item', { 'is-active': item.uid === queue.selectedUid }]"
+          :class="['console-queue-item', { 'is-active': item.uid === queue.selectedUid, 'is-current': item.uid === queue.currentUid }]"
           role="button"
           tabindex="0"
           @click="selectItem(item)"

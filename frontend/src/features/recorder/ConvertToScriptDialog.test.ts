@@ -94,7 +94,7 @@ describe('ConvertToScriptDialog', () => {
     await primaryButton(wrapper)!.trigger('click')
     expect(wrapper.emitted('submit')?.[0]?.[0]).toEqual({
       name: '录制 1 脚本',
-      target_mode: 'point',
+      target_mode: 'element',
     })
   })
 
@@ -154,7 +154,8 @@ describe('ConvertToScriptDialog', () => {
     expect(wrapper.text()).toContain('将转换为 5 个步骤')
     expect(wrapper.text()).toContain('生成节点')
     expect(wrapper.text()).toContain('生成后立即打开编辑器')
-    expect(wrapper.text()).toContain('绝对坐标（推荐）')
+    expect(wrapper.text()).toContain('元素优先（跨设备推荐）')
+    expect(wrapper.text()).toContain('坐标（按源分辨率换算）')
     expect(wrapper.findAll('.conv-node').length).toBeGreaterThan(0)
   })
 
@@ -166,7 +167,7 @@ describe('ConvertToScriptDialog', () => {
     await primaryButton(wrapper)!.trigger('click')
     const [payload, options] = wrapper.emitted('submit')?.[0] ?? []
     // to_script 请求体不变：自定义节点只在前端后处理。
-    expect(payload).toEqual({ name: '录制 1 脚本', target_mode: 'point' })
+    expect(payload).toEqual({ name: '录制 1 脚本', target_mode: 'element' })
     expect(options).toMatchObject({ openEditor: true })
     expect((options as { customNodes: unknown[] }).customNodes).toEqual([...customNodes])
   })
@@ -176,6 +177,18 @@ describe('ConvertToScriptDialog', () => {
       customNodes: [{ id: 'c1', type: 'assert', name: '检查会员标识', target: '', anchorSeq: null }],
     })
     expect(primaryButton(wrapper)!.attributes('disabled')).toBeDefined()
+  })
+
+  it('honours an explicit point default from settings', async () => {
+    const wrapper = mountDialog({ defaultTargetMode: 'point' })
+    await primaryButton(wrapper)!.trigger('click')
+    expect(wrapper.emitted('submit')?.[0]?.[0]).toMatchObject({ target_mode: 'point' })
+  })
+
+  it('shows the recording source resolution in the coordinate hint', () => {
+    const wrapper = mountDialog({ sourceResolution: '1080 × 2400' })
+    expect(wrapper.text()).toContain('1080 × 2400')
+    expect(wrapper.text()).not.toContain('该录制没有源分辨率')
   })
 
   it('uses the regenerate copy when the recording already has scripts', () => {

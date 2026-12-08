@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from .android.resource_id import canonical_resource_id
 from .variables import find_variable_cycle, valid_variable_name
@@ -59,12 +59,37 @@ NODE_TYPES: tuple[str, ...] = (
 TargetBy = Literal["text", "text_contains", "resource_id", "content_desc", "class_name", "xpath", "point"]
 
 
+def _validate_source_screen(value: Any) -> list[int] | None:
+    """源设备分辨率 `[width, height]`：只接受两个正整数，旧脚本可不带。"""
+    if value is None:
+        return None
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        raise ValueError("source_screen must be [width, height]")
+    width, height = value
+    if isinstance(width, bool) or isinstance(height, bool):
+        raise ValueError("source_screen must contain positive integers")
+    try:
+        width_i, height_i = int(width), int(height)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("source_screen must contain positive integers") from exc
+    if width_i <= 0 or height_i <= 0:
+        raise ValueError("source_screen must contain positive integers")
+    return [width_i, height_i]
+
+
 class Target(StrictModel):
     by: TargetBy
     value: str | None = None
     index: int | None = Field(default=0, ge=0)
     x: int | None = None
     y: int | None = None
+    # 录制/拾取时的设备分辨率；有它时 point 坐标在回放端按当前屏幕换算。
+    source_screen: list[int] | None = None
+
+    @field_validator("source_screen")
+    @classmethod
+    def _check_source_screen(cls, value: Any) -> list[int] | None:
+        return _validate_source_screen(value)
 
     @model_validator(mode="before")
     @classmethod
@@ -248,7 +273,14 @@ class _FromToParams(StrictModel):
     duration_ms: int = Field(default=300, ge=50, le=10_000)
     # 录制轨迹（可选）：有则按真实轨迹回放（弧形/变速滑动与录制一致），无则两点直线 swipe
     path: list[GestureSample] | None = None
+    # 轨迹采样点的源设备分辨率；from/to 各自的 Target 也有 source_screen。
+    source_screen: list[int] | None = None
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    @field_validator("source_screen")
+    @classmethod
+    def _check_source_screen(cls, value: Any) -> list[int] | None:
+        return _validate_source_screen(value)
 
 
 class SwipeParams(_FromToParams):

@@ -977,6 +977,44 @@
   flex: none;
 }
 
+.console-step .cs-chev,
+.console-step .cs-chev-placeholder {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 18px;
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted-2);
+}
+
+.console-step .cs-chev {
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.console-step .cs-chev:hover {
+  background: var(--panel-3);
+  color: var(--ink);
+}
+
+.console-step.is-current .cs-chev {
+  color: var(--accent);
+}
+
+.console-step .cs-count {
+  flex: none;
+  padding: 0 4px;
+  border-radius: 99px;
+  background: var(--panel-3);
+  color: var(--muted-2);
+  font-family: var(--mono);
+  font-size: 8.5px;
+  line-height: 14px;
+}
+
 .console-step .cs-name {
   flex: 1;
   min-width: 0;
@@ -1287,21 +1325,23 @@
   backdrop-filter: blur(12px);
 }
 
-/* ------------------------------------------------------ 运行控制条（mockup） */
-/* 叠在镜像台左下角；深色区域保留半透明裸色。 */
+/* ------------------------------------------------------ 运行控制条（悬浮） */
+/* 原版左下悬浮胶囊的视觉；第一行控制/计时，第二行节点进度/当前节点名。 */
 .console-transport {
   position: absolute;
   left: 16px;
   bottom: 16px;
   z-index: 6;
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
   gap: 2px;
-  height: 40px;
+  width: max-content;
   max-width: calc(100% - 32px);
-  padding: 0 6px;
+  min-height: 40px;
+  padding: 4px 6px 5px;
   border: 1px solid rgba(255, 255, 255, 0.09);
-  border-radius: 99px;
+  border-radius: 14px;
   background: rgba(14, 18, 24, 0.9);
   box-shadow: 0 24px 48px -18px rgba(0, 0, 0, 0.95);
   color: rgba(255, 255, 255, 0.9);
@@ -1310,6 +1350,13 @@
   white-space: nowrap;
   overflow: hidden;
   backdrop-filter: blur(16px);
+}
+
+.console-transport .ttop {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 30px;
 }
 
 .console-transport .tsep {
@@ -1370,30 +1417,32 @@
   font-variant-numeric: tabular-nums;
 }
 
-.console-transport .tstate {
-  display: inline-flex;
+.console-transport .tmeta {
+  display: flex;
   align-items: center;
-  gap: 5px;
-  flex: none;
+  gap: 4px;
+  min-width: 0;
+  padding: 0 6px 1px;
   color: rgba(255, 255, 255, 0.55);
   font-size: 10.5px;
 }
 
-.console-transport .tstate .dot {
-  width: 5px;
-  height: 5px;
-  box-shadow: none;
+.console-transport .tprogress,
+.console-transport .tmeta-sep {
+  flex: none;
 }
 
 .console-transport .tstep {
-  flex: none;
-  padding: 0 6px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
   color: rgba(255, 255, 255, 0.55);
-  font-size: 10.5px;
+  text-overflow: ellipsis;
 }
 
-@media (max-width: 1240px) {
-  .console-transport .tstep-name {
+@media (max-width: 900px) {
+  .console-transport .tstep,
+  .console-transport .tmeta-sep {
     display: none;
   }
 }

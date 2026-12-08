@@ -115,6 +115,10 @@ const resolutionText = computed(() => {
   if (resolution === '—' || !Number.isFinite(fps) || fps <= 0) return resolution
   return `${resolution} · ${fps} fps`
 })
+const sourceResolution = computed(() => recordingResolution(recording.value))
+const defaultTargetMode = computed<'point' | 'element'>(() =>
+  settingsQuery.data.value?.effective?.['recording.target_mode'] === 'point' ? 'point' : 'element',
+)
 const mergeText = computed(() => recordingTouchMergeText(events.value))
 const durationShort = computed(() =>
   recording.value ? recordingDurationShort(recording.value) : '—',
@@ -829,6 +833,8 @@ defineExpose({
         :has-existing-script="hasGeneratedScript"
         :pending="convertMutation.isPending.value"
         :initial-scope="convertInitialScope"
+        :default-target-mode="defaultTargetMode"
+        :source-resolution="sourceResolution"
         :error="convertError"
         @submit="handleConvert"
         @retry="retryCustomWrite"

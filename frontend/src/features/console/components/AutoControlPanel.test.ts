@@ -70,7 +70,7 @@ function mountPanel(withItem = true) {
     startError: ref(null),
     paused: ref(false),
     runStatus: computed(() => ''),
-    currentStepLabel: computed(() => '第 1 / 8 步'),
+    currentStepLabel: computed(() => '第 1 / 8 节点'),
     queueMode: false,
     startQueue: vi.fn(),
     stop: vi.fn(),
@@ -131,6 +131,19 @@ describe('AutoControlPanel', () => {
     expect(wrapper.text()).toContain('以下队列项声明的必填变量')
     expect(wrapper.text()).toContain('account')
     expect(wrapper.text()).toContain('保存并运行队列')
+  })
+
+  it('marks the running item cyan/current instead of reusing the completed green', async () => {
+    const { wrapper, queue } = mountPanel()
+    const item = queue.items[0]!
+    queue.setItem(item.uid, 'running')
+    queue.setCurrent(item.uid)
+    await flushPromises()
+
+    const row = wrapper.find('.console-queue-item')
+    expect(row.classes()).toContain('is-current')
+    expect(row.find('.tag').classes()).toContain('cyan')
+    expect(row.text()).toContain('运行中')
   })
 
   it('removes the selected item through the queue store', async () => {

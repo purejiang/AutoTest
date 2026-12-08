@@ -29,11 +29,15 @@ export class CanvasRenderer {
   private ctx: CanvasRenderingContext2D | null = null
   private resizeObserver: ResizeObserver | null = null
   private pendingFrame: VideoFrame | null = null
+  /** 待画帧从 WebSocket 到达本机的时间（不是解码/绘制开始时间）。 */
+  private pendingReceivedAt = 0
   private rafId = 0
   private disposed = false
   private drawnFrames = 0
   // drawImage 的单帧耗时（EMA）：解码排队但这里很便宜 → 瓶颈在解码/GPU 上传，不是绘制
   private drawMsEma = 0
+  // 收到帧 → 画布呈现的延迟（EMA）：包含解码排队、rAF 等待与 drawImage。
+  private latencyEma = 0
   private lastVideoSize = { width: 0, height: 0 }
   private lastCanvasPixels = { width: 0, height: 0 }
   private lastDpr = 1
@@ -59,6 +63,11 @@ export class CanvasRenderer {
   /** 最近单帧 drawImage 平均耗时（ms，EMA） */
   get drawMs(): number {
     return Math.round(this.drawMsEma * 100) / 100
+  }
+
+  /** 最近“收到视频帧 → 画布呈现”的延迟（ms，EMA）。 */
+  get latencyMs(): number {
+    return Math.round(this.latencyEma * 100) / 100
   }
 
   attach(canvas: HTMLCanvasElement, container?: HTMLElement | null): void {
@@ -97,6 +106,7 @@ export class CanvasRenderer {
     this.canvas = null
     this.container = null
     this.containerSize = { width: 0, height: 0 }
+    this.latencyEma = 0
   }
 
   destroy(): void {
@@ -107,22 +117,28 @@ export class CanvasRenderer {
   /** 丢弃等待中的帧（重连/停止镜像时清掉陈旧画面，避免下一帧到来前闪旧图）。 */
   clear(): void {
     this.closePending()
+    this.latencyEma = 0
   }
 
-  /** 非阻塞提交一帧；同一时刻只保留最新一帧，旧的立即 close。 */
-  present(frame: VideoFrame): void {
+  /**
+   * 非阻塞提交一帧；同一时刻只保留最新一帧，旧的立即 close。
+   * receivedAt 是这帧从 WebSocket 到达本机的时间，用于 HUD 延迟统计。
+   */
+  present(frame: VideoFrame, receivedAt = performance.now()): void {
     if (this.disposed) {
       safeClose(frame)
       return
     }
     this.closePending()
     this.pendingFrame = frame
+    this.pendingReceivedAt = Number.isFinite(receivedAt) ? receivedAt : performance.now()
     this.schedule()
   }
 
   private closePending(): void {
     const frame = this.pendingFrame
     this.pendingFrame = null
+    this.pendingReceivedAt = 0
     if (frame) safeClose(frame)
   }
 
@@ -134,7 +150,9 @@ export class CanvasRenderer {
   private draw = (): void => {
     this.rafId = 0
     const frame = this.pendingFrame
+    const receivedAt = this.pendingReceivedAt
     this.pendingFrame = null
+    this.pendingReceivedAt = 0
     if (!frame) return
     try {
       if (this.disposed || !this.canvas || !this.ctx) return
@@ -147,8 +165,13 @@ export class CanvasRenderer {
       if (!width || !height) return
       const drawStarted = performance.now()
       this.ctx.drawImage(frame, 0, 0, width, height)
-      const drawCost = performance.now() - drawStarted
+      const drawEnded = performance.now()
+      const drawCost = drawEnded - drawStarted
       this.drawMsEma = this.drawMsEma === 0 ? drawCost : this.drawMsEma * 0.8 + drawCost * 0.2
+      if (receivedAt > 0) {
+        const latency = Math.max(0, drawEnded - receivedAt)
+        this.latencyEma = this.latencyEma === 0 ? latency : this.latencyEma * 0.8 + latency * 0.2
+      }
       this.drawnFrames += 1
       try {
         this.options.onFrameDrawn?.({

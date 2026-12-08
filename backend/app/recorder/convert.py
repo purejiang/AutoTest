@@ -378,20 +378,57 @@ def _valid_target(data: Any) -> dict[str, Any] | None:
     return result
 
 
-def _point_target(x: Any, y: Any) -> dict[str, Any] | None:
+def _normalize_source_screen(source_screen: Any) -> list[int] | None:
+    if not isinstance(source_screen, (list, tuple)) or len(source_screen) != 2:
+        return None
     try:
-        return {"by": "point", "x": int(x), "y": int(y)}
+        width, height = int(source_screen[0]), int(source_screen[1])
     except (TypeError, ValueError):
         return None
+    if width <= 0 or height <= 0:
+        return None
+    return [width, height]
+
+
+def _point_target(
+    x: Any,
+    y: Any,
+    source_screen: Any = None,
+) -> dict[str, Any] | None:
+    try:
+        target: dict[str, Any] = {"by": "point", "x": int(x), "y": int(y)}
+    except (TypeError, ValueError):
+        return None
+    screen = _normalize_source_screen(source_screen)
+    if screen is not None:
+        target["source_screen"] = screen
+    return target
+
+
+def _with_source_screen(
+    target: dict[str, Any] | None,
+    source_screen: Any,
+) -> dict[str, Any] | None:
+    """point target 补源分辨率；已有值不覆盖，element target 原样返回。"""
+    if target is None or target.get("by") != "point" or target.get("source_screen"):
+        return target
+    screen = _normalize_source_screen(source_screen)
+    if screen is None:
+        return target
+    return {**target, "source_screen": screen}
 
 
 def _point_pair(payload: dict[str, Any], prefix: str) -> tuple[Any, Any]:
     return payload.get(f"{prefix}x"), payload.get(f"{prefix}y")
 
 
-def _payload_point(payload: dict[str, Any], *prefixes: str) -> dict[str, Any] | None:
+def _payload_point(
+    payload: dict[str, Any],
+    *prefixes: str,
+    source_screen: Any = None,
+) -> dict[str, Any] | None:
     for prefix in prefixes:
-        target = _point_target(*_point_pair(payload, prefix))
+        target = _point_target(*_point_pair(payload, prefix), source_screen=source_screen)
         if target is not None:
             return target
     return None
@@ -538,6 +575,7 @@ def _event_onset_ts(event: Any) -> float | None:
 
 TARGET_MODE_POINT = "point"
 TARGET_MODE_ELEMENT = "element"
+TARGET_MODE_DEFAULT = TARGET_MODE_ELEMENT
 TARGET_MODES = (TARGET_MODE_POINT, TARGET_MODE_ELEMENT)
 
 
@@ -545,7 +583,8 @@ def _convert_event(
     kind: str,
     payload: dict[str, Any],
     confidence: str,
-    target_mode: str = TARGET_MODE_POINT,
+    target_mode: str = TARGET_MODE_DEFAULT,
+    source_screen: Any = None,
 ) -> tuple[str, str, str, dict[str, Any], str, dict[str, Any] | None] | None:
     """返回 (type, name, description, params, rerun_safety, point_target_if_used)。
 
@@ -574,12 +613,13 @@ def _convert_event(
         safety = "destructive" if action in ("stop", "clear", "restart") else "safe"
         return step_type, name, description, params, safety, None
     if step_type == "click":
-        point = _point_target(*_point_pair(payload, ""))
+        point = _point_target(*_point_pair(payload, ""), source_screen=source_screen)
         element = _valid_target(payload.get("node") or payload.get("target"))
         if target_mode == TARGET_MODE_POINT:
             target = point or element
         else:
             target = element or point
+        target = _with_source_screen(target, source_screen)
         if target is None:
             return None
         if target.get("by") == "point":
@@ -591,12 +631,13 @@ def _convert_event(
         params = {"target": target}
         safety = "safe"
     elif step_type == "long_click":
-        point = _point_target(*_point_pair(payload, ""))
+        point = _point_target(*_point_pair(payload, ""), source_screen=source_screen)
         element = _valid_target(payload.get("node") or payload.get("target"))
         if target_mode == TARGET_MODE_POINT:
             target = point or element
         else:
             target = element or point
+        target = _with_source_screen(target, source_screen)
         if target is None:
             return None
         duration = _clamp(payload.get("duration_ms"), 100, 10_000, 800)
@@ -605,12 +646,20 @@ def _convert_event(
         params = {"target": target, "duration_ms": duration}
         safety = "safe"
     elif step_type in ("swipe", "drag"):
-        start = _valid_target(payload.get("from")) or _point_target(payload.get("x1"), payload.get("y1"))
-        end = _valid_target(payload.get("to")) or _point_target(payload.get("x2"), payload.get("y2"))
+        start = _valid_target(payload.get("from")) or _point_target(
+            payload.get("x1"), payload.get("y1"), source_screen=source_screen
+        )
+        end = _valid_target(payload.get("to")) or _point_target(
+            payload.get("x2"), payload.get("y2"), source_screen=source_screen
+        )
         if start is None or end is None:
-            start = start or _point_target(payload.get("x"), payload.get("y"))
+            start = start or _point_target(
+                payload.get("x"), payload.get("y"), source_screen=source_screen
+            )
             if start is None or end is None:
                 return None
+        start = _with_source_screen(start, source_screen)
+        end = _with_source_screen(end, source_screen)
         if step_type == "swipe":
             duration = _clamp(payload.get("duration_ms"), 50, 10_000, 300)
             name = _swipe_direction(start, end)
@@ -621,6 +670,8 @@ def _convert_event(
             name = f"拖拽 ({start.get('x')}, {start.get('y')}) → ({end.get('x')}, {end.get('y')})"
             safety = "safe"
         params = {"from": start, "to": end, "duration_ms": duration}
+        if _normalize_source_screen(source_screen) is not None:
+            params["source_screen"] = _normalize_source_screen(source_screen)
         # 录制轨迹：回放时按原轨迹重演（弧形/变速滑动与录制一致）
         raw_path = payload.get("path")
         if isinstance(raw_path, list) and len(raw_path) >= 2:
@@ -656,7 +707,9 @@ def _convert_event(
         if text is None:
             return None
         text = str(text)
-        target = _valid_target(payload.get("node") or payload.get("target"))
+        target = _with_source_screen(
+            _valid_target(payload.get("node") or payload.get("target")), source_screen
+        )
         preview = text if len(text) <= 20 else text[:20] + "…"
         name = f"输入「{preview}」" if text else "输入空文本"
         params = {"text": text, "target": target, "clear_first": bool(payload.get("clear_first", False))}
@@ -705,11 +758,12 @@ def events_to_script(
     include_kinds: list[str] | None = None,
     exclude_seqs: Iterable[int] | None = None,
     recording_id: str | None = None,
-    target_mode: str = TARGET_MODE_POINT,
+    target_mode: str = TARGET_MODE_DEFAULT,
     include_seqs: Iterable[int] | None = None,
     seq_from: int | None = None,
     seq_to: int | None = None,
     gap_cap_ms: int | None = None,
+    source_screen: Any = None,
 ) -> tuple[dict[str, Any], list[str]]:
     """录制事件 -> 契约 §3 脚本。
 
@@ -717,8 +771,9 @@ def events_to_script(
     - include_kinds 白名单过滤（按 event.kind 原始值），exclude_seqs 排除指定 seq；
     - include_seqs 白名单（勾选节点）、seq_from/seq_to 闭区间（分段生成）；多个条件按 AND；
     - app 启动/切换事件会生成 app 节点（保证回放从同一界面开始）；
-    - target_mode=point（默认）：点击/长按记绝对坐标（游戏/自绘 UI 唯一可靠方式）；
-      target_mode=element：优先元素定位，失败退回坐标；
+    - target_mode=element（默认）：优先元素定位，失败退回坐标；
+      target_mode=point：点击/长按记源设备坐标（可带 source_screen，换机按比例换算）；
+    - source_screen：录制设备分辨率，用于给 point target / 手势 path 附加跨设备换算基准；
     - 节奏：``delay_before_ms`` = 相邻事件「动作起点」的间隔（上限 ``gap_cap_ms``），
       生成脚本 ``settings.timeline_mode="anchored"``，回放按上一动作起点锚定、不累积滞后；
     - warnings 为面向用户的中文提示（坐标定位、低置信度、疑似滚动等）。
@@ -781,7 +836,7 @@ def events_to_script(
 
         payload = _event_payload(event)
         confidence = str(_event_get(event, "confidence", CONFIDENCE_HIGH) or CONFIDENCE_HIGH)
-        converted = _convert_event(kind, payload, confidence, target_mode)
+        converted = _convert_event(kind, payload, confidence, target_mode, source_screen=source_screen)
         if converted is None:
             skipped += 1
             continue
@@ -801,7 +856,9 @@ def events_to_script(
             if params.get("target") is not None:
                 params["target"] = None
             if not steps or steps[-1]["type"] != "click":
-                focus_point = _point_target(*_point_pair(payload, ""))
+                focus_point = _point_target(
+                    *_point_pair(payload, ""), source_screen=source_screen
+                )
                 if focus_point is not None:
                     steps.append(
                         {
@@ -893,16 +950,25 @@ def events_to_script(
         "steps": steps,
     }
 
-    if target_mode == TARGET_MODE_POINT and steps:
-        point_steps = sum(
-            1
-            for step in steps
-            if (step.get("params") or {}).get("target", {}) and (step["params"]["target"].get("by") == "point")
-        )
-        if point_steps:
+    # 所有 point 目标（click/long/input/from/to）数量：用于提示源分辨率是否足够跨设备换算。
+    point_target_steps = 0
+    for step in steps:
+        params = step.get("params") or {}
+        targets = [params.get("target"), params.get("from"), params.get("to")]
+        if any(isinstance(target, dict) and target.get("by") == "point" for target in targets):
+            point_target_steps += 1
+    normalized_source = _normalize_source_screen(source_screen)
+    if target_mode == TARGET_MODE_POINT and point_target_steps:
+        if normalized_source:
             warnings.append(
-                f"{point_steps} 个节点使用绝对坐标（按你的选择，坐标最可靠；换分辨率/布局变化时需重录）"
+                f"{point_target_steps} 个节点使用坐标；已记录源分辨率，换设备回放按当前屏幕比例换算"
             )
+        else:
+            warnings.append(
+                f"{point_target_steps} 个节点使用绝对坐标（录制未记录源分辨率；换分辨率/布局变化时可能偏移）"
+            )
+    if point_target_steps and normalized_source is None:
+        warnings.append("录制未记录源设备分辨率，坐标节点在换设备回放时可能偏移")
     delayed_steps = sum(1 for step in steps if int(step.get("delay_before_ms") or 0) > 0)
     if delayed_steps:
         warnings.append(

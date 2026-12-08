@@ -51,6 +51,10 @@ const props = withDefaults(
     error?: string
     /** 脚本已生成、只差自定义节点写入：主按钮改为「重试写入节点」。 */
     retryMode?: boolean
+    /** 默认定位方式；从设置读取，缺省元素优先。 */
+    defaultTargetMode?: 'point' | 'element'
+    /** 录制设备分辨率，用于坐标换算提示。 */
+    sourceResolution?: string
   }>(),
   {
     hasExistingScript: false,
@@ -59,6 +63,8 @@ const props = withDefaults(
     customNodes: () => [],
     error: '',
     retryMode: false,
+    defaultTargetMode: 'element',
+    sourceResolution: '',
   },
 )
 
@@ -72,7 +78,7 @@ const emit = defineEmits<{
 const scopeKind = ref<ConvertScopeKind>('all')
 const seqFrom = ref(1)
 const seqTo = ref(1)
-const targetMode = ref<'point' | 'element'>('point')
+const targetMode = ref<'point' | 'element'>('element')
 const name = ref('')
 const nameEdited = ref(false)
 const openEditor = ref(true)
@@ -123,7 +129,7 @@ watch(
     nameEdited.value = false
     seqFrom.value = range.from
     seqTo.value = range.to
-    targetMode.value = 'point'
+    targetMode.value = props.defaultTargetMode === 'point' ? 'point' : 'element'
     openEditor.value = true
     scopeKind.value =
       props.initialScope === 'selected' && props.selectedEvents.length > 0 ? 'selected' : 'all'
@@ -262,10 +268,17 @@ function addCustomNode(): void {
 
       <el-form-item label="点击定位方式" class="conv-target-mode">
         <el-radio-group v-model="targetMode">
-          <el-radio-button value="point">绝对坐标（推荐）</el-radio-button>
-          <el-radio-button value="element">元素定位</el-radio-button>
+          <el-radio-button value="element">元素优先（跨设备推荐）</el-radio-button>
+          <el-radio-button value="point">坐标（按源分辨率换算）</el-radio-button>
         </el-radio-group>
-        <div class="hint conv-tip">坐标最稳；元素定位优先用文本/资源 id，找不到时回退坐标。</div>
+        <div class="hint conv-tip">
+          元素优先用文本/资源 id；坐标模式会按录制设备
+          <template v-if="sourceResolution && sourceResolution !== '—'">{{ sourceResolution }} </template>
+          的分辨率换算到当前设备。
+          <template v-if="!sourceResolution || sourceResolution === '—'">
+            该录制没有源分辨率，坐标只能按绝对像素使用。
+          </template>
+        </div>
       </el-form-item>
 
       <Notice v-if="error" severity="danger" title="自定义节点写入失败">

@@ -162,8 +162,8 @@ function onBoxClick(box: MirrorOverlayBox, event: MouseEvent): void {
 }
 
 .overlay-box {
-  fill: rgba(56, 189, 248, 0.03);
-  stroke: rgba(56, 189, 248, 0.42);
+  fill: rgba(146, 131, 247, 0.03);
+  stroke: rgba(146, 131, 247, 0.42);
   stroke-width: 1;
   vector-effect: non-scaling-stroke;
   pointer-events: none;
@@ -184,14 +184,14 @@ function onBoxClick(box: MirrorOverlayBox, event: MouseEvent): void {
 }
 
 .overlay-box.hovered {
-  fill: rgba(56, 189, 248, 0.1);
-  stroke: rgba(14, 165, 233, 0.95);
+  fill: rgba(146, 131, 247, 0.12);
+  stroke: rgba(146, 131, 247, 0.95);
   stroke-width: 1.5;
 }
 
 .overlay-box.selected {
-  fill: rgba(245, 158, 11, 0.12);
-  stroke: rgba(245, 158, 11, 0.98);
+  fill: rgba(146, 131, 247, 0.2);
+  stroke: rgba(146, 131, 247, 0.98);
   stroke-width: 2;
   stroke-dasharray: none;
 }

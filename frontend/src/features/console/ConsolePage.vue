@@ -414,7 +414,7 @@ function openMirrorSettings(): void {
         />
       </aside>
 
-      <!-- 中列：镜像台 + 左下运行控制条（slot 叠在舞台内） -->
+      <!-- 中列：镜像台（运行控制条悬浮在舞台左下角） -->
       <section class="console-stagecol">
         <MirrorStage
           v-if="selectedDevice"

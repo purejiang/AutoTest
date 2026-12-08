@@ -952,6 +952,10 @@ export interface paths {
         /**
          * Get Active Run
          * @description 当前活跃运行（queued/running/paused/stopping）；刷新控制台时恢复监控用。
+         *
+         *     会顺手跳过并收尾历史僵尸：引擎已经结束（ended_at 已写、不在内存活跃表）但 DB 状态
+         *     还被控制接口写成活跃态。这类运行不能返回给前端，否则每次进控制台都会恢复出一个
+         *     关不掉的旧监控（且不是最近一次运行）。
          */
         get: operations["get_active_run_api_runs_active_get"];
         put?: never;
@@ -2367,6 +2371,8 @@ export interface components {
              * @default 0
              */
             index: number | null;
+            /** Source Screen */
+            source_screen?: number[] | null;
             /** Value */
             value?: string | null;
             /** X */

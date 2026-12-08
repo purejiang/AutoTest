@@ -252,7 +252,8 @@ export function recordingResolution(recording: Recording | null | undefined): st
   }
   const video = parseRecordingVideoMeta(recording)
   for (const segment of video?.segments ?? []) {
-    for (const size of [segment.video_screen, segment.screen]) {
+    // 设备显示分辨率优先；video_screen 是录屏输出尺寸，可能被 video_size 缩放。
+    for (const size of [segment.screen, segment.video_screen]) {
       if (Array.isArray(size) && size.length >= 2 && Number(size[0]) > 0 && Number(size[1]) > 0) {
         return `${Number(size[0])} × ${Number(size[1])}`
       }

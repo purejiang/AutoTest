@@ -467,6 +467,8 @@ class WebRecorderSession(_BaseRecorder):
         # 否则回放时只能"输入到当前焦点"，焦点不对就整段丢字。
         self._last_pointer_target: dict[str, Any] | None = None
         self._last_pointer_target_at: float = 0.0
+        # 转脚本时给 point 坐标附带源分辨率，换机回放按当前屏幕换算。
+        self._record_source_screen()
         self._start_hierarchy_sampler()
 
     # ---- hooks 协议
@@ -496,6 +498,21 @@ class WebRecorderSession(_BaseRecorder):
         except Exception as exc:  # 录制不能影响控制
             logger.debug("before_pointer dump failed for %s: %s", self.serial, exc)
             return cached
+
+    def _record_source_screen(self) -> None:
+        """录制开始时记录设备显示分辨率；失败不影响录制。"""
+        if self.meta.get("screen"):
+            return
+        driver = self._driver()
+        if driver is None:
+            return
+        try:
+            width, height = driver.wm_size()
+            width_i, height_i = int(width), int(height)
+            if width_i > 0 and height_i > 0:
+                self.meta["screen"] = [width_i, height_i]
+        except Exception:  # pragma: no cover - 驱动差异/设备未就绪
+            logger.debug("record source screen failed for %s", self.serial, exc_info=True)
 
     def _start_hierarchy_sampler(self) -> None:
         """后台层级采样：录制期间维持一份 ~500ms 新的层级快照，供点击归因使用。"""
@@ -1355,6 +1372,31 @@ def _scope_note(
     return f"（{'；'.join(bits)}）" if bits else ""
 
 
+def _recording_source_screen(meta: dict[str, Any] | None) -> tuple[int, int] | None:
+    """从录制 meta 取设备分辨率；兼容旧录制从视频分段兜底。
+
+    只使用分段里的 ``screen``（设备屏幕），不用 ``video_screen``（录屏输出，
+    可能被缩放），否则会把已经缩小的视频尺寸当成坐标源。
+    """
+    data = meta or {}
+    candidates: list[Any] = [data.get("screen")]
+    video = data.get("video")
+    if isinstance(video, dict):
+        for segment in reversed(video.get("segments") or []):
+            if isinstance(segment, dict):
+                candidates.append(segment.get("screen"))
+    for value in candidates:
+        if not isinstance(value, (list, tuple)) or len(value) != 2:
+            continue
+        try:
+            width, height = int(value[0]), int(value[1])
+        except (TypeError, ValueError):
+            continue
+        if width > 0 and height > 0:
+            return width, height
+    return None
+
+
 def _gap_cap_ms() -> int:
     """转脚本时间隔保留上限（``recording.gap_cap_ms``）；读不到配置时用 convert 兜底常量。"""
     try:
@@ -1391,6 +1433,7 @@ def to_script(
             raise ApiError("NOT_FOUND", "recording not found", {"id": recording_id})
         recording_name = recorder.name or ""
         recording_mode = str(recorder.mode or "web")
+        recording_meta = dict(recorder.meta or {})
         rows = list(
             db.scalars(
                 select(RecordingEvent)
@@ -1413,12 +1456,13 @@ def to_script(
     mode = str(target_mode or "").strip().lower()
     if mode not in convert.TARGET_MODES:
         try:
-            mode = str(config.get("recording.target_mode") or convert.TARGET_MODE_POINT).strip().lower()
+            mode = str(config.get("recording.target_mode") or convert.TARGET_MODE_DEFAULT).strip().lower()
         except Exception:  # pragma: no cover
-            mode = convert.TARGET_MODE_POINT
+            mode = convert.TARGET_MODE_DEFAULT
     if mode not in convert.TARGET_MODES:
-        mode = convert.TARGET_MODE_POINT
+        mode = convert.TARGET_MODE_DEFAULT
     gap_cap_ms = _gap_cap_ms()
+    source_screen = _recording_source_screen(recording_meta)
     script, warnings = convert.events_to_script(
         events,
         script_name,
@@ -1430,6 +1474,7 @@ def to_script(
         seq_from=seq_from,
         seq_to=seq_to,
         gap_cap_ms=gap_cap_ms,
+        source_screen=source_screen,
     )
     if not script.get("steps"):
         raise ApiError(

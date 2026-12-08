@@ -245,6 +245,49 @@ def _interruptible_sleep(seconds: float, should_abort: AbortFn) -> bool:
         time.sleep(min(0.1, remaining))
 
 
+# ---------------------------------------------------------------- 源分辨率换算
+def _display_size(driver: Any) -> tuple[int, int] | None:
+    """当前设备显示分辨率；驱动异常/信息缺失时返回 None（调用方回退原坐标）。"""
+    try:
+        info = driver.info()
+        width = int(getattr(info, "screen_width", 0) or 0)
+        height = int(getattr(info, "screen_height", 0) or 0)
+    except Exception:  # noqa: BLE001 - 设备信息失败不能阻断脚本
+        return None
+    if width <= 0 or height <= 0:
+        return None
+    return width, height
+
+
+def scale_point(
+    x: int,
+    y: int,
+    source_screen: Any,
+    driver: Any,
+) -> tuple[int, int]:
+    """源设备像素 -> 当前设备像素；无源分辨率/取不到当前尺寸时原样返回。"""
+    if not isinstance(source_screen, (list, tuple)) or len(source_screen) != 2:
+        return x, y
+    try:
+        source_w, source_h = int(source_screen[0]), int(source_screen[1])
+    except (TypeError, ValueError):
+        return x, y
+    if source_w <= 0 or source_h <= 0:
+        return x, y
+    current = _display_size(driver)
+    if current is None:
+        return x, y
+    target_w, target_h = current
+    if source_w == target_w and source_h == target_h:
+        return x, y
+    scaled_x = round(x * target_w / source_w)
+    scaled_y = round(y * target_h / source_h)
+    return (
+        min(max(0, scaled_x), target_w - 1),
+        min(max(0, scaled_y), target_h - 1),
+    )
+
+
 # ---------------------------------------------------------------- 对外 API（§14.1）
 def resolve_target(
     driver: Any,
@@ -267,6 +310,7 @@ def resolve_target(
         if x is None or y is None:
             raise ApiError("INVALID_ARGUMENT", "point target requires x and y", {"target": describe_target(target)})
         px, py = int(x), int(y)
+        px, py = scale_point(px, py, _field(target, "source_screen"), driver)
         return ResolvedTarget(x=px, y=py, node=None, bounds=[px, py, px, py])
 
     timeout_s = max(0, int(timeout_ms)) / 1000.0

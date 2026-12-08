@@ -239,7 +239,9 @@ def test_events_to_script_filter_include_seqs_and_range() -> None:
         _event(4, "tap", {"x": 5, "y": 5, "node": {"by": "point", "x": 5, "y": 5}}),
     ]
     # 勾选节点：只转 1、4，顺序不变
-    script, _warnings = convert.events_to_script(events, include_seqs=[4, 1])
+    script, _warnings = convert.events_to_script(
+        events, include_seqs=[4, 1], target_mode="point"
+    )
     assert [step["type"] for step in script["steps"]] == ["click", "click"]
     assert [step["params"]["target"].get("x") for step in script["steps"]] == [540, 5]
 
@@ -285,22 +287,22 @@ def test_events_to_script_flags_low_confidence() -> None:
 
 
 # ---------------------------------------------------------------- 定位方式：默认坐标
-def test_events_to_script_defaults_to_point_mode() -> None:
-    """默认（point）：点击/长按只记绝对坐标（游戏/自绘 UI 唯一可靠写法）。"""
+def test_events_to_script_defaults_to_element_mode() -> None:
+    """默认（element）：优先元素，只有没有可定位元素时才退回坐标。"""
     events = [
         _event(1, "tap", {"x": 540, "y": 710, "duration_ms": 0, "node": _node_target()}),
         _event(2, "long_press", {"x": 300, "y": 400, "duration_ms": 900, "node": _node_target(by="text", value="删除")}),
         _event(3, "tap", {"x": 10, "y": 20, "duration_ms": 0}),
     ]
-    script, warnings = convert.events_to_script(events, "坐标脚本")
+    script, warnings = convert.events_to_script(events, "元素脚本")
     steps = script["steps"]
     assert [step["type"] for step in steps] == ["click", "long_click", "click"]
-    assert steps[0]["params"]["target"] == {"by": "point", "x": 540, "y": 710}
-    assert steps[1]["params"]["target"] == {"by": "point", "x": 300, "y": 400}
+    assert steps[0]["params"]["target"] == _node_target()
+    assert steps[1]["params"]["target"] == _node_target(by="text", value="删除")
     assert steps[1]["params"]["duration_ms"] == 900
     assert steps[2]["params"]["target"] == {"by": "point", "x": 10, "y": 20}
     assert all(step["when"] is None for step in steps)
-    assert any("绝对坐标" in warning for warning in warnings)
+    assert any("退回坐标定位" in warning for warning in warnings)
     assert validate_script(script)["valid"] is True
 
 
@@ -310,7 +312,7 @@ def test_point_mode_input_inserts_focus_click() -> None:
         _event(1, "tap", {"x": 667, "y": 557, "duration_ms": 0, "node": _node_target(by="text", value="搜索")}),
         _event(2, "input", {"text": "wlan", "node": _node_target(by="text", value="搜索")}),
     ]
-    script, _warnings = convert.events_to_script(events, "输入脚本")
+    script, _warnings = convert.events_to_script(events, "输入脚本", target_mode="point")
     steps = script["steps"]
     assert [step["type"] for step in steps] == ["click", "input"]
     assert [step["name"] for step in steps] == ["点击1", "输入1"]
@@ -324,7 +326,7 @@ def test_point_mode_input_without_tap_inserts_auto_focus_click() -> None:
     """没有前置点击时自动补聚焦节点；自动聚焦节点的 when 也必须为 None。"""
     events = [_event(1, "input", {"text": "hello", "x": 540, "y": 710})]
 
-    script, _warnings = convert.events_to_script(events, "自动聚焦脚本")
+    script, _warnings = convert.events_to_script(events, "自动聚焦脚本", target_mode="point")
 
     steps = script["steps"]
     assert [step["type"] for step in steps] == ["click", "input"]
@@ -470,3 +472,109 @@ def test_circle_event_becomes_named_drag_with_path() -> None:
     assert step["name"] == "拖拽1"
     assert "轨迹=画圈" in step["description"]
     assert len(step["params"]["path"]) == 5
+
+
+# ---------------------------------------------------------------- 跨设备坐标
+def test_point_targets_carry_source_screen_for_cross_device_scaling() -> None:
+    events = [
+        _event(1, "tap", {"x": 540, "y": 710, "duration_ms": 0, "node": {"by": "point", "x": 540, "y": 710}}),
+        _event(
+            2,
+            "swipe",
+            {
+                "from": {"x": 540, "y": 1800},
+                "to": {"x": 540, "y": 600},
+                "duration_ms": 250,
+                "path": [
+                    {"x": 540, "y": 1800, "dt_ms": 0},
+                    {"x": 520, "y": 1400, "dt_ms": 80},
+                    {"x": 540, "y": 600, "dt_ms": 200},
+                ],
+            },
+        ),
+    ]
+    script, warnings = convert.events_to_script(
+        events, "跨设备", target_mode="point", source_screen=[540, 1200]
+    )
+    steps = script["steps"]
+    source = [540, 1200]
+    assert steps[0]["params"]["target"] == {
+        "by": "point",
+        "x": 540,
+        "y": 710,
+        "source_screen": source,
+    }
+    assert steps[1]["params"]["from"] == {
+        "by": "point",
+        "x": 540,
+        "y": 1800,
+        "source_screen": source,
+    }
+    assert steps[1]["params"]["to"] == {
+        "by": "point",
+        "x": 540,
+        "y": 600,
+        "source_screen": source,
+    }
+    assert steps[1]["params"]["source_screen"] == source
+    assert steps[1]["params"]["path"] == [
+        {"x": 540, "y": 1800, "dt_ms": 0},
+        {"x": 520, "y": 1400, "dt_ms": 80},
+        {"x": 540, "y": 600, "dt_ms": 200},
+    ]
+    assert any("按当前屏幕比例换算" in warning for warning in warnings)
+    assert validate_script(script)["valid"] is True
+
+
+def test_element_mode_falls_back_to_source_scaled_point() -> None:
+    events = [_event(1, "tap", {"x": 540, "y": 710, "duration_ms": 0})]
+    script, _warnings = convert.events_to_script(
+        events, "元素回退", target_mode="element", source_screen=[540, 1200]
+    )
+    assert script["steps"][0]["params"]["target"] == {
+        "by": "point",
+        "x": 540,
+        "y": 710,
+        "source_screen": [540, 1200],
+    }
+
+
+def test_element_target_does_not_get_source_screen() -> None:
+    events = [
+        _event(
+            1,
+            "tap",
+            {
+                "x": 540,
+                "y": 710,
+                "duration_ms": 0,
+                "node": {"by": "text", "value": "登录", "index": 0},
+            },
+        )
+    ]
+    script, _warnings = convert.events_to_script(
+        events, "元素", target_mode="element", source_screen=[540, 1200]
+    )
+    assert script["steps"][0]["params"]["target"] == {"by": "text", "value": "登录", "index": 0}
+
+
+def test_point_mode_input_focus_click_carries_source_screen() -> None:
+    events = [_event(1, "input", {"text": "hello", "x": 540, "y": 710})]
+    script, _warnings = convert.events_to_script(
+        events, "输入", target_mode="point", source_screen=[540, 1200]
+    )
+    steps = script["steps"]
+    assert steps[0]["type"] == "click"
+    assert steps[0]["params"]["target"] == {
+        "by": "point",
+        "x": 540,
+        "y": 710,
+        "source_screen": [540, 1200],
+    }
+    assert steps[1]["params"]["target"] is None
+
+
+def test_missing_source_screen_warns_about_cross_device_offset() -> None:
+    events = [_event(1, "tap", {"x": 540, "y": 710, "duration_ms": 0})]
+    _script, warnings = convert.events_to_script(events, "无源分辨率", target_mode="element")
+    assert any("未记录源设备分辨率" in warning for warning in warnings)

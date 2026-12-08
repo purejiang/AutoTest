@@ -19,6 +19,18 @@ const button: HierarchyNode = {
   visible: true,
   children: [],
 }
+const container: HierarchyNode = {
+  class_name: 'android.widget.LinearLayout',
+  text: '',
+  resource_id: 'form',
+  content_desc: '',
+  package: 'com.demo',
+  bounds: [0, 0, 1080, 1200],
+  clickable: false,
+  enabled: true,
+  visible: true,
+  children: [button],
+}
 const root: HierarchyNode = {
   class_name: 'android.widget.FrameLayout',
   text: '',
@@ -29,40 +41,80 @@ const root: HierarchyNode = {
   clickable: false,
   enabled: true,
   visible: true,
-  children: [button],
+  children: [container],
 }
 const tree = buildInspectorTree(root)
 
-const passthrough = { template: '<div><slot /></div>' }
-const buttonStub = {
-  name: 'ElButton',
-  emits: ['click'],
-  template: '<button class="fake-button" @click="$emit(\'click\', $event)"><slot /></button>',
+const popoverStub = {
+  name: 'ElPopover',
+  template: '<div><slot name="reference" /><slot /></div>',
 }
 
-function mountPanel(selectedKey: string | null = '0-0') {
+function mountPanel(selectedKey: string | null = '0-0-0') {
   return mount(DeviceHierarchyPanel, {
-    props: { tree, selectedKey, rawXml: '<hierarchy />' },
+    props: { tree, selectedKey, rawXml: '<hierarchy />', elapsedMs: 420 },
     global: {
       stubs: {
-        'el-button': buttonStub,
-        'el-tooltip': passthrough,
-        'el-input': true,
-        'el-checkbox': true,
+        'el-popover': popoverStub,
       },
     },
   })
 }
 
 describe('DeviceHierarchyPanel', () => {
-  it('renders tree rows, selected details and selectors', () => {
+  it('renders header, tree rows, elapsed meta and node info card', () => {
     const wrapper = mountPanel()
-    expect(wrapper.findAll('.hierarchy-row')).toHaveLength(2)
-    expect(wrapper.text()).toContain('[Button] 登录')
-    expect(wrapper.text()).toContain('text：登录')
-    expect(wrapper.text()).toContain('text=登录')
-    expect(wrapper.text()).toContain('btn_login')
+    expect(wrapper.find('.hierarchy-head').text()).toContain('设备层级')
+    expect(wrapper.find('.hierarchy-meta').text()).toBe('0.42s')
+    expect(wrapper.findAll('.hierarchy-row')).toHaveLength(3)
+    expect(wrapper.find('.tree-elbow').exists()).toBe(false)
+    expect(wrapper.findAll('.tree-v').map((guide) => guide.attributes('style'))).toContain('left: 15px;')
+    expect(wrapper.findAll('.tree-v').map((guide) => guide.attributes('style'))).toContain('left: 33px;')
+    expect(wrapper.text()).toContain('frame')
+    expect(wrapper.text()).toContain('FrameLayout')
+    expect(wrapper.text()).toContain('button')
+    expect(wrapper.text()).toContain('「登录」')
+    expect(wrapper.find('.hierarchy-info').text()).toContain('android.widget.Button')
+    expect(wrapper.find('.hierarchy-info').text()).toContain('登录')
+    expect(wrapper.find('.hierarchy-info').text()).toContain('btn_login')
+    expect(wrapper.find('.hierarchy-info').text()).toContain('[100,200][300,260]')
+    expect(wrapper.find('.hierarchy-foot').text()).toContain('复制选择器')
+  })
+
+  it('collapses children and expands them again', async () => {
+    const wrapper = mountPanel(null)
+    expect(wrapper.findAll('.hierarchy-row')).toHaveLength(3)
+    await wrapper.find('.hierarchy-row .hierarchy-chev').trigger('click')
+    expect(wrapper.findAll('.hierarchy-row')).toHaveLength(1)
+    await wrapper.find('.hierarchy-row .hierarchy-chev').trigger('click')
+    expect(wrapper.findAll('.hierarchy-row')).toHaveLength(3)
+  })
+
+  it('filters rows by search text and clears the filter', async () => {
+    const wrapper = mountPanel(null)
+    await wrapper.find('.hierarchy-search input').setValue('登录')
+    expect(wrapper.findAll('.hierarchy-row')).toHaveLength(1)
+    expect(wrapper.text()).toContain('Button')
+    await wrapper.find('.hierarchy-search-clear').trigger('click')
+    expect(wrapper.findAll('.hierarchy-row')).toHaveLength(3)
+  })
+
+  it('toggles raw XML and emits refresh/close from the header', async () => {
+    const wrapper = mountPanel(null)
+    const rawButton = wrapper.findAll('.hierarchy-btn').find((item) => item.text().includes('原始 XML'))
+    expect(rawButton).toBeTruthy()
+    await rawButton!.trigger('click')
     expect(wrapper.find('.hierarchy-raw').text()).toContain('<hierarchy />')
+    await wrapper.find('button[title="刷新层级"]').trigger('click')
+    await wrapper.find('button[title="关闭层级"]').trigger('click')
+    expect(wrapper.emitted('refresh')).toHaveLength(1)
+    expect(wrapper.emitted('close')).toHaveLength(1)
+  })
+
+  it('emits select on row click', async () => {
+    const wrapper = mountPanel(null)
+    await wrapper.findAll('.hierarchy-row')[2].trigger('click')
+    expect(wrapper.emitted('update:selectedKey')?.[0]).toEqual(['0-0-0'])
   })
 
   it('外部 selectedKey 变化后把对应层级行滚到可见区域', async () => {
@@ -71,23 +123,12 @@ describe('DeviceHierarchyPanel', () => {
     Element.prototype.scrollIntoView = spy as unknown as typeof Element.prototype.scrollIntoView
     try {
       const wrapper = mountPanel(null)
-      await wrapper.setProps({ selectedKey: '0-0' })
+      await wrapper.setProps({ selectedKey: '0-0-0' })
       await nextTick()
       await nextTick()
       expect(spy).toHaveBeenCalledWith({ block: 'nearest', behavior: 'smooth' })
     } finally {
       Element.prototype.scrollIntoView = original
     }
-  })
-
-  it('emits select on row click and close/refresh actions', async () => {
-    const wrapper = mountPanel(null)
-    await wrapper.findAll('.hierarchy-row')[1].trigger('click')
-    expect(wrapper.emitted('update:selectedKey')?.[0]).toEqual(['0-0'])
-    const buttons = wrapper.findAll('.fake-button')
-    await buttons[0].trigger('click')
-    expect(wrapper.emitted('refresh')).toHaveLength(1)
-    await buttons[1].trigger('click')
-    expect(wrapper.emitted('close')).toHaveLength(1)
   })
 })

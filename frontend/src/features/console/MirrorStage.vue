@@ -23,6 +23,7 @@ import {
   type DisplayPrefName,
 } from '../mirror/lib/displayPrefs'
 import { boundsToBox, cropViewBox, geometryFromHello, normalizedToDevice } from '../mirror/lib/geometry'
+import { formatLatencyMs } from '../mirror/lib/metrics'
 import { useLiveMarkersStore } from '@/stores/liveMarkers'
 import type { MirrorUiStatus } from '../mirror/types'
 import MirrorStatusLine from '../mirror/components/MirrorStatusLine.vue'
@@ -101,7 +102,9 @@ const devicesQuery = useDevices({ refetchInterval: 5000 })
 
 // ---------------------------------------------------------------- 层级叠加（实时树）
 const hierarchyOpen = ref(false)
-const hierarchyDepth = ref(3)
+// 默认显示全部深度；用户手动调过之后才保留选择。
+const hierarchyDepth = ref(Number.POSITIVE_INFINITY)
+const depthTouched = ref(false)
 const onlyClickable = ref(false)
 const selectedHierarchyKey = ref<string | null>(null)
 const hoveredHierarchyKey = ref<string | null>(null)
@@ -173,6 +176,7 @@ const hierarchyError = computed(() => {
   return error instanceof Error ? error.message : String(error)
 })
 const hierarchyRaw = computed(() => liveHierarchy.data.value?.raw ?? null)
+const hierarchyElapsed = computed(() => liveHierarchy.data.value?.elapsedMs ?? null)
 
 function openHierarchy(): void {
   hierarchyOpen.value = true
@@ -200,6 +204,7 @@ function selectHierarchy(key: string): void {
 }
 
 function setHierarchyDepth(value: number): void {
+  depthTouched.value = true
   hierarchyDepth.value = Math.max(0, Math.min(hierarchyTree.value.maxDepth, Math.round(value)))
 }
 
@@ -207,6 +212,8 @@ watch(
   () => props.serial,
   () => {
     clearPreviewTimers()
+    depthTouched.value = false
+    hierarchyDepth.value = Number.POSITIVE_INFINITY
     closeHierarchy()
   },
 )
@@ -215,7 +222,8 @@ watch(hierarchyTree, (tree) => {
   if (selectedHierarchyKey.value && !tree.flat.some((item) => item.key === selectedHierarchyKey.value)) {
     selectedHierarchyKey.value = null
   }
-  if (hierarchyDepth.value > tree.maxDepth) hierarchyDepth.value = tree.maxDepth
+  if (!depthTouched.value) hierarchyDepth.value = tree.maxDepth
+  else if (hierarchyDepth.value > tree.maxDepth) hierarchyDepth.value = tree.maxDepth
 })
 
 watch(
@@ -366,7 +374,13 @@ const fpsHint = computed(() => {
   return serverFps === undefined ? `${head}${tail}` : `${head}设备出帧 ${serverFps}fps。${tail}`
 })
 const hudVisible = computed(() => streaming.value)
-const drawMs = computed(() => Math.round(session.stats.value.drawMs ?? 0))
+// 绘制耗时保留给诊断/tooltip；HUD 中间值是“收到视频帧 → 画布呈现”的延迟。
+const drawMs = computed(() => session.stats.value.drawMs ?? 0)
+const latencyText = computed(() => formatLatencyMs(session.stats.value.latencyMs))
+const hudHint = computed(() => {
+  const draw = drawMs.value > 0 ? `单帧绘制 ${drawMs.value.toFixed(1)} ms。` : ''
+  return `渲染延迟：从收到视频帧到画布呈现（含解码排队与绘制）。${draw}${fpsHint.value}`
+})
 const droppedFrames = computed(() => session.stats.value.dropped ?? 0)
 const displayResolution = computed(() => {
   const hello = session.hello.value
@@ -669,7 +683,7 @@ defineExpose({
         <el-drawer
           v-model="hierarchyOpen"
           :with-header="false"
-          size="min(400px, 94vw)"
+          size="min(452px, 94vw)"
           append-to-body
           :modal="false"
           :lock-scroll="false"
@@ -677,14 +691,15 @@ defineExpose({
           @closed="onHierarchyDrawerClosed"
         >
           <DeviceHierarchyPanel
-            embedded
             :tree="hierarchyTree"
             :selected-key="selectedHierarchyKey"
+            :hovered-key="hoveredHierarchyKey"
             :depth="hierarchyDepth"
             :only-clickable="onlyClickable"
             :loading="hierarchyLoading"
             :error="hierarchyError"
             :raw-xml="hierarchyRaw"
+            :elapsed-ms="hierarchyElapsed"
             @update:selected-key="selectedHierarchyKey = $event"
             @update:depth="setHierarchyDepth"
             @update:only-clickable="onlyClickable = $event"
@@ -706,11 +721,16 @@ defineExpose({
           <SignalIcon name="phone" :size="11" />
           <span>{{ displayResolution }}</span>
         </div>
-        <div v-if="streaming" class="mirror-hud mirror-hud-right" :title="fpsHint" aria-label="串流指标">
+        <div
+          v-if="streaming"
+          class="mirror-hud mirror-hud-right"
+          :title="hudHint"
+          :aria-label="`串流指标：${fps} fps，延迟 ${latencyText}，掉帧 ${droppedFrames}`"
+        >
           <span class="dot live" />
           <b>{{ fps }} fps</b>
           <span class="hsep" />
-          <b>{{ drawMs > 0 ? drawMs : '—' }} ms</b>
+          <b>{{ latencyText }}</b>
           <span class="hsep" />
           <span>掉帧 {{ droppedFrames }}</span>
         </div>
@@ -748,7 +768,7 @@ defineExpose({
 </template>
 
 <style scoped>
-/* 控制台镜像台：单行头部 + 满幅深色舞台（HUD / 动作条 / 传输条都叠在舞台内）。 */
+/* 控制台镜像台：单行头部 + 满幅深色舞台（HUD / 动作条 / 悬浮传输条都叠在舞台内）。 */
 .console-mirror {
   display: flex;
   flex: 1;
@@ -886,5 +906,15 @@ defineExpose({
   .console-stage {
     background-size: 16px 16px;
   }
+}
+
+/* 层级抽屉由 append-to-body 挂到 body，scoped 选择器够不到内部；这里只做容器级覆盖。 */
+:global(.hierarchy-side-drawer) {
+  background: var(--panel);
+  border-left: 1px solid var(--line-strong);
+}
+
+:global(.hierarchy-side-drawer .el-drawer__body) {
+  padding: 0;
 }
 </style>

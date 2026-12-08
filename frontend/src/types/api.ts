@@ -54,6 +54,8 @@ export interface Target {
   index?: number
   x?: number
   y?: number
+  /** 录制/拾取时的设备分辨率；换机回放时按当前屏幕比例换算。 */
+  source_screen?: number[]
 }
 
 // ---------------------------------------------------------------- v0.2 执行条件
@@ -131,11 +133,14 @@ export interface SwipeParams {
   from: Target
   to: Target
   duration_ms?: number
+  /** 轨迹采样点的源设备分辨率；from/to 各自的 Target 也有 source_screen。 */
+  source_screen?: number[]
 }
 export interface DragParams {
   from: Target
   to: Target
   duration_ms?: number
+  source_screen?: number[]
 }
 export interface InputParams {
   text: string

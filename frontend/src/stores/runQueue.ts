@@ -147,6 +147,8 @@ export const useRunQueueStore = defineStore('runQueue', () => {
 
   function setCurrent(uid: string | null): void {
     currentUid.value = uid
+    // 执行到哪一项就选中哪一项：运行变量/参数面板跟着当前脚本走。
+    if (uid && items.value.some((item) => item.uid === uid)) selectedUid.value = uid
   }
 
   function resetStatuses(): void {

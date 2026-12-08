@@ -406,6 +406,38 @@ export function buildLiveStepRows(
   return rows
 }
 
+
+/** 控制台左栏用的树节点：把 buildLiveStepRows 的平铺 depth 行还原成嵌套结构。 */
+export interface LiveStepGroup {
+  row: LiveStepRow
+  children: LiveStepGroup[]
+  /** 祖先 sub_script 容器 key（用于“祖先折叠时隐藏自己”）。 */
+  ancestors: string[]
+}
+
+/**
+ * 按 depth 还原层级树。行本身仍是先序顺序；只把 depth 更深的后续行挂到最近的
+ * 上一层节点下。折叠只对 type=sub_script 且有子节点的组生效，其他行照常展示。
+ */
+export function groupLiveStepRows(rows: LiveStepRow[]): LiveStepGroup[] {
+  const roots: LiveStepGroup[] = []
+  const stack: LiveStepGroup[] = []
+  for (const row of rows) {
+    while (stack.length > 0 && stack[stack.length - 1]!.row.depth >= row.depth) {
+      stack.pop()
+    }
+    const parent = stack[stack.length - 1]
+    const ancestors = parent
+      ? [...parent.ancestors, ...(parent.row.type === 'sub_script' ? [parent.row.key] : [])]
+      : []
+    const group: LiveStepGroup = { row, children: [], ancestors }
+    if (parent) parent.children.push(group)
+    else roots.push(group)
+    stack.push(group)
+  }
+  return roots
+}
+
 /** 进度只数“可执行叶子节点”：非 sub_script 的主节点 + 子脚本内部节点；容器节点不计。 */
 export function leafProgress(
   rows: LiveStepRow[],

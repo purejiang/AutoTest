@@ -270,8 +270,13 @@ goto 目标、sub_script 存在性 warning）用 `schemas.validate_script()`。
   运行时不做第三层兜底，所以全局值改动不会影响已有脚本与录制脚本。
 - 脚本 `settings.default_rerun_safety`（safe/stateful/destructive）：新建节点的 `rerun_safety` 初值，
   只影响之后新增的节点；已有节点保持自己的值，不参与运行时继承。
-- Target：`{"by": "...", "value": "...", "index": 0}` 或 `{"by": "point", "x": 540, "y": 1200}`；
+- Target：`{"by": "...", "value": "...", "index": 0}` 或 `{"by": "point", "x": 540, "y": 1200, "source_screen": [1080, 2400]}`；
   `resource_id` 的 value 只保存本地 ID（`android:id/...` 保留命名空间）。
+- 跨设备坐标：`by=point` 的 `source_screen: [width, height]` 可选，表示录制/拾取时的设备分辨率；
+  运行时按当前 `driver.info().screen_width/height` 换算（`x' = round(x * target_w / source_w)`，y 同理，
+  clamp 到目标屏幕），同一分辨率时不变。无该字段的旧脚本保持绝对像素。
+  `swipe`/`drag` 的 `from`/`to` 各自可带 `source_screen`；`path` 采样点用节点级 `source_screen`。
+  录制转脚本默认 `element`（元素优先）；元素不可用时回退到带源分辨率的 point。
 - `source` / `origin_recording_id` 是 DB 资源元数据（见 §2.1），不属于脚本 JSON。
 - when：`null` 或一个新的条件树对象；**不接受** v0.1 的 `when.target/state` 结构。
   ```json

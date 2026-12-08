@@ -721,3 +721,34 @@ def test_drag_with_recorded_path_without_mirror_falls_back_to_swipe(runner_env, 
     assert "path_points" not in output
     assert runner_env.driver.calls_of("swipe")[-1].kwargs["duration_ms"] == 400
     assert runner_env.driver.calls_of("drag") == []
+
+
+def test_swipe_path_scales_from_source_screen(runner_env, monkeypatch):
+    """录制轨迹按 source_screen 换算到当前设备，避免换机后 path 仍用源像素。"""
+    install_selectors(monkeypatch)
+    fake = _fake_mirror_session(monkeypatch)
+    script = make_script(
+        [
+            make_step(
+                "s1",
+                "swipe",
+                {
+                    "from": {"by": "point", "x": 100, "y": 200},
+                    "to": {"by": "point", "x": 300, "y": 400},
+                    "duration_ms": 450,
+                    "path": SWIPE_PATH,
+                    "source_screen": [540, 1200],
+                },
+            )
+        ]
+    )
+    ctx = make_ctx(runner_env, script)
+    output = executors.execute_swipe(ctx, parsed_step(script))
+
+    assert fake.calls[0][0] == [
+        (0, 200, 400),
+        (40, 320, 520),
+        (90, 440, 680),
+        (140, 600, 800),
+    ]
+    assert output["path_points"] == 4

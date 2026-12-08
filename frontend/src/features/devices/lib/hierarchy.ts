@@ -103,6 +103,68 @@ export function nodesWithinDepth(tree: InspectorTree, maxDepth: number): Inspect
   return tree.flat.filter((item) => item.depth <= maxDepth)
 }
 
+
+// ---------------------------------------------------------------- 树行展示
+
+/**
+ * 层级树行左侧的短类型标签（对齐 v0.3.0 设计稿的 kind）：
+ * frame / linear / text / img / recycler / input / button 等。
+ */
+export function nodeKind(node: HierarchyNode): string {
+  const short = shortClass(node.class_name)
+  const exact: Record<string, string> = {
+    FrameLayout: 'frame',
+    LinearLayout: 'linear',
+    RelativeLayout: 'layout',
+    ConstraintLayout: 'layout',
+    GridLayout: 'layout',
+    TextView: 'text',
+    EditText: 'input',
+    AutoCompleteTextView: 'input',
+    Button: 'button',
+    ImageButton: 'img',
+    ImageView: 'img',
+    RecyclerView: 'recycler',
+    ListView: 'list',
+    GridView: 'list',
+    ScrollView: 'scroll',
+    HorizontalScrollView: 'scroll',
+    ViewPager: 'pager',
+    ViewPager2: 'pager',
+    WebView: 'web',
+    Switch: 'switch',
+    CheckBox: 'check',
+    RadioButton: 'radio',
+    ProgressBar: 'progress',
+    SeekBar: 'seek',
+    Toolbar: 'bar',
+  }
+  if (exact[short]) return exact[short]
+  const lower = short.toLowerCase()
+  if (lower.includes('edit')) return 'input'
+  if (lower.includes('image')) return 'img'
+  if (lower.includes('button')) return 'button'
+  if (lower.includes('recycler')) return 'recycler'
+  if (lower.includes('text')) return 'text'
+  if (lower.includes('layout')) return 'layout'
+  return lower || 'node'
+}
+
+/** 树行的可读副标签：优先文本，其次内容描述，最后本地 resource-id。 */
+export function nodeSubLabel(node: HierarchyNode, maxLength = 28): string {
+  const text = String(node.text ?? '').trim()
+  if (text) return truncateLabel(`「${text}」`, maxLength)
+  const desc = String(node.content_desc ?? '').trim()
+  if (desc) return truncateLabel(`「${desc}」`, maxLength)
+  const id = canonicalResourceId(node.resource_id)
+  if (id) return truncateLabel(`id/${id.split('/').pop() || id}`, maxLength)
+  return ''
+}
+
+function truncateLabel(value: string, maxLength: number): string {
+  return value.length > maxLength ? `${value.slice(0, Math.max(0, maxLength - 1))}…` : value
+}
+
 // ---------------------------------------------------------------- 几何
 
 export function boundsOf(node: HierarchyNode): [number, number, number, number] {

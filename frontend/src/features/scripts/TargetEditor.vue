@@ -64,6 +64,14 @@ const isPoint = computed(() => target.value.by === 'point')
 const emptyValue = computed(
   () => enabled.value && !isPoint.value && !String(target.value.value ?? '').trim(),
 )
+const sourceHint = computed(() => {
+  if (!isPoint.value) return ''
+  const screen = target.value.source_screen
+  if (!Array.isArray(screen) || screen.length !== 2) return ''
+  const [width, height] = screen.map((value) => Number(value))
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return ''
+  return `源设备 ${width}×${height}；换机回放按当前屏幕比例换算`
+})
 
 function emitTarget(next: Target): void {
   emit('update:value', next)
@@ -71,10 +79,13 @@ function emitTarget(next: Target): void {
 
 function changeBy(by: TargetBy): void {
   if (by === 'point') {
-    emitTarget({ by: 'point', x: target.value.x ?? 0, y: target.value.y ?? 0 })
+    // 保留 source_screen：从坐标切回坐标不应丢掉录制/拾取时的源分辨率。
+    emitTarget({ ...target.value, by: 'point', x: target.value.x ?? 0, y: target.value.y ?? 0 })
     return
   }
+  const { source_screen: _sourceScreen, ...rest } = target.value
   emitTarget({
+    ...rest,
     by,
     value: isPoint.value ? '' : (target.value.value ?? ''),
     index: target.value.index ?? 0,
@@ -82,19 +93,34 @@ function changeBy(by: TargetBy): void {
 }
 
 function changeValue(value: string): void {
-  emitTarget({ by: target.value.by, value, index: target.value.index ?? 0 })
+  emitTarget({ ...target.value, by: target.value.by, value, index: target.value.index ?? 0 })
 }
 
 function changeIndex(value: number | undefined): void {
-  emitTarget({ by: target.value.by, value: target.value.value ?? '', index: numberOrNull(value) ?? 0 })
+  emitTarget({
+    ...target.value,
+    by: target.value.by,
+    value: target.value.value ?? '',
+    index: numberOrNull(value) ?? 0,
+  })
 }
 
 function changeX(value: number | undefined): void {
-  emitTarget({ by: 'point', x: numberOrNull(value) ?? undefined, y: target.value.y })
+  emitTarget({
+    ...target.value,
+    by: 'point',
+    x: numberOrNull(value) ?? undefined,
+    y: target.value.y,
+  })
 }
 
 function changeY(value: number | undefined): void {
-  emitTarget({ by: 'point', x: target.value.x, y: numberOrNull(value) ?? undefined })
+  emitTarget({
+    ...target.value,
+    by: 'point',
+    x: target.value.x,
+    y: numberOrNull(value) ?? undefined,
+  })
 }
 
 function toggleEnabled(checked: boolean): void {
@@ -188,6 +214,7 @@ function toggleEnabled(checked: boolean): void {
       从截图选择
     </el-button>
   </div>
+  <div v-if="sourceHint" class="hint target-source-hint">{{ sourceHint }}</div>
   <div v-if="emptyValue" class="hint target-empty">
     定位值不能为空：保存会被校验拦截（填上目标值，或把定位方式改成坐标 point）
   </div>
@@ -212,5 +239,10 @@ function toggleEnabled(checked: boolean): void {
 .target-empty {
   margin-top: 4px;
   color: var(--el-color-warning);
+}
+
+.target-source-hint {
+  margin-top: 4px;
+  color: var(--muted);
 }
 </style>

@@ -468,7 +468,13 @@ function applyElement(): void {
 function applyPoint(): void {
   const point = pickPointDevice.value
   if (!point || !props.allowPoint) return
-  emit('pick', { by: 'point', x: point.x, y: point.y })
+  const sx = scale.value.sx || 1
+  const sy = scale.value.sy || 1
+  const sourceScreen = [
+    Math.max(1, Math.round(pngWidth.value / sx)),
+    Math.max(1, Math.round(pngHeight.value / sy)),
+  ]
+  emit('pick', { by: 'point', x: point.x, y: point.y, source_screen: sourceScreen })
 }
 
 // ---------------------------------------------------------------- 树交互 / 复制

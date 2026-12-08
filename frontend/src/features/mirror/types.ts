@@ -82,6 +82,8 @@ export interface MirrorStats {
   queueSize: number
   /** 单帧绘制耗时（EMA，ms）：判断瓶颈在“画”这一层 */
   drawMs?: number
+  /** 收到视频帧 → 画布呈现的延迟（EMA，ms）：HUD 的“延时”指标 */
+  latencyMs?: number
   /** 正在等关键帧（断链恢复中），此时 P 帧被丢是预期行为 */
   awaitingKeyframe?: boolean
 }

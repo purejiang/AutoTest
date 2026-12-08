@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 
 import pytest
+from pydantic import ValidationError
 
 from app.android import hierarchy
 from app.android.driver import FakeDriver, HierarchyNode
@@ -126,6 +127,49 @@ def test_point_returns_immediately() -> None:
     assert match_nodes(_FAKE_TREE, target) == []
     resolved = resolve_target(FakeDriver(), target, timeout_ms=5000)
     assert resolved == ResolvedTarget(x=12, y=34, node=None, bounds=[12, 34, 12, 34])
+
+
+def test_point_source_screen_scales_to_current_display() -> None:
+    target = _by(by="point", x=270, y=600, source_screen=[540, 1200])
+    resolved = resolve_target(FakeDriver(), target)
+    assert (resolved.x, resolved.y) == (540, 1200)
+    assert resolved.bounds == [540, 1200, 540, 1200]
+
+
+def test_point_source_screen_clamps_to_target_display() -> None:
+    target = _by(by="point", x=5000, y=5000, source_screen=[540, 1200])
+    resolved = resolve_target(FakeDriver(), target)
+    assert (resolved.x, resolved.y) == (1079, 2399)
+
+
+def test_point_source_screen_same_size_is_unchanged() -> None:
+    target = _by(by="point", x=270, y=600, source_screen=[1080, 2400])
+    resolved = resolve_target(FakeDriver(), target)
+    assert (resolved.x, resolved.y) == (270, 600)
+
+
+def test_point_without_source_screen_is_unchanged() -> None:
+    target = _by(by="point", x=270, y=600)
+    resolved = resolve_target(FakeDriver(), target)
+    assert (resolved.x, resolved.y) == (270, 600)
+
+
+def test_point_source_screen_falls_back_when_display_info_fails() -> None:
+    class BrokenInfoDriver(FakeDriver):
+        def info(self):  # type: ignore[override]
+            raise RuntimeError("device info unavailable")
+
+    target = _by(by="point", x=270, y=600, source_screen=[540, 1200])
+    resolved = resolve_target(BrokenInfoDriver(), target)
+    assert (resolved.x, resolved.y) == (270, 600)
+
+
+def test_source_screen_validation_rejects_bad_values() -> None:
+    with pytest.raises(ValidationError):
+        _by(by="point", x=1, y=2, source_screen=[0, 100])
+    with pytest.raises(ValidationError):
+        _by(by="point", x=1, y=2, source_screen=[1080])
+    assert Target(by="point", x=1, y=2, source_screen=[1080, 2400]).source_screen == [1080, 2400]
 
 
 def test_resolve_target_element_center(driver: FakeDriver) -> None:

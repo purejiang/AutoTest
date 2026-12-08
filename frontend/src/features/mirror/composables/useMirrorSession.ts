@@ -30,6 +30,7 @@ import {
 } from '../lib/mirrorWs'
 import { MirrorDecoder, type MirrorDecoderMode } from '../lib/webcodecs'
 import { formatMirrorDiag, measureDisplayHz, recordMirrorDiag } from '../lib/diag'
+import { FrameLatencyTracker } from '../lib/latency'
 import { CanvasRenderer } from '../render/canvasRenderer'
 import { errorMessage, get, post } from '../lib/api'
 import type {
@@ -41,7 +42,7 @@ import type {
   MirrorUiStatus,
 } from '../types'
 
-const INITIAL_STATS: MirrorStats = { fps: 0, dropped: 0, decoded: 0, queueSize: 0, drawMs: 0 }
+const INITIAL_STATS: MirrorStats = { fps: 0, dropped: 0, decoded: 0, queueSize: 0, drawMs: 0, latencyMs: 0 }
 const CONFIGURE_RETRY_GAP_MS = 2000
 
 export interface UseMirrorSessionOptions {
@@ -144,6 +145,7 @@ export function useMirrorSession(options: UseMirrorSessionOptions): MirrorSessio
         serverFps: serverStatsRef.fps,
         queueSize: decoderStats?.queueSize ?? 0,
         drawMs: rendererRef?.drawMs ?? 0,
+        latencyMs: rendererRef?.latencyMs ?? 0,
         awaitingKeyframe: decoderStats?.awaitingKeyframe ?? false,
       }
       // 每 5s 一行诊断日志（控制台可 grep；__autotestMirrorDiag() 可导出最近 120 行）
@@ -158,6 +160,7 @@ export function useMirrorSession(options: UseMirrorSessionOptions): MirrorSessio
           serverFps: serverStatsRef.fps,
           renderFps: fps,
           drawMs: stats.value.drawMs ?? 0,
+          latencyMs: stats.value.latencyMs ?? 0,
           queueSize: stats.value.queueSize,
           dropped: stats.value.dropped,
           maxFps: hello.value?.maxFps,
@@ -232,6 +235,7 @@ export function useMirrorSession(options: UseMirrorSessionOptions): MirrorSessio
     let sessionDisposed = false
     let socket: MirrorSocket | null = null
     let decoder: MirrorDecoder | null = null
+    const latencyTracker = new FrameLatencyTracker()
     let sps: Uint8Array | null = null
     let pps: Uint8Array | null = null
     let needsConfigure = true
@@ -318,6 +322,8 @@ export function useMirrorSession(options: UseMirrorSessionOptions): MirrorSessio
     const handleFrame = (payload: Uint8Array, ptsUs: number): void => {
       if (!isSessionAlive()) return
       if (payload.byteLength === 0) return
+      // 记录到达时间：解码后的 onFrame 按 pts 取回，HUD 用它算“收到帧 → 画布呈现”。
+      latencyTracker.record(ptsUs)
       // 热路径：只看前导 NAL（P 帧读 4 字节就结束），不对几十 KB 的 slice 做逐字节扫描
       const info = inspectAnnexB(payload)
       if (info.sps) {
@@ -489,13 +495,15 @@ export function useMirrorSession(options: UseMirrorSessionOptions): MirrorSessio
       decoderMode.value = null
       setStatusSafe('connecting')
       error.value = null
+      latencyTracker.clear()
       rendererRef?.clear()
 
       try {
         decoder = new MirrorDecoder({
           onFrame: (frame) => {
             const renderer = rendererRef
-            if (renderer) renderer.present(frame)
+            const receivedAt = latencyTracker.takeReceivedAt(frame.timestamp)
+            if (renderer) renderer.present(frame, receivedAt ?? undefined)
             else closeFrame(frame)
           },
           onError: (err) => {
@@ -549,6 +557,7 @@ export function useMirrorSession(options: UseMirrorSessionOptions): MirrorSessio
       }
       decoder = null
       decoderRef = null
+      latencyTracker.clear()
       rendererRef?.clear()
       if (resetToIdle && isSessionAlive()) {
         decoderMode.value = null

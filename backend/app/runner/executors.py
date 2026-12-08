@@ -56,6 +56,58 @@ class ResolvedTarget:
     bounds: list[int] = field(default_factory=lambda: [0, 0, 0, 0])
 
 
+def _target_field(target: Any, key: str, default: Any = None) -> Any:
+    if target is None:
+        return default
+    if isinstance(target, dict):
+        return target.get(key, default)
+    return getattr(target, key, default)
+
+
+def _display_size(driver: Any) -> tuple[int, int] | None:
+    try:
+        info = driver.info()
+        width = int(getattr(info, "screen_width", 0) or 0)
+        height = int(getattr(info, "screen_height", 0) or 0)
+    except Exception:  # noqa: BLE001 - 设备信息失败不能阻断脚本
+        return None
+    if width <= 0 or height <= 0:
+        return None
+    return width, height
+
+
+def _scale_point_with_size(
+    x: int,
+    y: int,
+    source_screen: Any,
+    current: tuple[int, int],
+) -> tuple[int, int]:
+    if not isinstance(source_screen, (list, tuple)) or len(source_screen) != 2:
+        return x, y
+    try:
+        source_w, source_h = int(source_screen[0]), int(source_screen[1])
+    except (TypeError, ValueError):
+        return x, y
+    if source_w <= 0 or source_h <= 0:
+        return x, y
+    target_w, target_h = current
+    if source_w == target_w and source_h == target_h:
+        return x, y
+    scaled_x = round(x * target_w / source_w)
+    scaled_y = round(y * target_h / source_h)
+    return (
+        min(max(0, scaled_x), target_w - 1),
+        min(max(0, scaled_y), target_h - 1),
+    )
+
+
+def _scale_point(x: int, y: int, source_screen: Any, driver: Any) -> tuple[int, int]:
+    current = _display_size(driver)
+    if current is None:
+        return x, y
+    return _scale_point_with_size(x, y, source_screen, current)
+
+
 if resolve_target is None:
 
     class TargetNotFound(Exception):  # type: ignore[no-redef]
@@ -121,6 +173,7 @@ if resolve_target is None:
         if by == "point":
             x = int(_target_field(target, "x", 0) or 0)
             y = int(_target_field(target, "y", 0) or 0)
+            x, y = _scale_point(x, y, _target_field(target, "source_screen"), driver)
             return ResolvedTarget(x=x, y=y, node=None, bounds=[x, y, x, y])
         deadline = time.monotonic() + max(0, int(timeout_ms or 0)) / 1000.0
         interval = max(0.05, int(poll_interval_ms or 350) / 1000.0)
@@ -350,6 +403,23 @@ def _recorded_path_samples(path: Any, max_points: int = 240) -> list[tuple[int, 
     return merged
 
 
+def _scale_path_samples(
+    driver: Any,
+    samples: list[tuple[int, int, int]],
+    source_screen: Any,
+) -> list[tuple[int, int, int]]:
+    """录制轨迹采样点按源分辨率换算到当前设备；无源分辨率时原样返回。"""
+    if not samples or not source_screen:
+        return samples
+    current = _display_size(driver)
+    if current is None:
+        return samples
+    return [
+        (dt, *_scale_point_with_size(x, y, source_screen, current))
+        for dt, x, y in samples
+    ]
+
+
 def _try_scrcpy_path(
     ctx: RunContext,
     samples: list[tuple[int, int, int]],
@@ -397,6 +467,11 @@ def _execute_gesture(ctx: RunContext, step: Any, default_duration: int) -> dict[
         "duration_ms": duration,
     }
     samples = _recorded_path_samples(getattr(step.params, "path", None))
+    if samples:
+        source_screen = getattr(step.params, "source_screen", None) or _target_field(
+            step.params.from_, "source_screen"
+        )
+        samples = _scale_path_samples(ctx.driver, samples, source_screen)
     ctx.ensure_actionable()
     _echo_pointer(
         ctx,
@@ -434,6 +509,11 @@ def execute_drag(ctx: RunContext, step: Any) -> dict[str, Any]:
         "duration_ms": duration,
     }
     samples = _recorded_path_samples(getattr(step.params, "path", None))
+    if samples:
+        source_screen = getattr(step.params, "source_screen", None) or _target_field(
+            step.params.from_, "source_screen"
+        )
+        samples = _scale_path_samples(ctx.driver, samples, source_screen)
     ctx.ensure_actionable()
     _echo_pointer(
         ctx,

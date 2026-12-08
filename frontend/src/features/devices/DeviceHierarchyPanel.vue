@@ -1,37 +1,47 @@
 <script setup lang="ts">
-// 镜像卡片内的层级结构面板：搜索/深度/只看可点击/选中详情/复制选择器/原始 XML。
-// 与 MirrorOverlay 共用 InspectorTree 和 selectedKey；只读，不注入输入。
-import { Refresh, Close } from '@element-plus/icons-vue'
+// 镜像卡片内的层级结构抽屉（v0.3.0 设计稿）：
+// 标题/刷新耗时 + 搜索筛选 + SVG 缩略图 + 可折叠树 + 节点信息卡 + 复制选择器 / 原始 XML。
+// 与 MirrorOverlay 共用 InspectorTree / selectedKey；只读，不注入输入。
 import { ElMessage } from 'element-plus'
 import { computed, nextTick, ref, watch } from 'vue'
 
 import type { InspectorNode, InspectorTree } from './lib/hierarchy'
-import { labelOf, nodesWithinDepth, shortClass } from './lib/hierarchy'
-import { canonicalResourceId } from './lib/resourceId'
+import {
+  boundsOf,
+  boundsText,
+  labelOf,
+  nodeKind,
+  nodeSubLabel,
+  nodesWithinDepth,
+  selectorText,
+  shortClass,
+} from './lib/hierarchy'
+import SignalIcon from '@/components/SignalIcon.vue'
 import TreeGuides from '@/components/TreeGuides.vue'
 
 const props = withDefaults(
   defineProps<{
     tree: InspectorTree
     selectedKey?: string | null
+    hoveredKey?: string | null
     depth?: number
     onlyClickable?: boolean
     loading?: boolean
     error?: string | null
     rawXml?: string | null
     maxVisible?: number
-    /** 作为右侧抽屉内容时填满容器、去掉自身定位。 */
-    embedded?: boolean
+    elapsedMs?: number | null
   }>(),
   {
     selectedKey: null,
-    depth: 3,
+    hoveredKey: null,
+    depth: Number.POSITIVE_INFINITY,
     onlyClickable: false,
     loading: false,
     error: null,
     rawXml: null,
     maxVisible: 3000,
-    embedded: false,
+    elapsedMs: null,
   },
 )
 
@@ -44,65 +54,129 @@ const emit = defineEmits<{
   close: []
 }>()
 
+const SEARCH_PLACEHOLDER = '搜索 text / resource-id / class'
+const MINI_BOX_LIMIT = 300
+const TREE_INDENT = 18
+const TREE_BASE_PADDING = 8
+const TREE_CHEVRON_WIDTH = 14
+// 竖线对齐祖先行的折叠按钮中心：内容起点 = depth*18 + 8，按钮中心再 + 7。
+const TREE_GUIDE_START = TREE_BASE_PADDING + TREE_CHEVRON_WIDTH / 2
+
 const search = ref('')
+const collapsedKeys = ref<string[]>([])
+const rawOpen = ref(false)
 const rowsRef = ref<HTMLElement | null>(null)
+
 const maxDepth = computed(() => Math.max(0, props.tree.maxDepth))
 const currentDepth = computed(() => Math.min(props.depth, maxDepth.value))
+const keyword = computed(() => search.value.trim().toLowerCase())
 
-const rows = computed<InspectorNode[]>(() => {
-  const keyword = search.value.trim().toLowerCase()
-  const base = nodesWithinDepth(props.tree, currentDepth.value)
-  return base
-    .filter((item) => item.node.visible !== false)
-    .filter((item) => !props.onlyClickable || item.node.clickable)
-    .filter((item) => {
-      if (!keyword) return true
-      const node = item.node
-      return [item.key, node.class_name, node.text, node.content_desc, node.resource_id, node.package]
-        .join(' ')
-        .toLowerCase()
-        .includes(keyword)
-    })
-    .slice(0, props.maxVisible)
+const nodeByKey = computed(() => {
+  const map = new Map<string, InspectorNode>()
+  for (const item of props.tree.flat) map.set(item.key, item)
+  return map
 })
 
 const selected = computed<InspectorNode | null>(
   () => props.tree.flat.find((item) => item.key === props.selectedKey) ?? null,
 )
 
-// 从镜像/外部选中节点时，把层级行滚到可见区域（行内点击本来就可见，多滚一次无副作用）。
-watch(
-  () => props.selectedKey,
-  async (key) => {
-    if (!key) return
-    // 搜索词把选中节点过滤掉时先清空搜索，保证点镜像后一定能看到对应行。
-    if (search.value && !rows.value.some((row) => row.key === key)) search.value = ''
-    await nextTick()
-    rowsRef.value
-      ?.querySelector<HTMLElement>('.hierarchy-row.selected')
-      ?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
-  },
-  { flush: 'post' },
+function hasChildren(item: InspectorNode): boolean {
+  return item.children.length > 0
+}
+
+function isCollapsed(key: string): boolean {
+  return collapsedKeys.value.includes(key)
+}
+
+function hasCollapsedAncestor(item: InspectorNode): boolean {
+  let parentKey = item.parentKey
+  while (parentKey) {
+    if (isCollapsed(parentKey)) return true
+    parentKey = nodeByKey.value.get(parentKey)?.parentKey ?? null
+  }
+  return false
+}
+
+function matchesSearch(item: InspectorNode): boolean {
+  const needle = keyword.value
+  if (!needle) return true
+  const node = item.node
+  return [item.key, node.class_name, node.text, node.content_desc, node.resource_id, node.package]
+    .join(' ')
+    .toLowerCase()
+    .includes(needle)
+}
+
+const rows = computed<InspectorNode[]>(() => {
+  let list = nodesWithinDepth(props.tree, currentDepth.value)
+    .filter((item) => item.node.visible !== false)
+    .filter((item) => !props.onlyClickable || item.node.clickable)
+    .filter(matchesSearch)
+  if (!keyword.value) list = list.filter((item) => !hasCollapsedAncestor(item))
+  return list.slice(0, props.maxVisible)
+})
+
+const filtersActive = computed(
+  () => currentDepth.value < maxDepth.value || props.onlyClickable,
+)
+const depthLabel = computed(() =>
+  currentDepth.value >= maxDepth.value ? '全部' : `${currentDepth.value} 层`,
 )
 
-function selectorRows(): Array<{ by: 'text' | 'content_desc' | 'resource_id'; value: string; full: string }> {
+const elapsedLabel = computed(() => {
+  const ms = props.elapsedMs
+  if (ms === null || ms === undefined || !Number.isFinite(ms) || ms <= 0) return ''
+  return ms < 1000 ? `${(ms / 1000).toFixed(2)}s` : `${(ms / 1000).toFixed(1)}s`
+})
+const metaText = computed(() => elapsedLabel.value || `${props.tree.nodeCount} 节点`)
+const metaTitle = computed(() => {
+  const dump = elapsedLabel.value ? ` · 获取耗时 ${elapsedLabel.value}` : ''
+  return `${props.tree.nodeCount} 个节点${dump}`
+})
+
+const infoRows = computed<Array<{ label: string; value: string }>>(() => {
   const node = selected.value?.node
   if (!node) return []
-  const fields: Array<['text' | 'content_desc' | 'resource_id', string | undefined]> = [
-    ['text', node.text],
-    ['content_desc', node.content_desc],
-    ['resource_id', node.resource_id],
+  const rows: Array<{ label: string; value: string }> = [
+    { label: 'class', value: String(node.class_name ?? '').trim() || '—' },
+    { label: 'text', value: String(node.text ?? '').trim() || '—' },
   ]
-  return fields
-    .map(([by, value]) => ({
-      by,
-      value: by === 'resource_id' ? canonicalResourceId(value) : String(value ?? '').trim(),
-    }))
-    .filter((item) => item.value)
-    .map((item) => ({ ...item, full: `${item.by}=${item.value}` }))
+  const desc = String(node.content_desc ?? '').trim()
+  if (desc) rows.push({ label: 'content-desc', value: desc })
+  rows.push({ label: 'resource-id', value: String(node.resource_id ?? '').trim() || '—' })
+  if (node.package) rows.push({ label: 'package', value: node.package })
+  rows.push({ label: 'bounds', value: boundsText(node) })
+  return rows
+})
+const bestSelector = computed(() => (selected.value ? selectorText(selected.value.node) : ''))
+
+
+function rowIndent(item: InspectorNode): string {
+  return `${Math.min(item.depth, 12) * TREE_INDENT + TREE_BASE_PADDING}px`
+}
+
+function select(item: InspectorNode): void {
+  emit('update:selectedKey', item.key)
+}
+
+function toggleCollapse(item: InspectorNode): void {
+  if (!hasChildren(item)) return
+  collapsedKeys.value = isCollapsed(item.key)
+    ? collapsedKeys.value.filter((key) => key !== item.key)
+    : [...collapsedKeys.value, item.key]
+}
+
+function expandAll(): void {
+  collapsedKeys.value = []
+}
+
+function collapseAll(): void {
+  collapsedKeys.value = props.tree.flat.filter((item) => hasChildren(item)).map((item) => item.key)
 }
 
 async function copyText(value: string): Promise<void> {
+  if (!value) return
   try {
     await navigator.clipboard.writeText(value)
     ElMessage.success('已复制选择器')
@@ -111,425 +185,759 @@ async function copyText(value: string): Promise<void> {
   }
 }
 
-function select(item: InspectorNode): void {
-  emit('update:selectedKey', item.key)
+function copyBest(): void {
+  void copyText(bestSelector.value)
 }
 
-function rowIndent(item: InspectorNode): string {
-  return `${Math.min(item.depth, 12) * 11 + 4}px`
+// ---------------------------------------------------------------- SVG 缩略图
+
+const miniViewBox = computed(() => {
+  const root = props.tree.roots[0]?.node
+  if (!root) return null
+  const [x1, y1, x2, y2] = boundsOf(root)
+  const width = x2 - x1
+  const height = y2 - y1
+  if (width <= 0 || height <= 0) return null
+  return `${x1} ${y1} ${width} ${height}`
+})
+
+const miniBoxes = computed(() => {
+  if (!miniViewBox.value) return []
+  return nodesWithinDepth(props.tree, currentDepth.value)
+    .filter((item) => item.node.visible !== false)
+    .filter((item) => !props.onlyClickable || item.node.clickable)
+    .filter(
+      (item) =>
+        item.depth <= 2 ||
+        item.node.clickable ||
+        item.key === props.selectedKey ||
+        item.key === props.hoveredKey,
+    )
+    .slice(0, MINI_BOX_LIMIT)
+    .flatMap((item) => {
+      const [x1, y1, x2, y2] = boundsOf(item.node)
+      const width = x2 - x1
+      const height = y2 - y1
+      if (width <= 0 || height <= 0) return []
+      return [
+        {
+          key: item.key,
+          x: x1,
+          y: y1,
+          width,
+          height,
+          clickable: item.node.clickable,
+          selected: item.key === props.selectedKey,
+          hovered: item.key === props.hoveredKey,
+        },
+      ]
+    })
+})
+
+function selectKey(key: string): void {
+  emit('update:selectedKey', key)
+}
+
+function hoverKey(key: string | null): void {
+  emit('hover', key)
+}
+
+// ---------------------------------------------------------------- 交互
+
+function setDepth(value: number | string): void {
+  emit('update:depth', Number(value))
+}
+
+function setOnlyClickable(value: boolean): void {
+  emit('update:onlyClickable', value)
+}
+
+function clearSearch(): void {
+  search.value = ''
+}
+
+watch(
+  () => props.tree,
+  () => {
+    collapsedKeys.value = []
+    rawOpen.value = false
+  },
+)
+
+watch(
+  () => props.selectedKey,
+  async (key) => {
+    if (!key) return
+    // 选中的行被折叠时自动展开其祖先，保证镜像/树联动可见。
+    let parentKey = nodeByKey.value.get(key)?.parentKey ?? null
+    while (parentKey) {
+      collapsedKeys.value = collapsedKeys.value.filter((item) => item !== parentKey)
+      parentKey = nodeByKey.value.get(parentKey)?.parentKey ?? null
+    }
+    if (search.value && !rows.value.some((row) => row.key === key)) search.value = ''
+    await nextTick()
+    rowsRef.value
+      ?.querySelector<HTMLElement>('.hierarchy-row.is-selected')
+      ?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  },
+  { flush: 'post' },
+)
+
+// 供 placeholder 计算；保留一个可读的标题。
+function rowTitle(item: InspectorNode): string {
+  return labelOf(item.node, 120)
 }
 </script>
 
 <template>
-  <aside class="hierarchy-panel" :class="{ 'is-embedded': props.embedded }" aria-label="层级结构">
-    <div class="hierarchy-head">
-      <strong>层级</strong>
-      <span class="count-pill">{{ props.tree.nodeCount }}</span>
+  <aside class="hierarchy-panel" aria-label="设备层级">
+    <header class="hierarchy-head">
+      <strong>设备层级</strong>
+      <span class="hierarchy-meta" :title="metaTitle">{{ metaText }}</span>
       <span class="spacer" />
-      <el-tooltip content="刷新层级" placement="bottom">
-        <el-button size="small" :icon="Refresh" circle :loading="props.loading" @click="emit('refresh')" />
-      </el-tooltip>
-      <el-button size="small" :icon="Close" text circle title="关闭层级" @click="emit('close')" />
+      <button
+        type="button"
+        class="hierarchy-icon-btn"
+        title="刷新层级"
+        aria-label="刷新层级"
+        :disabled="props.loading"
+        @click="emit('refresh')"
+      >
+        <SignalIcon name="refresh" :size="14" :class="{ 'is-spinning': props.loading }" />
+      </button>
+      <button type="button" class="hierarchy-icon-btn" title="关闭层级" aria-label="关闭层级" @click="emit('close')">
+        <SignalIcon name="x" :size="14" />
+      </button>
+    </header>
+
+    <div v-if="miniViewBox" class="hierarchy-mini" aria-hidden="true">
+      <svg :viewBox="miniViewBox" preserveAspectRatio="xMidYMid meet">
+        <rect
+          v-for="box in miniBoxes"
+          :key="box.key"
+          class="mini-box"
+          :class="{ 'is-clickable': box.clickable, 'is-selected': box.selected, 'is-hovered': box.hovered }"
+          :x="box.x"
+          :y="box.y"
+          :width="box.width"
+          :height="box.height"
+          @click.stop="selectKey(box.key)"
+          @pointerenter="hoverKey(box.key)"
+          @pointerleave="hoverKey(null)"
+        />
+      </svg>
     </div>
 
-    <el-input v-model="search" size="small" placeholder="搜索 text / id / class" clearable />
-
-    <div class="hierarchy-filters">
-      <label class="depth-field">
-        <span>深度 {{ currentDepth }}</span>
+    <div class="hierarchy-search-row">
+      <div class="hierarchy-search">
+        <SignalIcon name="search" :size="13" />
         <input
-          type="range"
-          min="0"
-          :max="maxDepth"
-          :value="currentDepth"
-          :disabled="maxDepth <= 0"
-          @input="emit('update:depth', Number(($event.target as HTMLInputElement).value))"
+          v-model="search"
+          type="text"
+          :placeholder="SEARCH_PLACEHOLDER"
+          aria-label="搜索层级节点"
+          @keydown.esc="clearSearch"
         />
-      </label>
-      <el-checkbox
-        :model-value="props.onlyClickable"
-        size="small"
-        @update:model-value="emit('update:onlyClickable', Boolean($event))"
-      >
-        只看可点击
-      </el-checkbox>
+        <button
+          v-if="search"
+          type="button"
+          class="hierarchy-search-clear"
+          title="清空搜索"
+          aria-label="清空搜索"
+          @click="clearSearch"
+        >
+          <SignalIcon name="x" :size="11" />
+        </button>
+      </div>
+      <el-popover trigger="click" placement="bottom-end" :width="260" popper-class="hierarchy-filter-pop">
+        <template #reference>
+          <button
+            type="button"
+            class="hierarchy-icon-btn hierarchy-filter-btn"
+            :class="{ 'is-active': filtersActive }"
+            title="深度 / 只看可点击"
+            aria-label="筛选层级"
+          >
+            <SignalIcon name="filter" :size="14" />
+            <span v-if="filtersActive" class="hierarchy-filter-dot" />
+          </button>
+        </template>
+        <div class="hierarchy-filter">
+          <div class="hierarchy-filter-head">
+            <span>筛选</span>
+            <span>{{ depthLabel }}</span>
+          </div>
+          <label class="hierarchy-filter-row">
+            <span>深度</span>
+            <input
+              type="range"
+              min="0"
+              :max="maxDepth"
+              :value="currentDepth"
+              :disabled="maxDepth <= 0"
+              @input="setDepth(($event.target as HTMLInputElement).value)"
+            />
+          </label>
+          <label class="hierarchy-filter-check">
+            <input
+              type="checkbox"
+              :checked="props.onlyClickable"
+              @change="setOnlyClickable(($event.target as HTMLInputElement).checked)"
+            />
+            <span>只看可点击</span>
+          </label>
+          <div class="hierarchy-filter-actions">
+            <button type="button" @click="expandAll">全部展开</button>
+            <button type="button" @click="collapseAll">全部收起</button>
+          </div>
+        </div>
+      </el-popover>
     </div>
 
     <div v-if="props.error" class="hierarchy-error">{{ props.error }}</div>
     <div v-else-if="props.loading && rows.length === 0" class="hierarchy-hint">读取层级…</div>
-    <div v-else-if="rows.length === 0" class="hierarchy-hint">没有匹配节点</div>
+    <div v-else-if="rows.length === 0" class="hierarchy-hint">
+      {{ keyword ? '没有匹配节点' : '暂无层级数据（设备可能离线或未授权 uiautomator）' }}
+    </div>
 
     <div ref="rowsRef" class="hierarchy-rows" role="listbox" aria-label="层级节点">
-      <button
+      <div
         v-for="item in rows"
         :key="item.key"
-        type="button"
         role="option"
+        tabindex="0"
         :aria-selected="item.key === props.selectedKey"
         class="hierarchy-row"
-        :class="{ selected: item.key === props.selectedKey, clickable: item.node.clickable }"
+        :class="{
+          'is-selected': item.key === props.selectedKey,
+          'is-hovered': item.key === props.hoveredKey,
+          'is-clickable': item.node.clickable,
+        }"
         :style="{ paddingLeft: rowIndent(item) }"
-        :title="labelOf(item.node, 120)"
+        :title="rowTitle(item)"
         @click="select(item)"
-        @pointerenter="emit('hover', item.key)"
-        @pointerleave="emit('hover', null)"
+        @keydown.enter.prevent="select(item)"
+        @pointerenter="hoverKey(item.key)"
+        @pointerleave="hoverKey(null)"
       >
-        <TreeGuides :depth="item.depth" :indent="11" :extend="3" />
-        <span class="row-class">{{ shortClass(item.node.class_name) }}</span>
-        <span class="row-label">{{ labelOf(item.node, 80) }}</span>
-      </button>
-    </div>
-
-    <div v-if="selected" class="hierarchy-detail">
-      <div class="detail-title">{{ labelOf(selected.node, 120) }}</div>
-      <div class="detail-meta">
-        <span>{{ selected.node.package || '—' }}</span>
-        <span class="mono">[{{ selected.node.bounds.join(',') }}]</span>
-      </div>
-      <div v-if="selected.node.text" class="detail-line">text：{{ selected.node.text }}</div>
-      <div v-if="selected.node.content_desc" class="detail-line">desc：{{ selected.node.content_desc }}</div>
-      <div v-if="selected.node.resource_id" class="detail-line">id：{{ selected.node.resource_id }}</div>
-      <div class="selector-list">
+        <TreeGuides
+          :depth="Math.min(item.depth, 12)"
+          :indent="TREE_INDENT"
+          :start-offset="TREE_GUIDE_START"
+          :elbow="false"
+        />
         <button
-          v-for="item in selectorRows()"
-          :key="item.by"
+          v-if="hasChildren(item)"
           type="button"
-          class="selector-chip"
-          :title="`复制 ${item.full}`"
-          @click="copyText(item.full)"
+          class="hierarchy-chev"
+          :aria-expanded="!isCollapsed(item.key)"
+          :title="isCollapsed(item.key) ? '展开子节点' : '收起子节点'"
+          @click.stop="toggleCollapse(item)"
         >
-          {{ item.full }}
+          <SignalIcon :name="isCollapsed(item.key) ? 'chev-right' : 'chev-down'" :size="10" />
         </button>
-      </div>
-      <div class="detail-actions">
-        <el-button
-          size="small"
-          text
-          :disabled="selectorRows().length === 0"
-          @click="copyText(selectorRows()[0]?.full ?? '')"
-        >
-          复制最佳选择器
-        </el-button>
+        <span v-else class="hierarchy-chev-placeholder" />
+        <span class="hierarchy-kind">{{ nodeKind(item.node) }}</span>
+        <span class="hierarchy-class">{{ shortClass(item.node.class_name) }}</span>
+        <span v-if="nodeSubLabel(item.node)" class="hierarchy-sub">· {{ nodeSubLabel(item.node) }}</span>
       </div>
     </div>
 
-    <details v-if="props.rawXml" class="hierarchy-raw">
-      <summary>原始 XML</summary>
-      <pre>{{ props.rawXml }}</pre>
-    </details>
+    <div v-if="selected" class="hierarchy-info" aria-label="节点信息">
+      <div v-for="row in infoRows" :key="row.label" class="hierarchy-ir">
+        <span>{{ row.label }}</span>
+        <strong :title="row.value">{{ row.value }}</strong>
+      </div>
+    </div>
+    <div v-else class="hierarchy-empty-detail">选择树节点查看属性</div>
+
+    <pre v-if="rawOpen && props.rawXml" class="hierarchy-raw">{{ props.rawXml }}</pre>
+
+    <footer class="hierarchy-foot">
+      <button
+        v-if="props.rawXml"
+        type="button"
+        class="hierarchy-btn"
+        :aria-pressed="rawOpen"
+        @click="rawOpen = !rawOpen"
+      >
+        {{ rawOpen ? '隐藏 XML' : '原始 XML' }}
+      </button>
+      <button
+        type="button"
+        class="hierarchy-btn hierarchy-btn-primary"
+        :disabled="!selected"
+        :title="bestSelector ? `复制 ${bestSelector}` : '先选择节点'"
+        @click="copyBest"
+      >
+        复制选择器
+      </button>
+    </footer>
   </aside>
 </template>
 
 <style scoped>
 .hierarchy-panel {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  bottom: 8px;
-  z-index: 6;
   display: flex;
   flex-direction: column;
-  width: 300px;
+  height: 100%;
   min-height: 0;
-  padding: 8px;
-  border: 1px solid rgba(148, 163, 184, 0.28);
-  border-radius: 8px;
-  background: rgba(10, 14, 20, 0.93);
-  color: #e2e8f0;
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
-  backdrop-filter: blur(8px);
+  background: var(--panel);
+  color: var(--ink);
 }
 
 .hierarchy-head {
   display: flex;
   align-items: center;
-  gap: 5px;
-  margin-bottom: 6px;
+  gap: 8px;
+  flex: none;
+  height: 48px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--line);
 }
 
 .hierarchy-head strong {
-  color: #f1f5f9;
-  font-size: 12px;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
 }
 
-.hierarchy-head .el-button {
-  background: transparent;
-  border-color: rgba(148, 163, 184, 0.3);
-  color: #cbd5e1;
-}
-
-.hierarchy-head .el-button:hover {
-  background: rgba(148, 163, 184, 0.14);
-}
-
-.hierarchy-filters {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 6px 0;
-}
-
-.depth-field {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex: 1;
-  color: #cbd5e1;
+.hierarchy-meta {
+  flex: none;
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--muted-2);
+  font-family: var(--mono);
   font-size: 9.5px;
 }
 
-.hierarchy-panel :deep(.el-input__wrapper) {
-  background: rgba(15, 23, 42, 0.72) !important;
-  box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.28) !important;
+.hierarchy-head .spacer {
+  flex: 1;
 }
 
-.hierarchy-panel :deep(.el-input__inner) {
-  color: #e2e8f0;
+.hierarchy-icon-btn {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
 }
 
-.hierarchy-panel :deep(.el-checkbox__label) {
-  color: #cbd5e1;
-  font-size: 10px;
+.hierarchy-icon-btn:hover:not(:disabled) {
+  background: var(--panel-2);
+  color: var(--ink);
 }
 
-.hierarchy-panel .depth-field input {
-  accent-color: #38bdf8;
+.hierarchy-icon-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
-.depth-field input {
+.is-spinning {
+  animation: hierarchy-spin 0.8s linear infinite;
+}
+
+@keyframes hierarchy-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.hierarchy-mini {
+  display: grid;
+  place-items: center;
+  flex: none;
+  height: clamp(130px, 20vh, 190px);
+  padding: 12px;
+  overflow: hidden;
+  border-bottom: 1px solid var(--line);
+  background: var(--stage);
+}
+
+.hierarchy-mini svg {
   width: 100%;
-  min-width: 40px;
+  height: 100%;
+}
+
+.mini-box {
+  fill: transparent;
+  stroke: rgba(148, 163, 184, 0.42);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+  cursor: pointer;
+}
+
+.mini-box.is-clickable {
+  stroke: var(--pass);
+}
+
+.mini-box.is-hovered {
+  fill: rgba(146, 131, 247, 0.12);
+  stroke: var(--accent);
+}
+
+.mini-box.is-selected {
+  fill: rgba(146, 131, 247, 0.2);
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+
+.hierarchy-search-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.hierarchy-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel-2);
+  color: var(--muted-2);
+}
+
+.hierarchy-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--ink);
+  font-size: 11.5px;
+}
+
+.hierarchy-search input::placeholder {
+  color: var(--muted-2);
+}
+
+.hierarchy-search-clear {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted-2);
+  cursor: pointer;
+}
+
+.hierarchy-search-clear:hover {
+  background: var(--panel-3);
+  color: var(--ink);
+}
+
+.hierarchy-filter-btn.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.hierarchy-filter-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--accent);
 }
 
 .hierarchy-rows {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  border-top: 1px solid var(--line-soft);
+  padding: 6px 8px;
 }
 
 .hierarchy-row {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   width: 100%;
-  min-height: 22px;
+  min-height: 26px;
   padding-top: 2px;
-  padding-right: 4px;
+  padding-right: 6px;
   padding-bottom: 2px;
   border: 0;
-  border-radius: 3px;
+  border-radius: 5px;
   background: transparent;
-  color: #e2e8f0;
+  color: var(--ink-2);
   text-align: left;
   cursor: pointer;
 }
 
+.hierarchy-row > :not(.tree-guides) {
+  position: relative;
+  z-index: 1;
+}
+
 .hierarchy-row:hover,
-.hierarchy-row.selected {
-  background: rgba(56, 189, 248, 0.17);
+.hierarchy-row.is-hovered {
+  background: var(--panel-2);
 }
 
-.hierarchy-row.clickable .row-class {
-  color: var(--green);
+.hierarchy-row.is-selected {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
-.row-class {
+.hierarchy-chev,
+.hierarchy-chev-placeholder {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 18px;
   flex: none;
-  color: #94a3b8;
-  font-family: var(--mono);
-  font-size: 8.5px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted-2);
 }
 
-.row-label {
-  overflow: hidden;
-  color: #e2e8f0;
-  font-size: 10px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.hierarchy-detail {
-  flex: none;
-  max-height: 42%;
-  overflow-y: auto;
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px solid var(--line-soft);
-}
-
-.detail-title {
-  color: #f1f5f9;
-  font-size: 10.5px;
-  font-weight: 600;
-}
-
-.detail-meta {
-  display: flex;
-  gap: 7px;
-  flex-wrap: wrap;
-  margin-top: 3px;
-  color: #94a3b8;
-  font-size: 9px;
-}
-
-.detail-line {
-  margin-top: 2px;
-  overflow: hidden;
-  color: #cbd5e1;
-  font-size: 9.5px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.selector-list {
-  display: flex;
-  gap: 4px;
-  flex-wrap: wrap;
-  margin-top: 5px;
-}
-
-.selector-chip {
-  max-width: 100%;
-  padding: 2px 5px;
-  overflow: hidden;
-  border: 1px solid rgba(148, 163, 184, 0.3);
-  border-radius: 4px;
-  background: rgba(148, 163, 184, 0.12);
-  color: #7dd3fc;
-  font-family: var(--mono);
-  font-size: 8.5px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.hierarchy-chev {
   cursor: pointer;
 }
 
-.detail-actions {
-  margin-top: 4px;
+.hierarchy-chev:hover {
+  color: var(--ink);
+}
+
+.hierarchy-kind {
+  flex: none;
+  min-width: 38px;
+  color: var(--muted-2);
+  font-family: var(--mono);
+  font-size: 9px;
+}
+
+.hierarchy-class {
+  flex: none;
+  color: var(--ink-2);
+  font-size: 11.5px;
+}
+
+.hierarchy-row.is-clickable .hierarchy-kind {
+  color: var(--pass);
+}
+
+.hierarchy-sub {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted-2);
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hierarchy-row.is-selected .hierarchy-class,
+.hierarchy-row.is-selected .hierarchy-sub {
+  color: var(--accent);
+}
+
+.hierarchy-info {
+  flex: none;
+  max-height: 42%;
+  margin: 8px 12px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.hierarchy-ir {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 30px;
+  padding: 0 10px;
+  font-size: 11.5px;
+}
+
+.hierarchy-ir + .hierarchy-ir {
+  border-top: 1px solid var(--line-soft);
+}
+
+.hierarchy-ir > span {
+  flex: none;
+  color: var(--muted);
+}
+
+.hierarchy-ir > strong {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hierarchy-empty-detail {
+  flex: none;
+  padding: 8px 12px;
+  color: var(--muted-2);
+  font-size: 10.5px;
 }
 
 .hierarchy-raw {
   flex: none;
-  margin-top: 5px;
-  color: #cbd5e1;
-  font-size: 9.5px;
-}
-
-.hierarchy-raw pre {
-  max-height: 110px;
+  max-height: 160px;
+  margin: 0 12px 8px;
+  padding: 8px;
   overflow: auto;
-  margin: 4px 0 0;
-  padding: 5px;
-  border-radius: 4px;
-  background: rgba(148, 163, 184, 0.1);
-  color: #cbd5e1;
-  font-size: 8.5px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 9px;
   white-space: pre-wrap;
 }
 
+.hierarchy-foot {
+  display: flex;
+  gap: 7px;
+  flex: none;
+  padding: 10px 12px;
+  border-top: 1px solid var(--line);
+}
+
+.hierarchy-btn {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.hierarchy-btn:hover:not(:disabled) {
+  background: var(--panel-2);
+  color: var(--ink);
+}
+
+.hierarchy-btn-primary {
+  border-color: transparent;
+  background: var(--accent-fill);
+  color: #fff;
+}
+
+.hierarchy-btn-primary:hover:not(:disabled) {
+  background: var(--accent-fill-hover);
+  color: #fff;
+}
+
+.hierarchy-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .hierarchy-error {
-  padding: 8px 2px;
-  color: #fca5a5;
-  font-size: 10px;
+  padding: 8px 12px;
+  color: var(--red);
+  font-size: 10.5px;
 }
 
 .hierarchy-hint {
-  padding: 8px 2px;
-  color: #94a3b8;
-  font-size: 10px;
+  padding: 10px 12px;
+  color: var(--muted-2);
+  font-size: 10.5px;
+}
+</style>
+
+<style>
+/* el-popover 内容会 teleport 到 body，不能走 scoped。 */
+.hierarchy-filter-pop {
+  padding: 10px 12px;
 }
 
-.hierarchy-panel.is-embedded {
-  position: static;
-  width: 100%;
-  height: 100%;
-  max-height: none;
-  padding: 0 9px 9px;
-  border: 0;
-  border-radius: 0;
+.hierarchy-filter-pop .hierarchy-filter {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  color: var(--ink-2);
+  font-size: 11px;
+}
+
+.hierarchy-filter-pop .hierarchy-filter-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--muted-2);
+  font-family: var(--mono);
+  font-size: 9.5px;
+}
+
+.hierarchy-filter-pop .hierarchy-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.hierarchy-filter-pop .hierarchy-filter-row span {
+  flex: none;
+  color: var(--muted);
+}
+
+.hierarchy-filter-pop .hierarchy-filter-row input {
+  flex: 1;
+  accent-color: var(--accent);
+}
+
+.hierarchy-filter-pop .hierarchy-filter-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+}
+
+.hierarchy-filter-pop .hierarchy-filter-check input {
+  accent-color: var(--accent);
+}
+
+.hierarchy-filter-pop .hierarchy-filter-actions {
+  display: flex;
+  gap: 6px;
+  border-top: 1px solid var(--line-soft);
+  padding-top: 8px;
+}
+
+.hierarchy-filter-pop .hierarchy-filter-actions button {
+  flex: 1;
+  height: 26px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
   background: transparent;
-  color: var(--ink);
-  box-shadow: none;
-  backdrop-filter: none;
+  color: var(--ink-2);
+  font-size: 10.5px;
+  cursor: pointer;
 }
 
-.hierarchy-panel.is-embedded .hierarchy-head {
-  margin: 0 -9px 7px;
-  padding: 10px 9px 7px;
-  border-bottom: 1px solid var(--line);
-}
-
-.hierarchy-panel.is-embedded .hierarchy-head strong {
-  color: var(--ink);
-}
-
-.hierarchy-panel.is-embedded .hierarchy-head .el-button {
-  border-color: var(--line);
-  color: var(--muted);
-}
-
-.hierarchy-panel.is-embedded .hierarchy-head .el-button:hover {
-  background: var(--surface-2);
-}
-
-.hierarchy-panel.is-embedded .depth-field,
-.hierarchy-panel.is-embedded .detail-line,
-.hierarchy-panel.is-embedded .hierarchy-raw {
-  color: var(--muted);
-}
-
-.hierarchy-panel.is-embedded :deep(.el-input__wrapper) {
-  background: var(--surface-2) !important;
-  box-shadow: inset 0 0 0 1px var(--line) !important;
-}
-
-.hierarchy-panel.is-embedded :deep(.el-input__inner) {
-  color: var(--ink);
-}
-
-.hierarchy-panel.is-embedded :deep(.el-checkbox__label) {
-  color: var(--muted);
-}
-
-.hierarchy-panel.is-embedded .hierarchy-row {
-  color: var(--ink);
-}
-
-.hierarchy-panel.is-embedded .hierarchy-row:hover,
-.hierarchy-panel.is-embedded .hierarchy-row.selected {
-  background: var(--accent-soft, rgba(56, 189, 248, 0.12));
-}
-
-.hierarchy-panel.is-embedded .row-class {
-  color: var(--muted-2);
-}
-
-.hierarchy-panel.is-embedded .row-label {
-  color: var(--ink);
-}
-
-.hierarchy-panel.is-embedded .detail-title {
-  color: var(--ink);
-}
-
-.hierarchy-panel.is-embedded .detail-meta,
-.hierarchy-panel.is-embedded .hierarchy-hint {
-  color: var(--muted-2);
-}
-
-.hierarchy-panel.is-embedded .selector-chip {
-  border-color: var(--line);
-  background: var(--surface-2);
-  color: var(--accent);
-}
-
-.hierarchy-panel.is-embedded .hierarchy-raw pre {
-  background: var(--surface-2);
-  color: var(--muted);
-}
-
-.hierarchy-panel.is-embedded .hierarchy-error {
-  color: var(--red);
+.hierarchy-filter-pop .hierarchy-filter-actions button:hover {
+  background: var(--panel-2);
 }
 </style>
