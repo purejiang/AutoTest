@@ -131,7 +131,7 @@ const autoNodeTimeoutMs = computed<number | null>(() => {
 
 const nodeTimeoutPlaceholder = computed(() => {
   if (autoNodeTimeoutMs.value !== null) return `自动 ${autoNodeTimeoutMs.value} ms`
-  return `${props.defaultTimeoutMs} ms`
+  return `默认 ${props.defaultTimeoutMs} ms`
 })
 
 /** 显式节点超时小于「等待 + 2s」时会被提前截断，给出可操作的提醒。 */
@@ -192,9 +192,9 @@ function setWhen(value: StepNode['when']): void {
   patch({ when: value })
 }
 
-/** 节点停顿留空时继承脚本默认；占位符只显示会生效的数值，不再写“不停顿”这类说明。 */
+/** 节点停顿留空时继承脚本默认；0 也直接显示 0 ms，不再写“不停顿”这类说明。 */
 function delayPlaceholder(defaultValue: number): string {
-  return `${defaultValue} ms`
+  return `默认 ${defaultValue} ms`
 }
 </script>
 

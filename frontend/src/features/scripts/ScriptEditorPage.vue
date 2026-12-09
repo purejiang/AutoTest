@@ -474,10 +474,6 @@ async function handleStepRun(): Promise<void> {
 
 /** 页头「更多」：把次要动作收进菜单，保持页头单行。 */
 function handleEditorCommand(command: string): void {
-  if (command === 'settings') {
-    settingsDrawerOpen.value = true
-    return
-  }
   if (command === 'rename') {
     startEditName()
     return
@@ -648,7 +644,6 @@ function jumpToPath(path: string): void {
   }
   if (path.startsWith('name') || path.startsWith('notes') || path.startsWith('settings') || path.startsWith('defaults') || path.startsWith('variables')) {
     settingsDrawerOpen.value = true
-    ElMessage.info('该问题在「脚本设置」中')
   }
 }
 </script>
@@ -720,7 +715,7 @@ function jumpToPath(path: string): void {
         </div>
       </div>
       <div class="doc-actions">
-        <el-tooltip content="脚本设置（默认值 / 变量 / 采集）" placement="bottom">
+        <el-tooltip content="脚本设置" placement="bottom">
           <button
             class="icon-btn"
             type="button"
@@ -770,7 +765,6 @@ function jumpToPath(path: string): void {
           </button>
           <template #dropdown>
             <el-dropdown-menu>
-              <el-dropdown-item command="settings">脚本设置</el-dropdown-item>
               <el-dropdown-item command="rename">重命名</el-dropdown-item>
               <el-dropdown-item command="export">导出 JSON</el-dropdown-item>
               <el-dropdown-item command="copy-id">复制脚本 ID</el-dropdown-item>

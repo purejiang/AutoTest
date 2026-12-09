@@ -114,9 +114,6 @@ async function copyScriptId(): Promise<void> {
     <section class="rail-card">
       <div class="rail-card-head">
         <h3><SignalIcon name="script" :size="12" />脚本信息</h3>
-        <button class="rail-head-action" type="button" @click="emit('open-settings')">
-          <SignalIcon name="settings" :size="12" />设置
-        </button>
       </div>
       <dl class="rail-kv">
         <!-- 名称 + 脚本 ID：ID 紧跟名称，不再单占一行 -->
