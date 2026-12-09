@@ -715,16 +715,6 @@ function jumpToPath(path: string): void {
         </div>
       </div>
       <div class="doc-actions">
-        <el-tooltip content="脚本设置" placement="bottom">
-          <button
-            class="icon-btn"
-            type="button"
-            aria-label="脚本设置"
-            @click="settingsDrawerOpen = true"
-          >
-            <SignalIcon name="settings" :size="16" />
-          </button>
-        </el-tooltip>
         <el-button size="small" @click="jsonOpen = true">
           <span class="btn-with-icon"><SignalIcon name="code" :size="14" />JSON</span>
         </el-button>
