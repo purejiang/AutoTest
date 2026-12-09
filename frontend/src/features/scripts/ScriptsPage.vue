@@ -23,7 +23,7 @@ import {
   useScriptTrash,
   useUpdateScript,
 } from '@/api/scripts'
-import { safeParseJson } from '@/lib/format'
+import { RUN_STATUS_OPTIONS, safeParseJson } from '@/lib/format'
 import { notifyBulkDeleteResult } from '@/lib/bulk'
 import { useRunQueueStore } from '@/stores/runQueue'
 import type { Project, Recording, Script, ScriptSort } from '@/types/api'
@@ -567,6 +567,8 @@ const runHistoryRef = ref<{ refresh: () => Promise<void> | void; clearSelection:
 )
 const runsSearchInput = ref('')
 const runsSearch = ref('')
+/** 运行记录的状态筛选：与「脚本」标签页一样放在卡外的过滤行（卡片内不再有工具栏）。 */
+const runStatus = ref('')
 const updateRunsSearch = useDebounceFn((value: string) => {
   runsSearch.value = value
 }, 250)
@@ -936,7 +938,28 @@ async function handleImportFile(event: Event): Promise<void> {
       </div>
     </template>
 
-    <RunHistoryPanel v-else ref="runHistoryRef" :search="runsSearch" />
+    <template v-else>
+      <div class="scripts-filters">
+        <span class="hint">运行记录保留脚本快照，脚本修改后仍可回看。</span>
+        <span class="spacer" />
+        <el-select
+          v-model="runStatus"
+          class="scripts-project"
+          size="small"
+          clearable
+          placeholder="状态：全部"
+          aria-label="按运行状态筛选"
+        >
+          <el-option
+            v-for="option in RUN_STATUS_OPTIONS"
+            :key="option.value"
+            :value="option.value"
+            :label="option.label"
+          />
+        </el-select>
+      </div>
+      <RunHistoryPanel ref="runHistoryRef" :search="runsSearch" :status="runStatus" />
+    </template>
 
     <TrashDrawer
       :open="trashOpen"

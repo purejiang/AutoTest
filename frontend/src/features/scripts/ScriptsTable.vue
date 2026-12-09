@@ -234,8 +234,8 @@ function openOrigin(script: Script): void {
                   <SignalIcon name="link" :size="12" />
                 </button>
               </div>
-              <div class="row-meta">
-                <span class="row-stats">{{ scriptMetaText(row) }}</span>
+              <div class="cell-meta">
+                <span class="cell-meta-text">{{ scriptMetaText(row) }}</span>
                 <ProjectChip v-if="projectOf(row)" :name="projectOf(row)!.name" />
                 <StatusTag :tone="sourceMeta(row.source).tone">
                   {{ sourceMeta(row.source).label }}
@@ -480,25 +480,13 @@ function openOrigin(script: Script): void {
 
 /* meta 行：文字统计用 mono、chip 之间只用间距（不再插「·」，
    否则圆点会和 chip 边缘挤在一起）。 */
-.row-meta {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--muted-2);
-  font-family: var(--mono);
-  font-size: 9.5px;
-  line-height: 1.35;
-  white-space: nowrap;
-}
-
-.row-meta .tag,
-.row-meta .project-chip {
+/* meta 行用共享 .cell-meta；chip 不压缩，文字统计过长时才截断。 */
+.cell-meta .tag,
+.cell-meta .project-chip {
   flex: none;
 }
 
-.row-stats {
+.cell-meta-text {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -506,7 +494,7 @@ function openOrigin(script: Script): void {
 
 /* 已禁用的行：名称 / meta 灰化（勾选框、操作列保持可用，便于重新启用）。 */
 :deep(.el-table__row.is-disabled) .row-name,
-:deep(.el-table__row.is-disabled) .row-meta,
+:deep(.el-table__row.is-disabled) .cell-meta,
 :deep(.el-table__row.is-disabled) .last-run {
   opacity: 0.55;
 }
@@ -560,29 +548,6 @@ function openOrigin(script: Script): void {
   text-underline-offset: 2px;
 }
 
-.row-actions {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 2px;
-  opacity: 0;
-  transition: opacity 160ms var(--ease-out, ease-out);
-}
-
-.row-actions:focus-within {
-  opacity: 1;
-}
-
-.row-action {
-  width: 26px;
-  height: 26px;
-}
-
-:deep(.el-table__row:hover .row-actions),
-:deep(.el-table__row:focus-within .row-actions) {
-  opacity: 1;
-}
-
 :deep(.el-table__row) {
   cursor: pointer;
 }
@@ -596,42 +561,4 @@ function openOrigin(script: Script): void {
   align-items: center;
 }
 
-.batch-action {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 8px;
-  border: 1px solid transparent;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--accent-ink);
-  font-family: inherit;
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.batch-action:hover {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-}
-
-.batch-action.danger {
-  color: var(--red);
-}
-
-.batch-action.danger:hover {
-  background: var(--red-soft);
-}
-
-.batch-action:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.batch-clear {
-  width: 24px;
-  height: 24px;
-  color: var(--accent-ink);
-}
 </style>

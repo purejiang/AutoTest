@@ -1,5 +1,10 @@
 <script setup lang="ts">
-import { Delete } from '@element-plus/icons-vue'
+// 运行记录（脚本页第二个 tab）。布局、字号、行高、批量条、空态、分页刻意与「脚本」标签页同构：
+// - 筛选（状态）在卡外的过滤行（由 ScriptsPage 持有并传入），卡内不再有第二条工具栏；
+// - 两行格子：.cell-title（脚本名）+ .cell-meta（#运行号 · 脚本 ID），与脚本页命名行同字号；
+// - 行尾操作用共享的 .row-actions（hover 出现），批量条用共享的 .batch-action；
+// - 空态用同一个 EmptyState 组件。
+import { Clock } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox, type TableInstance } from 'element-plus'
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
@@ -8,9 +13,8 @@ import { describeApiError } from '@/api/client'
 import { useBulkDeleteRuns, useDeleteRun, useRuns } from '@/api/runs'
 import type { Run } from '@/types/api'
 import {
-  RUN_STATUS_OPTIONS,
   formatDateTime,
-  formatDuration,
+  formatShortDateTime,
   isActiveRunStatus,
   runDurationMs,
   runProgress,
@@ -18,17 +22,25 @@ import {
   runStatusMeta,
 } from '@/lib/format'
 import { notifyBulkDeleteResult } from '@/lib/bulk'
+import { formatDurationShort } from '@/features/scripts/lib/scriptList'
+import EmptyState from '@/components/EmptyState.vue'
 import Notice from '@/components/Notice.vue'
+import SignalIcon from '@/components/SignalIcon.vue'
 import StatusTag from '@/components/StatusTag.vue'
 
 const router = useRouter()
 const PAGE_SIZE = 20
 
-// 搜索框由父级 ScriptsPage 的工具栏持有（v0.3：切换在左、搜索在右）。
-// 这里只接收防抖后的关键字，避免面板内再出现一行搜索。
-const props = withDefaults(defineProps<{ search?: string }>(), { search: '' })
+// 搜索框与状态筛选都在父级 ScriptsPage 的工具栏 / 过滤行里（与「脚本」标签页同一位置）。
+const props = withDefaults(
+  defineProps<{
+    search?: string
+    /** 运行状态筛选（'' = 全部）。 */
+    status?: string
+  }>(),
+  { search: '', status: '' },
+)
 
-const status = ref('')
 const page = ref(1)
 const search = computed(() => props.search.trim().toLowerCase())
 
@@ -36,9 +48,9 @@ const search = computed(() => props.search.trim().toLowerCase())
 const runsQuery = useRuns(
   computed(() =>
     search.value
-      ? { status: status.value || undefined, limit: 100, offset: 0 }
+      ? { status: props.status || undefined, limit: 100, offset: 0 }
       : {
-          status: status.value || undefined,
+          status: props.status || undefined,
           limit: PAGE_SIZE,
           offset: (page.value - 1) * PAGE_SIZE,
         },
@@ -69,16 +81,22 @@ const pagedRuns = computed(() =>
     : runs.value,
 )
 const paginationTotal = computed(() => (search.value ? filteredRuns.value.length : total.value))
+const emptyTitle = computed(() =>
+  props.status || search.value ? '没有匹配的运行记录' : '还没有运行记录',
+)
 const emptyDescription = computed(() =>
-  status.value || search.value
-    ? '没有匹配的运行记录'
-    : '还没有运行记录，去「脚本」标签发起运行',
+  props.status || search.value
+    ? '换个状态或清除搜索后再看；运行记录保留脚本快照，脚本修改后仍可回看。'
+    : '去「脚本」标签选一个脚本发起运行，记录会出现在这里。',
 )
 
-watch(search, () => {
-  page.value = 1
-  clearSelection()
-})
+watch(
+  () => [search.value, props.status],
+  () => {
+    page.value = 1
+    clearSelection()
+  },
+)
 
 function canDeleteRun(run: Run): boolean {
   // stopping 可能是后端重启/线程丢失留下的僵尸；允许强制删除，运行中/暂停中仍禁止。
@@ -127,8 +145,6 @@ async function bulkDeleteRuns(): Promise<void> {
   }
 }
 
-watch([page, status], () => clearSelection())
-
 function progressOf(run: Run) {
   // 与运行详情/控制台共用同一套 0-based step_index -> 已处理节点数换算。
   return runProgress(run)
@@ -164,11 +180,6 @@ async function removeRun(run: Run): Promise<void> {
     // 全局错误提示
   }
 }
-
-function handleStatusChange(): void {
-  page.value = 1
-  clearSelection()
-}
 </script>
 
 <template>
@@ -181,27 +192,28 @@ function handleStatusChange(): void {
     </Notice>
 
     <div class="card table-card">
-      <div class="panel-toolbar">
-        <el-select v-model="status" clearable placeholder="全部状态" style="width: 140px" @change="handleStatusChange">
-          <el-option v-for="option in RUN_STATUS_OPTIONS" :key="option.value" :value="option.value" :label="option.label" />
-        </el-select>
-        <span class="spacer" />
-        <span class="hint">运行记录保留脚本快照，脚本修改后仍可回看。</span>
-      </div>
-
       <div v-if="selectedRuns.length > 0" class="batch-bar">
-        <strong>已选 {{ selectedRuns.length }} 条</strong>
-        <span class="small">运行中/暂停中的运行不可删除</span>
+        <SignalIcon name="check" :size="13" />
+        <strong>已选择 {{ selectedRuns.length }} 项</strong>
+        <span class="small">运行中 / 暂停中的运行不可删除</span>
         <span class="spacer" />
-        <el-button
-          size="small"
-          type="danger"
-          :loading="bulkDeleteMutation.isPending.value"
+        <button
+          class="batch-action danger"
+          type="button"
+          :disabled="bulkDeleteMutation.isPending.value"
           @click="bulkDeleteRuns"
         >
-          删除选中
-        </el-button>
-        <el-button size="small" @click="clearSelection">取消</el-button>
+          <SignalIcon name="trash" :size="12" />删除
+        </button>
+        <button
+          class="icon-btn batch-clear"
+          type="button"
+          title="取消选择"
+          aria-label="取消选择"
+          @click="clearSelection"
+        >
+          <SignalIcon name="x" :size="13" />
+        </button>
       </div>
 
       <el-table
@@ -212,22 +224,24 @@ function handleStatusChange(): void {
         @selection-change="handleSelectionChange"
         @row-click="onRowClick"
       >
-        <el-table-column type="selection" width="36" :selectable="isSelectableRun" />
-        <el-table-column label="ID" width="72">
+        <el-table-column type="selection" width="40" :selectable="isSelectableRun" />
+        <el-table-column label="脚本" min-width="260">
           <template #default="{ row }">
-            <span class="code-text small">#{{ row.id }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="脚本" min-width="200">
-          <template #default="{ row }">
-            <div class="cell-main">{{ row.script_name || row.script_id || '—' }}</div>
-            <div class="cell-sub">{{ row.script_id ?? '' }}</div>
+            <div class="cell-stack">
+              <div class="cell-title">{{ row.script_name || row.script_id || '—' }}</div>
+              <div class="cell-meta">
+                <span>#{{ row.id }}</span>
+                <span v-if="row.script_id">· {{ row.script_id }}</span>
+              </div>
+            </div>
           </template>
         </el-table-column>
         <el-table-column label="设备" width="140">
-          <template #default="{ row }"><span class="code-text small">{{ row.device_serial || '—' }}</span></template>
+          <template #default="{ row }">
+            <span class="mono-muted">{{ row.device_serial || '—' }}</span>
+          </template>
         </el-table-column>
-        <el-table-column label="状态" width="94">
+        <el-table-column label="状态" width="100">
           <template #default="{ row }">
             <StatusTag :tone="runStatusMeta(row.status).tone">{{ runStatusMeta(row.status).label }}</StatusTag>
           </template>
@@ -238,43 +252,63 @@ function handleStatusChange(): void {
               <div class="progress" :class="runProgressTone(row.status)">
                 <span :style="{ width: `${progressOf(row).percent}%` }" />
               </div>
-              <span class="small">{{ progressOf(row).current }}/{{ progressOf(row).total }}</span>
+              <span class="mono-muted">{{ progressOf(row).current }}/{{ progressOf(row).total }}</span>
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="开始时间" width="150">
-          <template #default="{ row }"><span class="small muted">{{ formatDateTime(row.started_at) }}</span></template>
-        </el-table-column>
-        <el-table-column label="耗时" width="90">
-          <template #default="{ row }"><span class="small">{{ formatDuration(runDurationMs(row)) }}</span></template>
-        </el-table-column>
-        <el-table-column label="操作" width="120" align="right">
+        <el-table-column label="开始时间" width="130">
           <template #default="{ row }">
-            <div class="actions-cell" @click.stop>
-              <el-button v-if="isActiveRunStatus(row.status)" link type="primary" @click="pushRun(row)">
-                实时
-              </el-button>
-              <el-button v-else link type="primary" @click="pushRun(row)">详情</el-button>
-              <el-button
-                link
-                type="danger"
-                :icon="Delete"
+            <span class="mono-muted" :title="formatDateTime(row.started_at)">
+              {{ formatShortDateTime(row.started_at) }}
+            </span>
+          </template>
+        </el-table-column>
+        <el-table-column label="耗时" width="96">
+          <template #default="{ row }">
+            <span class="mono-muted">{{ formatDurationShort(runDurationMs(row)) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="90" align="right">
+          <template #default="{ row }">
+            <div class="row-actions" @click.stop>
+              <button
+                type="button"
+                class="icon-btn row-action"
+                :title="isActiveRunStatus(row.status) ? '实时监控' : `查看运行 #${row.id}`"
+                :aria-label="isActiveRunStatus(row.status) ? '实时监控' : '查看运行'"
+                @click="pushRun(row)"
+              >
+                <SignalIcon name="eye" :size="14" />
+              </button>
+              <button
+                type="button"
+                class="icon-btn row-action"
                 :disabled="!canDeleteRun(row)"
                 :title="row.status === 'stopping' ? '强制删除停止中的运行' : '删除运行'"
+                aria-label="删除运行"
                 @click="removeRun(row)"
-              />
+              >
+                <SignalIcon name="trash" :size="14" />
+              </button>
             </div>
           </template>
         </el-table-column>
         <template #empty>
-          <el-empty :description="emptyDescription" />
+          <EmptyState
+            v-if="!runsQuery.isLoading.value"
+            :icon="Clock"
+            :title="emptyTitle"
+            :description="emptyDescription"
+          />
         </template>
       </el-table>
 
       <div class="table-foot">
         <span>
-          共 {{ total }} 条运行
-          <span v-if="search || status"> · 当前筛选 {{ filteredRuns.length }} 条</span>
+          显示 {{ pagedRuns.length }} / {{ paginationTotal }} 条运行
+          <template v-if="search || status">
+            <span class="hint"> · 已按{{ status ? '状态' : '' }}{{ status && search ? ' / ' : '' }}{{ search ? '搜索' : '' }}筛选</span>
+          </template>
         </span>
         <el-pagination
           v-model:current-page="page"
@@ -297,16 +331,25 @@ function handleStatusChange(): void {
   min-width: 0;
 }
 
-.panel-toolbar {
+/* 进度列：所有行进度条等宽，计数固定宽度右对齐（不同步数不会让条长短不一）。 */
+.bar-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--line);
 }
 
-.panel-toolbar .spacer {
+.bar-row .progress {
   flex: 1;
+  min-width: 60px;
+}
+
+.bar-row .mono-muted {
+  flex: none;
+  width: 42px;
+  text-align: right;
+}
+
+:deep(.el-table__row) {
+  cursor: pointer;
 }
 </style>
