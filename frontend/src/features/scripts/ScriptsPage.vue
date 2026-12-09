@@ -106,6 +106,9 @@ const updateSearch = useDebounceFn((value: string) => {
 const resultFilter = ref<ScriptRunResultFilter>('all')
 const sourceFilter = ref<ScriptSourceFilter>('all')
 const sort = ref<ScriptSort>('updated_desc')
+/** 项目下拉里「管理项目…」的哨兵值（不是真实项目，选中即打开弹窗并还原选择）。 */
+const MANAGE_PROJECT_OPTION = '__manage__'
+
 /** 项目筛选：'all' / UNASSIGNED_PROJECT（未归类）/ 项目 id；可由 ?project=<id> 深链进入。 */
 function projectFromRoute(): ProjectFilter {
   const value = String(route.query.project ?? '')
@@ -119,15 +122,34 @@ watch(
     if (next !== projectFilter.value) projectFilter.value = next
   },
 )
+
+// 下拉里的「管理项目…」不是筛选值：打开弹窗后立刻还原上一次的选择。
+let projectFilterBeforeManage: ProjectFilter = 'all'
+watch(projectFilter, (value, oldValue) => {
+  if (value === MANAGE_PROJECT_OPTION) {
+    projectFilter.value = projectFilterBeforeManage
+    projectManagerOpen.value = true
+    return
+  }
+  projectFilterBeforeManage = value
+})
 /** 启停筛选：默认全部；chip「已禁用」切到 'false'。 */
 const enabledFilter = ref<EnabledFilter>('all')
+
+/**
+ * 实际参与筛选的项目值：「管理项目…」是下拉里的动作项，绝不能当成项目 id 发给后端
+ * （否则会有一瞬间用 __manage__ 去查脚本 / facets，拿到 404）。
+ */
+const effectiveProjectFilter = computed<ProjectFilter>(() =>
+  projectFilter.value === MANAGE_PROJECT_OPTION ? 'all' : projectFilter.value,
+)
 
 // 列表与 facets 共用同一组筛选；「全部」不下发参数（后端默认不过滤）。
 const listFilters = computed(() => ({
   query: search.value,
   source: sourceFilter.value === 'all' ? undefined : sourceFilter.value,
   result: resultFilter.value === 'all' ? undefined : resultFilter.value,
-  project_id: projectFilter.value === 'all' ? undefined : projectFilter.value,
+  project_id: effectiveProjectFilter.value === 'all' ? undefined : effectiveProjectFilter.value,
   enabled: enabledFilter.value,
 }))
 
@@ -238,6 +260,10 @@ const hasActiveFilter = computed(
     sourceFilter.value !== 'all' ||
     projectFilter.value !== 'all' ||
     enabledFilter.value !== 'all',
+)
+/** 「筛选」按钮上的角标：收进弹层的两个维度里生效了几个。 */
+const extraFilterCount = computed(
+  () => (sourceFilter.value !== 'all' ? 1 : 0) + (enabledFilter.value === 'false' ? 1 : 0),
 )
 
 function clearFilters(): void {
@@ -602,7 +628,8 @@ const physicalOpen = ref(false)
 const importInput = ref<HTMLInputElement | null>(null)
 
 function defaultProjectForNew(): string {
-  if (projectFilter.value !== 'all' && projectById.value.has(projectFilter.value)) return projectFilter.value
+  const current = effectiveProjectFilter.value
+  if (current !== 'all' && projectById.value.has(current)) return current
   const last = readLastProject()
   return last && projectById.value.has(last) ? last : ''
 }
@@ -623,6 +650,8 @@ function handleCreateCommand(command: string): void {
     openMirrorRecord()
   } else if (command === 'physical') {
     physicalOpen.value = true
+  } else if (command === 'import') {
+    triggerImport()
   }
 }
 
@@ -703,15 +732,13 @@ async function handleImportFile(event: Event): Promise<void> {
             <span v-if="trashCount > 0" class="trash-badge">{{ trashCount > 99 ? '99+' : trashCount }}</span>
           </button>
         </el-tooltip>
-        <el-button @click="triggerImport">
-          <span class="btn-with-icon"><SignalIcon name="download" :size="14" />导入</span>
-        </el-button>
         <el-dropdown split-button type="primary" trigger="click" @click="openManual" @command="handleCreateCommand">
           <span class="btn-with-icon"><SignalIcon name="plus" :size="14" />新建脚本</span>
           <template #dropdown>
             <el-dropdown-menu>
               <el-dropdown-item command="mirror">从镜像录制</el-dropdown-item>
               <el-dropdown-item command="physical">从真机录制</el-dropdown-item>
+              <el-dropdown-item command="import" divided>导入 JSON 文件</el-dropdown-item>
             </el-dropdown-menu>
           </template>
         </el-dropdown>
@@ -798,17 +825,6 @@ async function handleImportFile(event: Event): Promise<void> {
             {{ option.label }}
             <span class="filter-chip-count">{{ resultCounts[option.value] }}</span>
           </button>
-          <span class="filter-chip-divider" aria-hidden="true" />
-          <button
-            type="button"
-            :class="['filter-chip', { active: enabledFilter === 'false' }]"
-            :aria-pressed="enabledFilter === 'false'"
-            :title="enabledFilter === 'false' ? '只看已禁用的脚本；再点一次回到全部' : '只看已禁用的脚本'"
-            @click="toggleDisabledFilter"
-          >
-            已禁用
-            <span class="filter-chip-count">{{ disabledCount }}</span>
-          </button>
         </div>
         <span class="spacer" />
         <el-select
@@ -835,17 +851,8 @@ async function handleImportFile(event: Event): Promise<void> {
               <span class="filter-option-count">{{ projectCounts.get(project.id) ?? 0 }}</span>
             </span>
           </el-option>
+          <el-option :value="MANAGE_PROJECT_OPTION" label="管理项目…" />
         </el-select>
-        <el-tooltip content="管理项目（新建 / 改名 / 删除）" placement="bottom">
-          <button
-            class="icon-btn bordered"
-            type="button"
-            aria-label="管理项目"
-            @click="projectManagerOpen = true"
-          >
-            <SignalIcon name="folder" :size="15" />
-          </button>
-        </el-tooltip>
         <el-select
           v-model="sort"
           class="scripts-sort"
@@ -860,16 +867,17 @@ async function handleImportFile(event: Event): Promise<void> {
             :label="option.label"
           />
         </el-select>
-        <el-popover placement="bottom-end" :width="208" trigger="click">
+        <el-popover placement="bottom-end" :width="224" trigger="click">
           <template #reference>
             <button
-              class="icon-btn bordered"
-              :class="{ on: sourceFilter !== 'all' }"
+              class="icon-btn bordered filter-entry"
+              :class="{ on: extraFilterCount > 0 }"
               type="button"
-              title="筛选来源"
-              aria-label="筛选来源"
+              title="更多筛选（来源 / 已禁用）"
+              aria-label="更多筛选"
             >
               <SignalIcon name="filter" :size="15" />
+              <span v-if="extraFilterCount > 0" class="filter-entry-badge">{{ extraFilterCount }}</span>
             </button>
           </template>
           <div class="filter-popover">
@@ -883,6 +891,20 @@ async function handleImportFile(event: Event): Promise<void> {
             >
               <span>{{ option.label }}</span>
               <span class="filter-option-count">{{ sourceCounts[option.value] }}</span>
+            </button>
+            <div class="filter-popover-divider" aria-hidden="true" />
+            <button
+              type="button"
+              :class="['filter-option', { active: enabledFilter === 'false' }]"
+              :aria-pressed="enabledFilter === 'false'"
+              @click="toggleDisabledFilter"
+            >
+              <span>只看已禁用</span>
+              <span class="filter-option-count">{{ disabledCount }}</span>
+            </button>
+            <div class="filter-popover-divider" aria-hidden="true" />
+            <button type="button" class="filter-option filter-option-reset" @click="clearFilters">
+              <SignalIcon name="refresh" :size="12" />清除全部筛选
             </button>
           </div>
         </el-popover>
@@ -1032,6 +1054,9 @@ async function handleImportFile(event: Event): Promise<void> {
 
 <style scoped>
 .pagehead {
+  /* 运行记录 tab 没有右上角动作组；给页头一个固定最小高度，
+     保证两个 tab 的表格起点完全一致（切换时不上下跳）。 */
+  min-height: 30px;
   margin-bottom: 0;
 }
 
@@ -1082,7 +1107,8 @@ async function handleImportFile(event: Event): Promise<void> {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  min-height: 26px;
+  /* 脚本页是 chips（26px）、运行记录是下拉（24px）：统一到 28px，表格起点不随 tab 变化。 */
+  min-height: 28px;
 }
 
 .filter-chips {
@@ -1149,11 +1175,42 @@ async function handleImportFile(event: Event): Promise<void> {
   white-space: nowrap;
 }
 
-.filter-chip-divider {
-  width: 1px;
-  height: 14px;
-  margin: 0 4px;
+/* 「筛选」入口：角标表示弹层里有几个维度生效 */
+.filter-entry {
+  position: relative;
+}
+
+.filter-entry-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 13px;
+  height: 13px;
+  padding: 0 3px;
+  border-radius: 7px;
+  background: var(--accent-fill);
+  color: var(--el-color-white, #fff);
+  font-family: var(--mono);
+  font-size: 8.5px;
+  font-weight: 600;
+  line-height: 13px;
+  text-align: center;
+}
+
+.filter-popover-divider {
+  height: 1px;
+  margin: 4px -2px;
   background: var(--line);
+}
+
+.filter-option-reset {
+  justify-content: flex-start;
+  gap: 6px;
+  color: var(--muted);
+}
+
+.filter-option-reset:hover {
+  color: var(--accent);
 }
 
 .filter-option {

@@ -225,20 +225,16 @@ async function removeRun(run: Run): Promise<void> {
         @row-click="onRowClick"
       >
         <el-table-column type="selection" width="40" :selectable="isSelectableRun" />
-        <el-table-column label="脚本" min-width="260">
+        <el-table-column label="脚本" min-width="320">
           <template #default="{ row }">
-            <div class="cell-stack">
+            <!-- 第二行 = 次要标识：运行号 + 设备；脚本 ID 放 title，需要时可悬停查看。 -->
+            <div class="cell-stack" :title="row.script_id ? `脚本 ID：${row.script_id}` : undefined">
               <div class="cell-title">{{ row.script_name || row.script_id || '—' }}</div>
               <div class="cell-meta">
                 <span>#{{ row.id }}</span>
-                <span v-if="row.script_id">· {{ row.script_id }}</span>
+                <span v-if="row.device_serial">· {{ row.device_serial }}</span>
               </div>
             </div>
-          </template>
-        </el-table-column>
-        <el-table-column label="设备" width="140">
-          <template #default="{ row }">
-            <span class="mono-muted">{{ row.device_serial || '—' }}</span>
           </template>
         </el-table-column>
         <el-table-column label="状态" width="100">

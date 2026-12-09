@@ -1189,6 +1189,9 @@ html.dark .el-dropdown__popper {
   flex-direction: column;
   gap: 5px;
   min-width: 0;
+  /* 行高与脚本页两行单元格一致（26px 图标 + 5px 间距 + 13px 元信息 + 18px 留白 = 61px），
+     两个 tab 切换时行密度不跳。 */
+  min-height: 61px;
   padding: 9px 0;
 }
 
@@ -1228,6 +1231,7 @@ html.dark .el-dropdown__popper {
 
 html.compact-table .cell-stack {
   gap: 3px;
+  min-height: 50px;
   padding: 6px 0;
 }
 

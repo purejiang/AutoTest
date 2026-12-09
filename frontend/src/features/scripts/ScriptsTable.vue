@@ -71,6 +71,14 @@ const selectedEnabledCount = computed(
   () => props.scripts.filter((script) => script.enabled !== false && selectedSet.value.has(script.id)).length,
 )
 
+/** 批量「更多」菜单：命令转成父级已有的批量事件，保持单一入口。 */
+function onBatchCommand(command: string): void {
+  if (command === 'duplicate') emit('batch-duplicate')
+  else if (command === 'export') emit('batch-export')
+  else if (command === 'disable') emit('batch-disable')
+  else if (command === 'enable') emit('batch-enable')
+}
+
 function projectOf(script: Script): Project | null {
   const id = effectiveProjectId(script, knownProjectIds.value)
   return id ? (projectById.value.get(id) ?? null) : null
@@ -131,41 +139,42 @@ function openOrigin(script: Script): void {
       <button
         class="batch-action"
         type="button"
-        :disabled="batchBusy"
-        @click="emit('batch-duplicate')"
-      >
-        <SignalIcon name="copy" :size="12" />复制
-      </button>
-      <button class="batch-action" type="button" @click="emit('batch-export')">
-        <SignalIcon name="download" :size="12" />导出
-      </button>
-      <button
-        class="batch-action"
-        type="button"
         :disabled="metadataPending"
         title="移动到项目"
         @click="emit('batch-move')"
       >
         <el-icon><FolderOpened /></el-icon>移动到项目
       </button>
-      <button
-        class="batch-action"
-        type="button"
-        :disabled="metadataPending || selectedEnabledCount === 0"
-        :title="selectedEnabledCount === 0 ? '选中的脚本都已禁用' : '禁用后不能运行，也不会出现在选择器里'"
-        @click="emit('batch-disable')"
-      >
-        <el-icon><Lock /></el-icon>禁用{{ selectedEnabledCount > 0 ? ` ${selectedEnabledCount}` : '' }}
-      </button>
-      <button
-        class="batch-action"
-        type="button"
-        :disabled="metadataPending || selectedDisabledCount === 0"
-        :title="selectedDisabledCount === 0 ? '选中的脚本没有已禁用的' : '重新允许运行'"
-        @click="emit('batch-enable')"
-      >
-        <el-icon><Unlock /></el-icon>启用{{ selectedDisabledCount > 0 ? ` ${selectedDisabledCount}` : '' }}
-      </button>
+      <el-dropdown trigger="click" @command="onBatchCommand">
+        <button
+          class="batch-action"
+          type="button"
+          :disabled="metadataPending || batchBusy"
+          aria-label="更多批量操作"
+        >
+          更多
+          <SignalIcon name="chev-down" :size="11" />
+        </button>
+        <template #dropdown>
+          <el-dropdown-menu>
+            <el-dropdown-item command="duplicate" :disabled="batchBusy">复制</el-dropdown-item>
+            <el-dropdown-item command="export">导出</el-dropdown-item>
+            <el-dropdown-item
+              command="disable"
+              :disabled="metadataPending || selectedEnabledCount === 0"
+              divided
+            >
+              禁用{{ selectedEnabledCount > 0 ? `（${selectedEnabledCount}）` : '' }}
+            </el-dropdown-item>
+            <el-dropdown-item
+              command="enable"
+              :disabled="metadataPending || selectedDisabledCount === 0"
+            >
+              启用{{ selectedDisabledCount > 0 ? `（${selectedDisabledCount}）` : '' }}
+            </el-dropdown-item>
+          </el-dropdown-menu>
+        </template>
+      </el-dropdown>
       <button
         class="batch-action danger"
         type="button"
@@ -297,7 +306,7 @@ function openOrigin(script: Script): void {
         </template>
       </el-table-column>
 
-      <el-table-column label="操作" width="112" align="right">
+      <el-table-column label="操作" width="88" align="right">
         <template #default="{ row }">
           <div class="row-actions" @click.stop>
             <button
@@ -309,15 +318,6 @@ function openOrigin(script: Script): void {
               @click="emit('run-script', row)"
             >
               <SignalIcon name="play" :size="14" />
-            </button>
-            <button
-              type="button"
-              class="icon-btn row-action"
-              title="编辑"
-              aria-label="编辑"
-              @click="emit('open-editor', row)"
-            >
-              <SignalIcon name="code" :size="14" />
             </button>
             <el-dropdown
               trigger="click"
