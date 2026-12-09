@@ -19,10 +19,11 @@ import { formatRelative, sourceMeta } from '@/lib/format'
 import type { Project, Script } from '@/types/api'
 import EmptyState from '@/components/EmptyState.vue'
 import Notice from '@/components/Notice.vue'
+import ProjectChip from '@/components/ProjectChip.vue'
 import StatusTag from '@/components/StatusTag.vue'
 
 import { scriptMetaText } from './lib/scriptList'
-import { projectTone } from './lib/projects'
+import { UNASSIGNED_LABEL } from './lib/projects'
 import { trashEmptyFeedback, trashRemainingDays, trashRemainingLabel } from './lib/trash'
 
 const props = defineProps<{
@@ -192,9 +193,7 @@ async function emptyTrash(): Promise<void> {
               <StatusTag :tone="sourceMeta(item.source).tone">
                 {{ sourceMeta(item.source).label }}
               </StatusTag>
-              <StatusTag v-if="projectOf(item)" :tone="projectTone(projectOf(item))">
-                {{ projectOf(item)?.name }}
-              </StatusTag>
+              <ProjectChip v-if="projectOf(item)" :name="projectOf(item)!.name" />
               <StatusTag v-if="item.enabled === false" tone="gray">已禁用</StatusTag>
             </div>
             <div class="trash-meta">

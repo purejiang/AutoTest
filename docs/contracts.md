@@ -669,8 +669,9 @@ PUT /api/variables `{variables}` → 原子写 `~/.autotest/variables.json`（`A
 
 - `GET /api/projects` → `{items:[{id,name,color,notes,created_at,updated_at}], total}`，按名称排序（大小写不敏感）；
 - `POST /api/projects {name, color?, notes?}`：`name` 去空白后 1–80 字、大小写不敏感唯一，重名 → 409 CONFLICT，
-  空名 → 400 INVALID_ARGUMENT；`color` ∈ `""|blue|green|violet|amber|cyan|gray`（复用前端 StatusTag 色板，
-  空 = 自动配色；红色保留给失败语义），其他值 → 400；`notes` ≤ 2000 字；id 形如 `p_<12hex>`；
+  空名 → 400 INVALID_ARGUMENT；`color` ∈ `""|blue|green|violet|amber|cyan|gray`，其他值 → 400；`notes` ≤ 2000 字；
+  id 形如 `p_<12hex>`。**颜色是保留字段**：前端当前不用它做区分（项目作为「容器」用中性半透灰 chip + 文件夹图标展示，
+  颜色只留给类型 / 状态标签），保留是为了以后需要自定义配色时不再改契约；
 - `GET /api/projects/{id}`（404）；`PUT /api/projects/{id} {name?,color?,notes?}`：没传的字段不变，
   `color` 显式传空串 = 自动配色，重名 → 409；
 - `DELETE /api/projects/{id}?move_to=<项目 id|none>`：项目非空且未给 `move_to` → 409 CONFLICT

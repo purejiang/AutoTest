@@ -497,39 +497,34 @@ pre,
   background: currentColor;
 }
 
-/* 项目色点：脚本归属的视觉标记（脚本页 / 选择器 / 管理弹窗共用），色板同 .tag。
-   尺寸对齐 .tag-dot：只做颜色提示，不抢标签和名称。 */
-.project-dot {
-  display: inline-block;
-  width: 5px;
-  height: 5px;
+/* 归属（项目）chip：中性半透灰底 + 文件夹图标。
+   刻意不使用语义色：颜色只留给「类型 / 状态」标签（来源、运行结果、已禁用），
+   项目是容器信息（读起来像路径前缀），不参与配色。 */
+.project-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 132px;
+  height: 18px;
+  padding: 0 6px 0 5px;
+  border-radius: var(--r-xs);
+  background: var(--chip-neutral-bg);
+  color: var(--chip-neutral-ink);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.project-chip .signal-ic {
   flex: none;
-  border-radius: 50%;
-  background: var(--muted-2);
+  opacity: 0.85;
 }
 
-.project-dot.blue {
-  background: var(--accent);
-}
-
-.project-dot.green {
-  background: var(--green);
-}
-
-.project-dot.violet {
-  background: var(--violet);
-}
-
-.project-dot.amber {
-  background: var(--amber);
-}
-
-.project-dot.cyan {
-  background: var(--cyan);
-}
-
-.project-dot.gray {
-  background: var(--muted);
+.project-chip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .dot {

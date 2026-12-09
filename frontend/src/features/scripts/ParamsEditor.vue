@@ -68,7 +68,6 @@ const scriptOptions = computed(() =>
   scriptGroups.value.map((group) => ({
     projectId: group.projectId,
     label: group.name,
-    tone: group.tone,
     options: group.scripts.map((script) => ({
       value: script.id,
       label: `${script.name}（${script.step_count ?? script.data?.steps?.length ?? '?'} 节点）`,

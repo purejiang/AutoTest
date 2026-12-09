@@ -9,6 +9,7 @@ import { useProjects } from '@/api/projects'
 import { useScripts } from '@/api/scripts'
 import { orderedSelection } from '@/lib/orderedSelection'
 import type { Script } from '@/types/api'
+import SignalIcon from '@/components/SignalIcon.vue'
 
 import { groupByProject, type ScriptProjectGroup } from '@/features/scripts/lib/projects'
 
@@ -165,7 +166,7 @@ function scriptMeta(script: Script): string {
           @click="toggleGroup(group)"
           @keydown.enter.prevent="toggleGroup(group)"
         >
-          <span class="project-dot" :class="group.tone" />
+          <SignalIcon name="folder" :size="10" class="qg-icon" />
           <span class="qg-name">{{ group.name }}</span>
           <span class="qg-count">{{ group.scripts.length }}</span>
           <span class="qg-action">{{ groupSelectedCount(group) > 0 ? '取消全选' : '全选' }}</span>
@@ -257,6 +258,12 @@ function scriptMeta(script: Script): string {
 
 .console-queue-group:hover {
   color: var(--ink);
+}
+
+/* 分组头是容器信息：中性文件夹图标，不用颜色（颜色留给类型 / 状态）。 */
+.qg-icon {
+  flex: none;
+  color: var(--muted-2);
 }
 
 .qg-name {

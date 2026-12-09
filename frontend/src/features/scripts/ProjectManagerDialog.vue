@@ -1,12 +1,14 @@
 <script setup lang="ts">
-// 项目管理弹窗：新建 / 改名 / 配色 / 删除（非空项目删除时把成员迁到指定项目或未归类）。
+// 项目管理弹窗：新建 / 改名 / 删除（非空项目删除时把成员迁到指定项目或未归类）。
+// 项目不用颜色标识：它是容器信息，颜色留给类型 / 状态标签；这里只保留文件夹图标 + 名称。
 import { computed, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import { useCreateProject, useDeleteProject, useUpdateProject } from '@/api/projects'
 import type { Project } from '@/types/api'
+import SignalIcon from '@/components/SignalIcon.vue'
 
-import { PROJECT_COLOR_OPTIONS, projectTone, UNASSIGNED_LABEL } from './lib/projects'
+import { UNASSIGNED_LABEL } from './lib/projects'
 
 const props = defineProps<{
   open: boolean
@@ -29,7 +31,6 @@ const deleteMutation = useDeleteProject()
 const rows = computed(() =>
   props.projects.map((project) => ({
     project,
-    tone: projectTone(project),
     count: props.counts.get(project.id) ?? 0,
   })),
 )
@@ -97,15 +98,6 @@ async function rename(project: Project): Promise<void> {
   }
 }
 
-async function setColor(project: Project, color: string): Promise<void> {
-  if (color === project.color) return
-  try {
-    await updateMutation.mutateAsync({ id: project.id, color })
-  } catch {
-    // 全局错误提示
-  }
-}
-
 function askDelete(project: Project): void {
   moveTo.value = UNASSIGNED_MOVE
   deleteTarget.value = project
@@ -146,24 +138,10 @@ async function confirmDelete(): Promise<void> {
     </div>
     <div v-else class="project-list">
       <div v-for="row in rows" :key="row.project.id" class="project-row">
-        <span class="project-dot" :class="row.tone" />
+        <SignalIcon name="folder" :size="12" class="project-icon" />
         <span class="project-name" :title="row.project.notes || row.project.name">{{ row.project.name }}</span>
         <span class="project-count">{{ row.count }} 个脚本</span>
         <span class="spacer" />
-        <el-select
-          :model-value="row.project.color"
-          size="small"
-          class="project-color"
-          aria-label="项目颜色"
-          @change="setColor(row.project, $event)"
-        >
-          <el-option
-            v-for="option in PROJECT_COLOR_OPTIONS"
-            :key="option.value"
-            :value="option.value"
-            :label="option.label"
-          />
-        </el-select>
         <button type="button" class="icon-btn" title="重命名" aria-label="重命名" @click="rename(row.project)">
           改名
         </button>
@@ -172,7 +150,7 @@ async function confirmDelete(): Promise<void> {
         </button>
       </div>
       <div class="project-row is-virtual">
-        <span class="project-dot gray" />
+        <SignalIcon name="folder" :size="12" class="project-icon" />
         <span class="project-name">{{ UNASSIGNED_LABEL }}</span>
         <span class="project-count">{{ unassignedCount }} 个脚本</span>
       </div>
@@ -248,9 +226,10 @@ async function confirmDelete(): Promise<void> {
   white-space: nowrap;
 }
 
-.project-color {
-  width: 72px;
+/* 文件夹图标：容器的视觉锚点，用中性色，不参与语义配色。 */
+.project-icon {
   flex: none;
+  color: var(--muted-2);
 }
 
 .icon-btn.danger {

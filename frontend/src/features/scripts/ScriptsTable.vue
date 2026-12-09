@@ -8,11 +8,12 @@ import { formatDateTime, formatShortDateTime, runStatusMeta, sourceMeta } from '
 import type { Project, Script } from '@/types/api'
 import EmptyState from '@/components/EmptyState.vue'
 import HelpTip from '@/components/HelpTip.vue'
+import ProjectChip from '@/components/ProjectChip.vue'
 import SignalIcon from '@/components/SignalIcon.vue'
 import StatusTag from '@/components/StatusTag.vue'
 
 import { formatDurationShort, formatRunTimestamp, scriptMetaText } from './lib/scriptList'
-import { disabledHint, effectiveProjectId, projectTone, UNASSIGNED_LABEL } from './lib/projects'
+import { disabledHint, effectiveProjectId } from './lib/projects'
 
 const props = defineProps<{
   /** 当前页 + 来源筛选后的行。 */
@@ -77,11 +78,6 @@ function projectOf(script: Script): Project | null {
 
 function isDisabled(script: Script): boolean {
   return script.enabled === false
-}
-
-function projectTagTitle(script: Script): string {
-  const project = projectOf(script)
-  return project ? `所属项目：${project.name}` : UNASSIGNED_LABEL
 }
 // 表头全选/半选：只统计当前可见（筛选后）行。
 const headerSelection = computed<'none' | 'some' | 'all'>(() => {
@@ -237,17 +233,14 @@ function openOrigin(script: Script): void {
           </div>
           <div class="row-meta">
             <span>{{ scriptMetaText(row) }}</span>
+            <template v-if="projectOf(row)">
+              <span class="row-meta-sep">·</span>
+              <ProjectChip :name="projectOf(row)!.name" />
+            </template>
             <span class="row-meta-sep">·</span>
             <StatusTag :tone="sourceMeta(row.source).tone">
               {{ sourceMeta(row.source).label }}
             </StatusTag>
-            <template v-if="projectOf(row)">
-              <span class="row-meta-sep">·</span>
-              <StatusTag :tone="projectTone(projectOf(row))" :title="projectTagTitle(row)">
-                <span class="project-dot" :class="projectTone(projectOf(row))" />
-                {{ projectOf(row)?.name }}
-              </StatusTag>
-            </template>
             <template v-if="isDisabled(row)">
               <span class="row-meta-sep">·</span>
               <StatusTag tone="gray" class="row-disabled-tag" :title="disabledHint(row)">已禁用</StatusTag>

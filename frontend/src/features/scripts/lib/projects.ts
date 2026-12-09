@@ -1,5 +1,6 @@
-// 项目（脚本归属）的纯逻辑：配色、分组、筛选值；不依赖 Vue，便于单测。
-import type { Tone } from '@/lib/format'
+// 项目（脚本归属）的纯逻辑：分组、筛选值、上次项目记忆；不依赖 Vue，便于单测。
+// 展示形态：项目是「容器」信息，用中性 chip（components/ProjectChip.vue）而不是彩色 tag——
+// 颜色只留给类型 / 状态，项目名本身已经唯一，不需要靠颜色区分。
 import type { Project, Script, ScriptFacets } from '@/types/api'
 
 import { UNASSIGNED_PROJECT } from '@/api/scripts'
@@ -11,33 +12,6 @@ export type ProjectFilter = 'all' | typeof UNASSIGNED_PROJECT | string
 
 /** 启停筛选值（与列表接口的 enabled 参数一致）。 */
 export type EnabledFilter = 'all' | 'true' | 'false'
-
-/** 后端允许的项目颜色（StatusTag tone）；红色保留给失败语义。 */
-export const PROJECT_TONES: readonly Tone[] = ['blue', 'green', 'violet', 'amber', 'cyan', 'gray']
-
-/** 项目颜色的下拉选项；'' = 自动配色。 */
-export const PROJECT_COLOR_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
-  { value: '', label: '自动' },
-  { value: 'blue', label: '蓝' },
-  { value: 'green', label: '绿' },
-  { value: 'violet', label: '紫' },
-  { value: 'amber', label: '琥珀' },
-  { value: 'cyan', label: '青' },
-  { value: 'gray', label: '灰' },
-]
-
-/**
- * 项目的展示色：显式 color 优先；否则按 id 稳定散列到色板（同名/同 id 永远同色）。
- * 不在色板里的 color（手改注册表）按自动配色处理。
- */
-export function projectTone(project: { id: string; color?: string | null } | null | undefined): Tone {
-  const color = String(project?.color || '')
-  if ((PROJECT_TONES as readonly string[]).includes(color)) return color as Tone
-  if (!project) return 'gray'
-  let hash = 0
-  for (const char of project.id) hash = (hash * 31 + char.charCodeAt(0)) >>> 0
-  return PROJECT_TONES[hash % PROJECT_TONES.length]!
-}
 
 /** 未归类的展示名。 */
 export const UNASSIGNED_LABEL = '未归类'
@@ -55,7 +29,6 @@ export function effectiveProjectId(
 export interface ScriptProjectGroup {
   projectId: string | null
   name: string
-  tone: Tone
   scripts: Script[]
 }
 
@@ -67,11 +40,11 @@ export function groupByProject(
   scripts: readonly Script[],
   projects: readonly Project[],
 ): ScriptProjectGroup[] {
-  const known = new Map(projects.map((project) => [project.id, project]))
+  const known = new Set(projects.map((project) => project.id))
   const buckets = new Map<string | null, Script[]>()
   for (const project of projects) buckets.set(project.id, [])
   for (const script of scripts) {
-    const key = effectiveProjectId(script, new Set(known.keys()))
+    const key = effectiveProjectId(script, known)
     const list = buckets.get(key)
     if (list) list.push(script)
     else buckets.set(key, [script])
@@ -80,11 +53,11 @@ export function groupByProject(
   for (const project of projects) {
     const members = buckets.get(project.id) ?? []
     if (members.length === 0) continue
-    groups.push({ projectId: project.id, name: project.name, tone: projectTone(project), scripts: members })
+    groups.push({ projectId: project.id, name: project.name, scripts: members })
   }
   const unassigned = buckets.get(null) ?? []
   if (unassigned.length > 0) {
-    groups.push({ projectId: null, name: UNASSIGNED_LABEL, tone: 'gray', scripts: unassigned })
+    groups.push({ projectId: null, name: UNASSIGNED_LABEL, scripts: unassigned })
   }
   return groups
 }

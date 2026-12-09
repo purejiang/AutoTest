@@ -10,11 +10,12 @@ import { useRuns } from '@/api/runs'
 import { useUpdateScript } from '@/api/scripts'
 import { formatDateTime, formatRelative, runStatusMeta, sourceMeta } from '@/lib/format'
 import type { Project, Script, ScriptData } from '@/types/api'
+import ProjectChip from '@/components/ProjectChip.vue'
 import SignalIcon from '@/components/SignalIcon.vue'
 import StatusTag from '@/components/StatusTag.vue'
 
 import { formatRunTimestamp, scriptMetaCounts } from './lib/scriptList'
-import { disabledHint, effectiveProjectId, projectTone, UNASSIGNED_LABEL } from './lib/projects'
+import { disabledHint, effectiveProjectId, UNASSIGNED_LABEL } from './lib/projects'
 
 const props = defineProps<{
   script: Script
@@ -140,10 +141,7 @@ async function copyScriptId(): Promise<void> {
               title="在脚本库里查看本项目"
               @click="openProjectInLibrary"
             >
-              <StatusTag :tone="projectTone(project)">
-                <span class="project-dot" :class="projectTone(project)" />
-                {{ project.name }}
-              </StatusTag>
+              <ProjectChip :name="project.name" />
             </button>
             <span v-else class="rail-muted">{{ UNASSIGNED_LABEL }}</span>
           </dd>

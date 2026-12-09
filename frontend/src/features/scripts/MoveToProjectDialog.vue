@@ -6,7 +6,7 @@ import { ElMessage } from 'element-plus'
 import { useBulkUpdateScripts } from '@/api/scripts'
 import type { Project } from '@/types/api'
 
-import { projectTone, UNASSIGNED_LABEL } from './lib/projects'
+import { UNASSIGNED_LABEL } from './lib/projects'
 
 const props = defineProps<{
   open: boolean
@@ -69,7 +69,7 @@ async function confirm(): Promise<void> {
       <el-option value="" :label="UNASSIGNED_LABEL" />
       <el-option v-for="project in projects" :key="project.id" :value="project.id" :label="project.name">
         <span class="move-option">
-          <span class="project-dot" :class="projectTone(project)" />
+          <SignalIcon name="folder" :size="11" />
           {{ project.name }}
         </span>
       </el-option>

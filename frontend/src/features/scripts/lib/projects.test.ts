@@ -6,15 +6,14 @@ import {
   effectiveProjectId,
   facetProjectCounts,
   groupByProject,
-  projectTone,
-  PROJECT_TONES,
   readLastProject,
   UNASSIGNED_PROJECT,
   writeLastProject,
 } from './projects'
 
-function makeProject(id: string, name: string, color = ''): Project {
-  return { id, name, color, notes: '', created_at: null, updated_at: null }
+function makeProject(id: string, name: string): Project {
+  // 保留后端字段 color（当前 UI 不展示颜色），测试只关心归属。
+  return { id, name, color: '', notes: '', created_at: null, updated_at: null }
 }
 
 function makeScript(id: string, projectId: string | null = null, enabled = true): Script {
@@ -40,24 +39,8 @@ function makeScript(id: string, projectId: string | null = null, enabled = true)
   }
 }
 
-describe('projectTone', () => {
-  it('显式颜色优先，且必须是色板内的值', () => {
-    expect(projectTone(makeProject('p_a', 'A', 'violet'))).toBe('violet')
-    expect(projectTone(makeProject('p_a', 'A', 'red'))).not.toBe('red')
-    expect(projectTone(null)).toBe('gray')
-  })
-
-  it('没有颜色时按 id 稳定散列到色板（同 id 同色，不同 id 尽量不同）', () => {
-    const a = projectTone(makeProject('p_111111111111', 'A'))
-    expect(projectTone(makeProject('p_111111111111', '改名了'))).toBe(a)
-    expect(PROJECT_TONES).toContain(a)
-    const tones = new Set(['p_1', 'p_2', 'p_3', 'p_4', 'p_5', 'p_6'].map((id) => projectTone(makeProject(id, id))))
-    expect(tones.size).toBeGreaterThan(1)
-  })
-})
-
 describe('effectiveProjectId / groupByProject', () => {
-  const k5 = makeProject('p_k5', 'K5', 'cyan')
+  const k5 = makeProject('p_k5', 'K5')
   const lyj = makeProject('p_lyj', 'lyj')
 
   it('指向已不存在项目的脚本按未归类处理', () => {
@@ -72,10 +55,10 @@ describe('effectiveProjectId / groupByProject', () => {
       [makeScript('s1', k5.id), makeScript('s2', null), makeScript('s3', k5.id), makeScript('s4', 'p_gone'), makeScript('s5', lyj.id)],
       [k5, lyj],
     )
-    expect(groups.map((group) => [group.projectId, group.name, group.tone])).toEqual([
-      [k5.id, 'K5', 'cyan'],
-      [lyj.id, 'lyj', projectTone(lyj)],
-      [null, '未归类', 'gray'],
+    expect(groups.map((group) => [group.projectId, group.name])).toEqual([
+      [k5.id, 'K5'],
+      [lyj.id, 'lyj'],
+      [null, '未归类'],
     ])
     expect(groups[0]!.scripts.map((script) => script.id)).toEqual(['s1', 's3'])
     expect(groups[2]!.scripts.map((script) => script.id)).toEqual(['s2', 's4'])

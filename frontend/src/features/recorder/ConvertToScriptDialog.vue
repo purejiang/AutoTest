@@ -11,12 +11,7 @@ import Notice from '@/components/Notice.vue'
 import SignalIcon from '@/components/SignalIcon.vue'
 import StatusTag from '@/components/StatusTag.vue'
 
-import {
-  projectTone,
-  readLastProject,
-  UNASSIGNED_LABEL,
-  writeLastProject,
-} from '@/features/scripts/lib/projects'
+import { readLastProject, UNASSIGNED_LABEL, writeLastProject } from '@/features/scripts/lib/projects'
 import CustomNodesEditor from './CustomNodesEditor.vue'
 import { buildRecordingEventRows } from './lib/eventDisplay'
 import { validateCustomNodes, type CustomNodeDraft } from './lib/customNodes'
@@ -229,7 +224,7 @@ function addCustomNode(): void {
             :label="project.name"
           >
             <span class="conv-project-option">
-              <span class="project-dot" :class="projectTone(project)" />
+              <SignalIcon name="folder" :size="11" />
               {{ project.name }}
             </span>
           </el-option>

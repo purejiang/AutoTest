@@ -71,6 +71,11 @@
   --info-soft: rgba(11, 107, 203, 0.08);
 
   --input: #ffffff;
+  /* 中性容器 chip（项目这类「归属」信息）：半透灰底、不参与语义配色。
+     语义色只留给类型 / 状态标签（来源、运行结果、已禁用）。 */
+  --chip-neutral-bg: rgba(15, 23, 42, 0.06);
+  --chip-neutral-bg-hover: rgba(15, 23, 42, 0.09);
+  --chip-neutral-ink: var(--muted);
   --shadow-1: 0 1px 2px rgba(16, 24, 40, 0.04);
   --shadow-2: 0 20px 50px -16px rgba(16, 24, 40, 0.28);
   --scrim: rgba(16, 24, 40, 0.32);
@@ -198,6 +203,10 @@ html.dark {
   --info-soft: rgba(92, 184, 255, 0.12);
 
   --input: #0b0e13;
+  /* 中性容器 chip：半透灰底（与浅色同一套语义，只换透明度基数）。 */
+  --chip-neutral-bg: rgba(255, 255, 255, 0.07);
+  --chip-neutral-bg-hover: rgba(255, 255, 255, 0.1);
+  --chip-neutral-ink: var(--muted);
   --shadow-1: 0 1px 0 rgba(255, 255, 255, 0.03) inset;
   --shadow-2: 0 24px 60px -18px rgba(0, 0, 0, 0.85);
   --scrim: rgba(4, 6, 9, 0.62);

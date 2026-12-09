@@ -51,7 +51,6 @@ import {
 } from './lib/scriptList'
 import {
   facetProjectCounts,
-  projectTone,
   readLastProject,
   writeLastProject,
   UNASSIGNED_LABEL,
@@ -829,7 +828,7 @@ async function handleImportFile(event: Event): Promise<void> {
             :label="`${project.name}（${projectCounts.get(project.id) ?? 0}）`"
           >
             <span class="project-option">
-              <span class="project-dot" :class="projectTone(project)" />
+              <SignalIcon name="folder" :size="11" />
               <span class="project-option-name">{{ project.name }}</span>
               <span class="filter-option-count">{{ projectCounts.get(project.id) ?? 0 }}</span>
             </span>
@@ -980,7 +979,7 @@ async function handleImportFile(event: Event): Promise<void> {
               :label="project.name"
             >
               <span class="project-option">
-                <span class="project-dot" :class="projectTone(project)" />
+                <SignalIcon name="folder" :size="11" />
                 <span class="project-option-name">{{ project.name }}</span>
               </span>
             </el-option>
