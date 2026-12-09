@@ -17,6 +17,8 @@ const props = defineProps<{
   steps: StepNode[]
   selectedId: string | null
   issues?: Record<string, { errors: number; warnings: number }>
+  /** 脚本 id -> 名称：sub_script 节点第二行显示被引用的脚本名，而不是裸 id。 */
+  scriptNames?: Record<string, string>
 }>()
 
 const emit = defineEmits<{
@@ -56,8 +58,16 @@ function nodeTitle(step: StepNode): string {
   return step.name || `${metaOf(step).label}${stepNumber(step.id)}`
 }
 
+/** sub_script 行优先显示被引用脚本的名字；取不到时回退到通用摘要（截断的 id）。 */
+function subScriptName(step: StepNode): string {
+  if (step.type !== 'sub_script') return ''
+  const params = step.params as { script_id?: unknown } | undefined
+  const id = String(params?.script_id ?? '')
+  return (id && props.scriptNames?.[id]) || ''
+}
+
 function paramText(step: StepNode): string {
-  return describeNodeParams(step)
+  return subScriptName(step) || describeNodeParams(step)
 }
 
 /** 行 title：名称 + ID + 条件摘要，长列表里悬停即可确认配置。 */
@@ -77,7 +87,7 @@ const visibleSteps = computed(() => {
       step.type,
       meta.label,
       step.description,
-      describeNodeParams(step),
+      paramText(step),
     ]
       .join(' ')
       .toLowerCase()

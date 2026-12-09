@@ -151,14 +151,14 @@ const needsAssertValue = computed(() => p.value.kind === 'text_contains' || p.va
 <template>
   <!-- click -->
   <template v-if="type === 'click'">
-    <el-form-item label="点击目标" required>
+    <el-form-item label="目标" required>
       <TargetEditor :value="p.target as Target" @update:value="setTarget('target', $event)" />
     </el-form-item>
   </template>
 
   <!-- long_click -->
   <template v-else-if="type === 'long_click'">
-    <el-form-item label="长按目标" required>
+    <el-form-item label="目标" required>
       <TargetEditor :value="p.target as Target" @update:value="setTarget('target', $event)" />
     </el-form-item>
     <el-form-item label="长按时长 (ms)">
@@ -452,7 +452,7 @@ const needsAssertValue = computed(() => p.value.kind === 'text_contains' || p.va
 
   <!-- sub_script -->
   <template v-else-if="type === 'sub_script'">
-    <el-form-item label="子脚本" required>
+    <el-form-item label="脚本" required>
       <el-select
         :model-value="p.script_id || ''"
         size="small"
@@ -489,23 +489,16 @@ const needsAssertValue = computed(() => p.value.kind === 'text_contains' || p.va
       />
     </el-form-item>
     <div v-if="childVariableNames.length > 0" class="hint sub-script-vars-hint">
-      子脚本只接收这里显式传入的变量，不会自动继承父脚本变量；值可写 {{ parentVarExample }}
-      引用父脚本变量，留空表示不传（用子脚本默认）。
+      子脚本不继承父脚本变量，只接收这里显式传入的值；值可写 {{ parentVarExample }} 引用父脚本变量。
     </div>
     <div v-if="childUndeclaredVariables.length > 0" class="hint sub-script-vars-warn">
       子脚本用到但未声明：{{ childUndeclaredVariables.join('、') }}；不填值会在运行时保持原样并告警。
     </div>
     <div v-if="childRootRefs.length > 0" class="hint sub-script-vars-warn">
-      子脚本默认值引用了父脚本/根变量：{{ childRootRefs.join('、') }}；子脚本运行时不解析这些名字，
-      请在左侧映射里显式传值。
+      子脚本默认值引用了父脚本/根变量：{{ childRootRefs.join('、') }}；请在左侧映射里显式传值。
     </div>
     <div v-else-if="childScriptQuery.isLoading.value" class="hint">正在读取子脚本变量…</div>
-    <div v-if="childSettingsSummary" class="hint sub-script-defaults">
-      {{ childSettingsSummary }}。子脚本内部节点使用这些设置，不继承父脚本。
-    </div>
-    <div class="hint">
-      本节点的重试/停顿/超时/失败策略作用于整段子脚本（重试会从子脚本第一步重跑）；子脚本内部节点用自己的设置。
-    </div>
+    <div v-if="childSettingsSummary" class="hint sub-script-defaults">{{ childSettingsSummary }}</div>
   </template>
 
   <!-- screenshot -->

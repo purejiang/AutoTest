@@ -44,10 +44,19 @@ function mountForm(
         'el-switch': switchStub,
         KeyValueEditor: true,
         RouterLink: true,
+        HelpTip: { props: ['text'], template: '<span class="help-tip" :data-text="text" />' },
         ...(options.stubs ?? {}),
       },
     },
   })
+}
+
+/** 所有 HelpTip 的文案拼起来（长说明现在只在这些地方）。 */
+function helpText(wrapper: ReturnType<typeof mountForm>): string {
+  return wrapper
+    .findAll('.help-tip')
+    .map((node) => node.attributes('data-text') ?? '')
+    .join('\n')
 }
 
 describe('ScriptSettingsForm 采集开关', () => {
@@ -59,7 +68,8 @@ describe('ScriptSettingsForm 采集开关', () => {
     expect(wrapper.find('[data-test="capture-network"]').attributes('data-disabled')).toBe('true')
     expect(wrapper.find('[data-test="script-screenshot"]').attributes('data-disabled')).toBe('false')
     expect(wrapper.find('[data-test="script-retry"]').attributes('data-disabled')).toBe('false')
-    expect(wrapper.text()).toContain('不会继承这里的默认')
+    // 作用域说明已收进「执行默认值」旁的 HelpTip
+    expect(helpText(wrapper)).toContain('不会继承这里的默认')
   })
 })
 
@@ -91,7 +101,7 @@ describe('ScriptSettingsForm 固定参数表与根变量', () => {
     expect(wrapper.find('.kv').attributes('data-picker')).toBe('true')
     expect(wrapper.find('.kv').attributes('data-label')).toBe('根变量 / 脚本变量')
     expect(wrapper.find('.kv').attributes('data-required')).toBe('account')
-    expect(wrapper.text()).toContain('固定参数表')
+    expect(helpText(wrapper)).toContain('固定参数表')
     expect(wrapper.text()).toContain('必填')
     expect(wrapper.text()).toContain('引用了不存在的变量')
     expect(wrapper.text()).toContain('root.account')

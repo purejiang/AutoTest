@@ -119,17 +119,40 @@ async function copyScriptId(): Promise<void> {
         </button>
       </div>
       <dl class="rail-kv">
+        <!-- 名称 + 脚本 ID：ID 紧跟名称，不再单占一行 -->
         <div>
           <dt>名称</dt>
-          <dd :title="draft.name || ''">{{ draft.name || '—' }}</dd>
+          <dd class="rail-stack">
+            <span class="rail-strong" :title="draft.name || ''">{{ draft.name || '—' }}</span>
+            <span class="rail-idline">
+              <code class="rail-mono" :title="script.id">{{ script.id }}</code>
+              <button
+                class="icon-btn rail-copy"
+                type="button"
+                title="复制脚本 ID"
+                aria-label="复制脚本 ID"
+                @click="copyScriptId"
+              >
+                <SignalIcon name="copy" :size="11" />
+              </button>
+            </span>
+          </dd>
         </div>
-        <div>
-          <dt>备注</dt>
-          <dd class="rail-ellipsis" :title="draft.notes || ''">{{ draft.notes || '—' }}</dd>
-        </div>
+        <!-- 来源 + 来源录制：共用一个「来源」标题，标签在上、录制 ID 在下 -->
         <div>
           <dt>来源</dt>
-          <dd><StatusTag :tone="source.tone">{{ source.label }}</StatusTag></dd>
+          <dd class="rail-stack">
+            <StatusTag :tone="source.tone">{{ source.label }}</StatusTag>
+            <button
+              v-if="script.origin_recording_id"
+              type="button"
+              class="rail-link rail-mono"
+              :title="`查看来源录制 ${script.origin_recording_id}`"
+              @click="openOrigin"
+            >
+              {{ script.origin_recording_id }}
+            </button>
+          </dd>
         </div>
         <div>
           <dt>所属项目</dt>
@@ -163,48 +186,22 @@ async function copyScriptId(): Promise<void> {
           </dd>
         </div>
         <div>
+          <dt>备注</dt>
+          <dd class="rail-ellipsis" :title="draft.notes || ''">{{ draft.notes || '—' }}</dd>
+        </div>
+        <div>
           <dt>节点 / 变量</dt>
           <dd class="rail-mono">{{ counts.steps }} / {{ counts.variables }}</dd>
         </div>
-        <div v-if="script.origin_recording_id">
-          <dt>来源录制</dt>
-          <dd>
-            <button
-              type="button"
-              class="rail-link rail-mono"
-              :title="`查看来源录制 ${script.origin_recording_id}`"
-              @click="openOrigin"
-            >
-              {{ script.origin_recording_id }}
-            </button>
-          </dd>
-        </div>
-        <div>
-          <dt>Schema</dt>
-          <dd class="rail-mono">v{{ script.schema_version }}</dd>
-        </div>
-        <div>
-          <dt>更新</dt>
-          <dd :title="formatDateTime(script.updated_at)">
-            {{ formatRelative(script.updated_at) }}
-          </dd>
-        </div>
-        <div>
-          <dt>脚本 ID</dt>
-          <dd class="rail-id">
-            <code class="rail-mono" :title="script.id">{{ script.id }}</code>
-            <button
-              class="icon-btn rail-copy"
-              type="button"
-              title="复制脚本 ID"
-              aria-label="复制脚本 ID"
-              @click="copyScriptId"
-            >
-              <SignalIcon name="copy" :size="12" />
-            </button>
-          </dd>
-        </div>
       </dl>
+      <!-- Schema / 更新时间：从两行合并成一条卡片底注 -->
+      <div class="rail-foot">
+        <span class="rail-mono">v{{ script.schema_version }}</span>
+        <span class="rail-foot-sep" aria-hidden="true">·</span>
+        <span :title="formatDateTime(script.updated_at)">
+          更新 {{ formatRelative(script.updated_at) }}
+        </span>
+      </div>
     </section>
 
     <section class="rail-card">
@@ -352,6 +349,59 @@ async function copyScriptId(): Promise<void> {
   text-align: right;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 名称 / 来源两行：dd 内纵向两行，仍右对齐，和普通值行同一基线 */
+.rail-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  min-width: 0;
+}
+
+.rail-strong {
+  overflow: hidden;
+  color: var(--ink);
+  font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rail-idline {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+}
+
+.rail-idline .rail-mono {
+  overflow: hidden;
+  color: var(--muted-2);
+  font-size: 9.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rail-idline .rail-copy {
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+
+/* 卡片底注：Schema · 更新时间 */
+.rail-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 11px 8px;
+  border-top: 1px solid var(--line-soft);
+  color: var(--muted-2);
+  font-size: 10.5px;
+}
+
+.rail-foot-sep {
+  color: var(--line-2);
 }
 
 .rail-kv .rail-mono {

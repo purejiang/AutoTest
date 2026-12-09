@@ -8,7 +8,7 @@ import { collectUsedVariables, missingVariables } from '@/lib/scriptVars'
 
 import { describeFailureFlow } from './lib/failure'
 import { editRetry, resolveRetry, toggleRetry } from './lib/retry'
-import { NODE_TYPE_META, RERUN_SAFETY_OPTIONS } from './nodeDefaults'
+import { RERUN_SAFETY_OPTIONS } from './nodeDefaults'
 import ParamsEditor from './ParamsEditor.vue'
 import WhenEditor from './WhenEditor.vue'
 import HelpTip from '@/components/HelpTip.vue'
@@ -35,7 +35,6 @@ const emit = defineEmits<{
 }>()
 
 const advancedOpen = ref<string[]>([])
-const meta = computed(() => NODE_TYPE_META[props.node.type])
 const otherSteps = computed(() => props.steps.filter((step) => step.id !== props.node.id))
 
 // 当前节点 params/when 里用到、但脚本 variables 没声明的变量：运行时会原样保留，提前提示。
@@ -99,13 +98,20 @@ const paramsSectionTitle = computed(() => {
     case 'drag':
       return '手势参数'
     case 'sub_script':
-      return '子脚本参数'
+      return '子脚本'
     case 'screenshot':
       return '截图参数'
     default:
       return '动作参数'
   }
 })
+
+/** 子脚本节点的传参规则（原来铺在表单里的三段说明，收进标题旁 HelpTip）。 */
+const subScriptHelp = [
+  '子脚本只接收「变量覆盖」里显式传入的值，不会自动继承父脚本变量，也读不到根变量。',
+  '值可以写 {{父脚本变量}} 引用父脚本变量；留空表示不传，回退到子脚本自己的默认值。',
+  '本节点的重试/停顿/超时/失败策略作用于整段子脚本调用：重试会从子脚本第一步重跑；子脚本内部节点用自己的设置。',
+].join('\n')
 
 /** wait 节点自身的等待时长（sleep 的 ms / until 的 timeout_ms）；非 wait 返回 null。 */
 const waitDurationMs = computed<number | null>(() => {
@@ -195,10 +201,10 @@ function delayPlaceholder(defaultValue: number): string {
 <template>
   <div class="node-editor">
     <el-form class="node-editor-form" label-position="top" size="small" @submit.prevent>
-      <section class="form-sect">
-        <div class="sect-title">基本信息</div>
+      <section class="editor-section">
+        <div class="editor-section-title">基本信息</div>
         <div class="form-grid">
-          <el-form-item label="节点名称" class="full">
+          <el-form-item label="节点名称">
             <el-input
               class="node-name-input"
               :model-value="node.name"
@@ -207,12 +213,6 @@ function delayPlaceholder(defaultValue: number): string {
               aria-label="节点名称"
               @update:model-value="patch({ name: $event })"
             />
-          </el-form-item>
-          <el-form-item label="节点类型">
-            <div class="node-type-value">
-              <StatusTag :tone="meta.tone" mono>{{ meta.subtitle }}</StatusTag>
-              <span class="hint">{{ meta.label }}</span>
-            </div>
           </el-form-item>
           <el-form-item label="启用节点">
             <div class="row wrap node-enable-row">
@@ -238,12 +238,15 @@ function delayPlaceholder(defaultValue: number): string {
         </div>
       </section>
 
-      <section class="form-sect form-sect--cond">
+      <section class="editor-section form-sect--cond">
         <WhenEditor :model-value="node.when" @update:model-value="setWhen" />
       </section>
 
-      <section class="form-sect">
-        <div class="sect-title">{{ paramsSectionTitle }}</div>
+      <section class="editor-section">
+        <div class="editor-section-title">
+          {{ paramsSectionTitle }}
+          <HelpTip v-if="node.type === 'sub_script'" :text="subScriptHelp" />
+        </div>
         <ParamsEditor :type="node.type" :params="node.params" @change="patch({ params: $event })" />
         <Notice
           v-if="nodeMissingVariables.length > 0"
@@ -269,8 +272,8 @@ function delayPlaceholder(defaultValue: number): string {
         </Notice>
       </section>
 
-      <section class="form-sect">
-        <div class="sect-title">超时与重试</div>
+      <section class="editor-section">
+        <div class="editor-section-title">超时与重试</div>
         <div class="form-grid">
           <el-form-item>
             <template #label>
@@ -387,8 +390,8 @@ function delayPlaceholder(defaultValue: number): string {
         </div>
       </section>
 
-      <section class="form-sect">
-        <div class="sect-title">失败处理</div>
+      <section class="editor-section">
+        <div class="editor-section-title">失败处理</div>
         <div class="failure-flow" role="note" :title="flow.summary">
           <span class="failure-flow-arrow" aria-hidden="true">↳</span>
           <span>{{ flow.summary }}</span>
@@ -455,7 +458,7 @@ function delayPlaceholder(defaultValue: number): string {
         </div>
       </section>
 
-      <section class="form-sect form-sect--advanced">
+      <section class="editor-section form-sect--advanced">
         <el-collapse v-model="advancedOpen">
           <el-collapse-item name="advanced">
             <template #title>
@@ -517,13 +520,6 @@ function delayPlaceholder(defaultValue: number): string {
   color: var(--muted);
   font-size: 11px;
   line-height: 1.3;
-}
-
-.node-type-value {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-height: 30px;
 }
 
 .node-enable-row {

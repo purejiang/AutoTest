@@ -53,6 +53,7 @@ function mountForm(
     scriptScreenshotOnFail?: boolean
   } = {},
   type: NodeType = 'click',
+  extraStubs: Record<string, unknown> = {},
 ) {
   const { first, steps } = makeNodes(partial, type)
   return mount(NodeForm, {
@@ -82,6 +83,7 @@ function mountForm(
         HelpTip: true,
         ParamsEditor: true,
         WhenEditor: true,
+        ...extraStubs,
       },
     },
   })
@@ -167,5 +169,35 @@ describe('NodeForm 失败处理', () => {
     expect(shot.attributes('data-disabled')).toBe('true')
     expect(shot.attributes('data-on')).toBe('false')
     expect(wrapper.text()).toContain('脚本已关闭失败截图，此开关不生效')
+  })
+})
+
+describe('NodeForm 排版：分区与去重', () => {
+  it('节点类型不再作为表单字段重复出现（类型在面板头与左列表）', () => {
+    const labelStub = {
+      props: ['label'],
+      template: '<div class="fi" :data-label="label"><slot name="label" /><slot /></div>',
+    }
+    const wrapper = mountForm({}, {}, 'click', { 'el-form-item': labelStub })
+    const labels = wrapper.findAll('.fi').map((node) => node.attributes('data-label'))
+    expect(labels).toContain('节点名称')
+    expect(labels).toContain('启用节点')
+    expect(labels).toContain('描述')
+    expect(labels).not.toContain('节点类型')
+  })
+
+  it('子脚本的传参规则收进分区标题旁的 HelpTip，表单里只留一句可见规则', () => {
+    const helpStub = {
+      props: ['text'],
+      template: '<span class="help-tip" :data-text="text" />',
+    }
+    const wrapper = mountForm({}, {}, 'sub_script', { HelpTip: helpStub })
+
+    const help = wrapper
+      .findAll('.help-tip')
+      .map((node) => node.attributes('data-text') ?? '')
+      .join('\n')
+    expect(help).toContain('子脚本只接收')
+    expect(help).toContain('重试会从子脚本第一步重跑')
   })
 })

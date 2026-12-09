@@ -7,7 +7,7 @@ import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 
 import { describeApiError, validationErrorsOf } from '@/api/client'
 import { useStartRun } from '@/api/runs'
-import { exportScript, useScript, useUpdateScript, useValidateScriptData } from '@/api/scripts'
+import { exportScript, useScript, useScripts, useUpdateScript, useValidateScriptData } from '@/api/scripts'
 import { useRootVariables } from '@/api/variables'
 import { provideScriptVariables } from '@/composables/useScriptVariables'
 import {
@@ -47,6 +47,11 @@ const router = useRouter()
 const id = computed(() => String(route.params.id ?? ''))
 
 const scriptQuery = useScript(id)
+// 左列表里 sub_script 行显示被引用的脚本名（列表接口已由 vue-query 缓存）。
+const scriptListQuery = useScripts({ limit: 500 })
+const scriptNames = computed<Record<string, string>>(() =>
+  Object.fromEntries((scriptListQuery.data.value?.items ?? []).map((item) => [item.id, item.name])),
+)
 const updateMutation = useUpdateScript(id)
 const validateMutation = useValidateScriptData()
 
@@ -715,6 +720,16 @@ function jumpToPath(path: string): void {
         </div>
       </div>
       <div class="doc-actions">
+        <el-tooltip content="脚本设置（默认值 / 变量 / 采集）" placement="bottom">
+          <button
+            class="icon-btn"
+            type="button"
+            aria-label="脚本设置"
+            @click="settingsDrawerOpen = true"
+          >
+            <SignalIcon name="settings" :size="16" />
+          </button>
+        </el-tooltip>
         <el-button size="small" @click="jsonOpen = true">
           <span class="btn-with-icon"><SignalIcon name="code" :size="14" />JSON</span>
         </el-button>
@@ -820,6 +835,7 @@ function jumpToPath(path: string): void {
         :steps="draft.steps"
         :selected-id="selectedId"
         :issues="stepIssues"
+        :script-names="scriptNames"
         @select="selectedId = $event"
         @add="addNode"
         @add-preset="addClearDataNode"
@@ -870,7 +886,7 @@ function jumpToPath(path: string): void {
             title="保存脚本（⌘S / Ctrl+S）"
             @click="handleSave"
           >
-            保存节点
+            保存
           </el-button>
         </div>
       </section>
@@ -1063,7 +1079,8 @@ function jumpToPath(path: string): void {
   gap: 8px;
   flex: none;
   height: 42px;
-  padding: 0 14px;
+  /* 与 .editor-section 的 16px 对齐：标题、字段、底部按钮左边缘在同一条竖线上 */
+  padding: 0 16px;
   border-bottom: 1px solid var(--line);
   background: var(--panel);
 }
@@ -1097,7 +1114,7 @@ function jumpToPath(path: string): void {
   align-items: center;
   gap: 8px;
   flex: none;
-  padding: 10px 14px;
+  padding: 10px 16px;
   border-top: 1px solid var(--line);
   background: var(--panel);
 }

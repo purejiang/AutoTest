@@ -226,26 +226,38 @@
   padding: 0;
 }
 
-/* 节点表单分区：mockup 的 form-sect（基本信息 / 执行条件 / 动作参数 / 超时与重试 / 失败处理） */
+/* 脚本设置抽屉：分区自己带 16px 内边距，抽屉体不再套一层 20px */
+.settings-drawer .el-drawer__body {
+  padding: 0;
+}
+
+/* 编辑器分区（节点表单 / 脚本设置共用）：横向 16px 与面板头、底部操作对齐。
+   之前节点表单 18px、设置表单另一套 11.5px 标题，导致同一页两套排版。 */
+.editor-section,
 .form-sect {
-  padding: 14px 18px;
+  padding: 14px 16px;
   border-bottom: 1px solid var(--line-soft);
 }
 
+.editor-section:last-of-type,
 .form-sect:last-of-type {
   border-bottom: 0;
 }
 
-.sect-title {
+/* 分区标题：唯一一套。信息层级靠字号（12px）和颜色（ink-2），不再靠大写字母间距。 */
+.editor-section-title {
   display: flex;
   align-items: center;
-  gap: 7px;
-  margin-bottom: 10px;
-  color: var(--muted-2);
-  font-size: 10.5px;
+  gap: 6px;
+  margin: 0 0 10px;
+  color: var(--ink-2);
+  font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
+  letter-spacing: 0;
+}
+
+.editor-section-title .hint {
+  font-weight: 400;
 }
 
 .form-sect--advanced {
@@ -301,25 +313,6 @@
 
 .form-grid .full {
   grid-column: 1 / -1;
-}
-
-.section-label {
-  grid-column: 1 / -1;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 6px 0 8px;
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
-  color: var(--ink);
-  font-size: 11.5px;
-  font-weight: 650;
-}
-
-.section-label:first-child {
-  margin-top: 0;
-  padding-top: 0;
-  border-top: 0;
 }
 
 .json-editor-host {

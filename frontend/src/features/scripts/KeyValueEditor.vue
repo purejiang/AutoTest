@@ -226,9 +226,10 @@ function addKey(): void {
   align-items: center;
   gap: 6px;
 }
+/* 名称列固定 108px：抽屉 520px 时把宽度让给值和「必填」，不再按百分比挤压 */
 .kv-row .el-input:first-child,
 .kv-preset-key {
-  width: 35%;
+  width: 108px;
   flex: none;
 }
 
