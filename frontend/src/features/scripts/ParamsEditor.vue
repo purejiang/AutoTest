@@ -22,7 +22,8 @@ const emit = defineEmits<{ change: [params: Record<string, unknown>] }>()
 
 // 12 类节点 params 的字段差异很大；这里用宽松对象读取，字段级仍由后端 schema 校验。
 const p = computed(() => props.params as Record<string, any>)
-const scriptsQuery = useScripts({ limit: 200 })
+// 子脚本候选：后端单次上限 500（MAX_LIMIT）；超过时靠 el-select 自带的过滤输入缩小范围。
+const scriptsQuery = useScripts({ limit: 500 })
 const childScriptQuery = useScript(
   computed(() => (props.type === 'sub_script' ? String(p.value.script_id || '') : '')),
 )

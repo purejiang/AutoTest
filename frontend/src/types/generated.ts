@@ -1130,7 +1130,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Scripts */
+        /**
+         * List Scripts
+         * @description 脚本列表：source/result/sort 与 query 一样在服务端、分页之前生效（契约 §7.2）。
+         */
         get: operations["list_scripts_api_scripts_get"];
         put?: never;
         /** Create Script */
@@ -1155,6 +1158,26 @@ export interface paths {
          * @description 批量删除脚本：去重、空列表 400、单条失败不影响其他条。
          */
         post: operations["bulk_delete_scripts_api_scripts_bulk_delete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/scripts/facets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Script Facets
+         * @description 筛选 chip 的计数：每个维度在「其他筛选生效、不限本维度」的集合上计数。
+         */
+        get: operations["script_facets_api_scripts_facets_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2049,6 +2072,27 @@ export interface components {
              */
             notes: string;
         };
+        /**
+         * ScriptFacetsOut
+         * @description GET /api/scripts/facets：各筛选维度的计数（每个维度在「其他筛选生效」的集合上数）。
+         */
+        ScriptFacetsOut: {
+            /** Results */
+            results?: {
+                [key: string]: number;
+            };
+            /** Sources */
+            sources?: {
+                [key: string]: number;
+            };
+            /**
+             * Total
+             * @default 0
+             */
+            total: number;
+        } & {
+            [key: string]: unknown;
+        };
         /** ScriptListOut */
         ScriptListOut: {
             /** Items */
@@ -2102,8 +2146,18 @@ export interface components {
              * @default 0
              */
             step_count: number;
+            /**
+             * Sub Script Count
+             * @default 0
+             */
+            sub_script_count: number;
             /** Updated At */
             updated_at?: string | null;
+            /**
+             * Variable Count
+             * @default 0
+             */
+            variable_count: number;
         } & {
             [key: string]: unknown;
         };
@@ -2171,8 +2225,18 @@ export interface components {
              * @default 0
              */
             step_count: number;
+            /**
+             * Sub Script Count
+             * @default 0
+             */
+            sub_script_count: number;
             /** Updated At */
             updated_at?: string | null;
+            /**
+             * Variable Count
+             * @default 0
+             */
+            variable_count: number;
         } & {
             [key: string]: unknown;
         };
@@ -4777,6 +4841,9 @@ export interface operations {
             query?: {
                 query?: string | null;
                 origin_recording_id?: string | null;
+                source?: string | null;
+                result?: string | null;
+                sort?: string;
                 limit?: number;
                 offset?: number;
             };
@@ -4863,6 +4930,40 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    script_facets_api_scripts_facets_get: {
+        parameters: {
+            query?: {
+                query?: string | null;
+                origin_recording_id?: string | null;
+                source?: string | null;
+                result?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScriptFacetsOut"];
                 };
             };
             /** @description Validation Error */

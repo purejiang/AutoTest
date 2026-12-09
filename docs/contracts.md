@@ -422,7 +422,8 @@ POST /api/devices/{serial}/mirror/diag：浏览器每 5s 上报一条诊断采�
 > 录制挂钩：serial 有活跃录制时注入动作必须经 `app.recorder.hooks` 留痕（on_before_pointer→注入→on_action）。
 
 ### 7.2 脚本（be-core）
-GET /api/scripts?query=&origin_recording_id=&limit=&offset=；POST /api/scripts；GET/PUT/DELETE /api/scripts/{id}；
+GET /api/scripts?query=&origin_recording_id=&source=&result=&sort=&limit=&offset=；
+GET /api/scripts/facets?query=&origin_recording_id=&source=&result=；POST /api/scripts；GET/PUT/DELETE /api/scripts/{id}；
 POST /api/scripts/{id}/duplicate；POST /api/scripts/validate {data}；
 GET /api/scripts/trash?limit=&offset=；POST /api/scripts/{id}/restore；DELETE /api/scripts/{id}/purge；
 POST /api/scripts/trash/empty；
@@ -437,6 +438,22 @@ details.missing_sub_scripts 列出引用节点，不创建 Run。
 - 脚本资源带 `source`（四值，见 §2.1）与 `origin_recording_id`（nullable）。
 - `origin_recording_id` 过滤（v0.2.8 录制拆分）：只返回该次录制生成的脚本，在分页前过滤；
   与 `query` 叠加。同一录制可生成多份脚本，录制页按它展示「已生成脚本」。
+- **服务端筛选 / 排序（v0.4.0，全部在分页之前生效，`total` 为命中总数）**：
+  - `source=manual|mirror|physical|imported|restored`：脚本来源；
+  - `result=success|partial|failed|draft`：脚本**最近一次运行**的结果桶，口径以 `app/run_status.py`
+    为单一来源：`success`=`succeeded`；`partial`=`partial`；`failed`=`failed|aborted|stopped|interrupted`；
+    `draft`=从未运行（无 `last_run`）；活跃态（`queued|running|paused|stopping`）不进任何桶，只在不过滤时出现；
+  - `sort=updated_desc（默认，= 历史 updated_at→created_at→id 倒序）|updated_asc|name（大小写不敏感）|last_run_desc`
+    （最近运行越新越靠前，从未运行的排最后）；同值按 id 稳定排序；
+  - 未知 `source/result/sort` → 400 INVALID_ARGUMENT（details.expected 列出合法值）。
+- `GET /api/scripts/facets` → `{total, results:{success,partial,failed,draft}, sources:{manual,mirror,physical,
+  imported,restored}}`：筛选 chip 的计数。**每个维度在「其他筛选都生效、唯独不限本维度」的集合上计数**
+  （标准 faceted search），所以 chip 上的数字就是点下去列表会返回的条数；`query`/`origin_recording_id`
+  不是维度，对所有计数生效；`total` = 全部筛选同时生效的条数。不受 `sort/limit/offset` 影响。
+- 脚本资源 **additive** 摘要字段 `variable_count`（`data.variables` 键数）、`sub_script_count`
+  （`sub_script` 节点数，含禁用节点）：列表 / 选择器展示「N 变量 · 子脚本 M」时不必读完整 `data`。
+- 脚本文件解析结果在进程内按 `(mtime_ns, size)` 缓存：手改 / 外部工具改写文件后立刻可见，
+  写入、删除、恢复走服务层时自动失效；解析失败的文件不缓存（跳过 + 告警，语义不变）。
 - 脚本资源新增 **additive** 字段 `last_run`：当前脚本最新一条 Run 的摘要
   `{id,status,started_at,ended_at,created_at,device_serial,error,summary}` 或 `null`；
   list/get/update 返回（新建/复制/导入为 `null`）。列表按当前页 script_ids 用一次窗口查询

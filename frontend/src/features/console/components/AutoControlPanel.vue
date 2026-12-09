@@ -5,7 +5,7 @@ import { computed, ref, watch } from 'vue'
 
 import { get } from '@/api/client'
 import { useRuns } from '@/api/runs'
-import { useScript, useScripts } from '@/api/scripts'
+import { useScript } from '@/api/scripts'
 import type { Script } from '@/types/api'
 import { formatRelative, runStatusMeta } from '@/lib/format'
 import StatusTag from '@/components/StatusTag.vue'
@@ -58,24 +58,13 @@ const paramGaps = ref<QueueParamGap[]>([])
 const resolvingParams = ref(false)
 const missingParamCount = computed(() => paramGaps.value.length)
 
-// 列表接口带 data，可一次建 map；超过 500 条或恢复队列里的老脚本再用单条 GET 兜底。
-const scriptsQuery = useScripts({ limit: 500, offset: 0 })
-
+// 参数预检只需要「队列里那几个脚本」的完整 data：按 scriptId 逐个取详情，
+// 不再一次拉几百个脚本的列表（脚本多了之后那是控制台最重的一条请求）。
 async function loadScriptMap(): Promise<Map<string, Script | null>> {
-  if (!scriptsQuery.data.value && typeof scriptsQuery.refetch === 'function') {
-    try {
-      await scriptsQuery.refetch()
-    } catch {
-      // 列表失败时退回逐条拉取（下面会处理）
-    }
-  }
   const map = new Map<string, Script | null>()
-  for (const item of scriptsQuery.data.value?.items ?? []) map.set(item.id, item)
-  const unknownIds = [...new Set(queue.items.map((item) => item.scriptId))].filter(
-    (id) => !map.has(id),
-  )
+  const ids = [...new Set(queue.items.map((item) => item.scriptId))]
   await Promise.all(
-    unknownIds.map(async (id) => {
+    ids.map(async (id) => {
       try {
         map.set(id, await get<Script>(`/scripts/${encodeURIComponent(id)}`))
       } catch {

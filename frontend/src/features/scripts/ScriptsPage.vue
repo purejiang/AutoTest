@@ -16,13 +16,14 @@ import {
   useDeleteScript,
   useDuplicateScript,
   useImportScript,
+  useScriptFacets,
   useScripts,
   useScriptTrash,
 } from '@/api/scripts'
 import { safeParseJson } from '@/lib/format'
 import { notifyBulkDeleteResult } from '@/lib/bulk'
 import { useRunQueueStore } from '@/stores/runQueue'
-import type { Recording, Script } from '@/types/api'
+import type { Recording, Script, ScriptSort } from '@/types/api'
 import AppTabs from '@/components/AppTabs.vue'
 import type { AppTabItem } from '@/components/appTabs'
 import Notice from '@/components/Notice.vue'
@@ -34,12 +35,12 @@ import {
   averageDurationsByScript,
   averageStepCount,
   countRunsToday,
-  filterScriptsByRunResult,
-  filterScriptsBySource,
+  facetResultCounts,
+  facetSourceCounts,
   findSubScriptReferenceHint,
   runPassRate,
-  runResultCounts,
   SCRIPT_RUN_RESULT_FILTERS,
+  SCRIPT_SORT_OPTIONS,
   SCRIPT_SOURCE_FILTERS,
   type RunDurationSample,
   type ScriptRunResultFilter,
@@ -87,11 +88,32 @@ const updateSearch = useDebounceFn((value: string) => {
   page.value = 1
 }, 250)
 
-// tab 数量来自接口 total：脚本用 limit 1 单独取总数，不受当前搜索/分页影响。
+// ---------------------------------------------------------------- 筛选（服务端，分页之前生效）
+const resultFilter = ref<ScriptRunResultFilter>('all')
+const sourceFilter = ref<ScriptSourceFilter>('all')
+const sort = ref<ScriptSort>('updated_desc')
+
+// 列表与 facets 共用同一组筛选；「全部」不下发参数（后端默认不过滤）。
+const listFilters = computed(() => ({
+  query: search.value,
+  source: sourceFilter.value === 'all' ? undefined : sourceFilter.value,
+  result: resultFilter.value === 'all' ? undefined : resultFilter.value,
+}))
+
+// tab 数量来自接口 total：脚本用 limit 1 单独取总数，不受当前搜索/筛选/分页影响。
 const scriptsCountQuery = useScripts(computed(() => ({ limit: 1 })))
 const scriptsQuery = useScripts(
-  computed(() => ({ query: search.value, limit: PAGE_SIZE, offset: (page.value - 1) * PAGE_SIZE })),
+  computed(() => ({
+    ...listFilters.value,
+    sort: sort.value,
+    limit: PAGE_SIZE,
+    offset: (page.value - 1) * PAGE_SIZE,
+  })),
 )
+// chips / 来源下拉的计数：每个维度在「其他筛选生效」的集合上数，所以数字就是点下去的条数。
+const facetsQuery = useScriptFacets(listFilters)
+const resultCounts = computed(() => facetResultCounts(facetsQuery.data.value))
+const sourceCounts = computed(() => facetSourceCounts(facetsQuery.data.value))
 const runsCountQuery = useRuns(computed(() => ({ limit: 1 })), { refetchInterval: false })
 // 页头「今日运行 / 通过率」与平均耗时的数据源：最近 200 条运行（后端没有统计接口）。
 const recentRunsQuery = useRuns(computed(() => ({ limit: 200 })), { refetchInterval: false })
@@ -141,26 +163,21 @@ const headerMeta = computed(() => {
   return `${scriptTotal.value} 个脚本 · 今日运行 ${todayRunCount.value} 次 · 平均 ${pageAverageSteps.value} 步/次`
 })
 
-// ---------------------------------------------------------------- 筛选（均仅当前页）
-const resultFilter = ref<ScriptRunResultFilter>('all')
-const sourceFilter = ref<ScriptSourceFilter>('all')
-
-const resultCounts = computed(() => runResultCounts(scripts.value))
-const pageScripts = computed(() => filterScriptsBySource(scripts.value, sourceFilter.value))
-const visibleScripts = computed(() =>
-  filterScriptsByRunResult(pageScripts.value, resultFilter.value),
-)
+// ---------------------------------------------------------------- 筛选交互
+// 筛选值变化 = 换了一组结果：回第 1 页并清掉勾选（勾选只对当前可见行有意义）。
+watch([sourceFilter, resultFilter, sort], () => {
+  page.value = 1
+  clearSelection()
+})
 
 function setResultFilter(value: ScriptRunResultFilter): void {
   if (resultFilter.value === value) return
   resultFilter.value = value
-  clearSelection()
 }
 
 function setSourceFilter(value: ScriptSourceFilter): void {
   if (sourceFilter.value === value) return
   sourceFilter.value = value
-  clearSelection()
 }
 
 const hasActiveFilter = computed(
@@ -173,15 +190,16 @@ function clearFilters(): void {
   page.value = 1
   resultFilter.value = 'all'
   sourceFilter.value = 'all'
+  sort.value = 'updated_desc'
   clearSelection()
 }
 
 // ---------------------------------------------------------------- 多选
 const selectedIds = ref<string[]>([])
-const visibleIds = computed(() => visibleScripts.value.map((script) => script.id))
+const visibleIds = computed(() => scripts.value.map((script) => script.id))
 // 按「勾选顺序」批量操作：selectedIds 本身就是勾选先后顺序（toggleSelection 追加到末尾），
 // 直接 filter 会被重排成列表顺序，用户按顺序勾选后入队顺序就乱了。
-const selectedScripts = computed(() => orderedSelection(selectedIds.value, visibleScripts.value))
+const selectedScripts = computed(() => orderedSelection(selectedIds.value, scripts.value))
 
 function clearSelection(): void {
   selectedIds.value = []
@@ -605,22 +623,35 @@ async function handleImportFile(event: Event): Promise<void> {
             <span class="filter-chip-count">{{ resultCounts[option.value] }}</span>
           </button>
         </div>
-        <span class="hint chip-scope-hint">结果筛选仅作用于当前页</span>
         <span class="spacer" />
-        <el-popover placement="bottom-end" :width="200" trigger="click">
+        <el-select
+          v-model="sort"
+          class="scripts-sort"
+          size="small"
+          aria-label="脚本排序"
+          title="排序"
+        >
+          <el-option
+            v-for="option in SCRIPT_SORT_OPTIONS"
+            :key="option.value"
+            :value="option.value"
+            :label="option.label"
+          />
+        </el-select>
+        <el-popover placement="bottom-end" :width="208" trigger="click">
           <template #reference>
             <button
               class="icon-btn bordered"
               :class="{ on: sourceFilter !== 'all' }"
               type="button"
-              title="筛选来源（仅当前页）"
+              title="筛选来源"
               aria-label="筛选来源"
             >
               <SignalIcon name="filter" :size="15" />
             </button>
           </template>
           <div class="filter-popover">
-            <div class="filter-popover-title">来源（仅当前页）</div>
+            <div class="filter-popover-title">来源</div>
             <button
               v-for="option in SCRIPT_SOURCE_FILTERS"
               :key="option.value"
@@ -628,7 +659,8 @@ async function handleImportFile(event: Event): Promise<void> {
               :class="['filter-option', { active: sourceFilter === option.value }]"
               @click="setSourceFilter(option.value)"
             >
-              {{ option.label }}
+              <span>{{ option.label }}</span>
+              <span class="filter-option-count">{{ sourceCounts[option.value] }}</span>
             </button>
           </div>
         </el-popover>
@@ -642,7 +674,7 @@ async function handleImportFile(event: Event): Promise<void> {
       </Notice>
 
       <ScriptsTable
-        :scripts="visibleScripts"
+        :scripts="scripts"
         :loading="scriptsQuery.isLoading.value"
         :selected-ids="selectedIds"
         :average-durations="averageDurations"
@@ -814,9 +846,33 @@ async function handleImportFile(event: Event): Promise<void> {
   font-size: 10px;
 }
 
-.chip-scope-hint {
-  margin-left: 6px;
-  white-space: nowrap;
+.scripts-sort {
+  width: 112px;
+  flex: none;
+}
+
+.filter-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.filter-option-count {
+  color: var(--muted-2);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
 }
 
 .trash-entry {
@@ -853,22 +909,6 @@ async function handleImportFile(event: Event): Promise<void> {
   font-weight: 600;
 }
 
-.filter-option {
-  display: flex;
-  align-items: center;
-  width: 100%;
-  height: 28px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--muted);
-  font-family: inherit;
-  font-size: 12px;
-  text-align: left;
-  cursor: pointer;
-}
-
 .filter-option:hover {
   background: var(--surface-2);
   color: var(--ink);
@@ -891,11 +931,5 @@ async function handleImportFile(event: Event): Promise<void> {
 .sub-script-hint .signal-ic {
   flex: none;
   color: var(--amber);
-}
-
-@media (max-width: 1180px) {
-  .chip-scope-hint {
-    display: none;
-  }
 }
 </style>

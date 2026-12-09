@@ -7,7 +7,9 @@
   `migrate_db_scripts_to_files()` 一次性迁移；
 - 写文件用「临时文件 + os.replace」原子替换；脚本 JSON 的唯一格式仍由 `app.schemas.ScriptData`
   定义，写入前一律 `schemas.validate_script()`（id 唯一、goto 目标等），失败抛 VALIDATION_ERROR；
-- 文件名只允许 `[A-Za-z0-9_-]{1,64}`（防路径穿越）。
+- 文件名只允许 `[A-Za-z0-9_-]{1,64}`（防路径穿越）；
+- 已解析的记录按 (mtime_ns, size) 进程内缓存（见「记录缓存」），脚本多了之后列表/引用检查/预检
+  不必每次全量读盘解析。
 """
 
 from __future__ import annotations
@@ -29,10 +31,16 @@ from ..android.resource_id import normalize_target_resource_ids
 from ..errors import ApiError, not_found
 from ..logs import logger
 from ..models import Recording, Run, Script, now_iso
+from ..run_status import RUN_RESULT_FILTERS, run_result_bucket, valid_run_result_filter
 
 MAX_LIMIT = 500
 _SUFFIX = ".json"
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+# 脚本来源（契约 §2.1）与列表排序键；请求参数不在其中 → INVALID_ARGUMENT。
+SCRIPT_SOURCES: tuple[str, ...] = ("manual", "mirror", "physical", "imported", "restored")
+SCRIPT_SORTS: tuple[str, ...] = ("updated_desc", "updated_asc", "name", "last_run_desc")
+# SQLite 对 IN (...) 的绑定变量数有上限（旧版默认 999），按最保守值分批取 last_run。
+_LAST_RUN_CHUNK = 400
 
 # ---------------------------------------------------------------- 回收站
 # 软删除 = 把脚本文件移动到 <scripts_dir>/.trash/<id>.json，记录 _deleted_at；
@@ -51,7 +59,40 @@ def _script_path(script_id: str) -> Path:
     return config.scripts_dir() / f"{sid}{_SUFFIX}"
 
 
+# ---------------------------------------------------------------- 记录缓存
+# 脚本是文件：列表、子脚本引用检查、运行预检每次都要读全部脚本。脚本涨到几百上千个、
+# 单个几十 KB 之后，「每次请求全量读盘 + json.loads」会变成列表接口最贵的一步。
+# 这里按 (mtime_ns, size) 缓存已解析并规范化的记录：没改过的文件只付一次 stat() 的代价；
+# 写入/删除/恢复后 mtime 或 size 必然变化，自然失效，不需要显式清理；解析失败的文件
+# 不缓存（保持「跳过 + 告警」语义）。
+#
+# 缓存里的 dict 只在模块内部**只读共享**（_records/_read_record 的调用方不得修改）；
+# 对外可修改的副本一律走 read_record()（深拷贝）。
+_RECORD_CACHE: dict[str, tuple[int, int, dict[str, Any]]] = {}
+
+
+def forget_record_cache() -> None:
+    """清空记录缓存。测试/工具绕过本模块直接改写脚本文件、且文件时间戳粒度不可靠时调用。"""
+    _RECORD_CACHE.clear()
+
+
+def _file_key(path: Path) -> tuple[int, int] | None:
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return stat.st_mtime_ns, stat.st_size
+
+
 def _read_record(path: Path) -> dict[str, Any] | None:
+    """读取并解析一个脚本文件；返回的 dict 由缓存共享，调用方不得修改（要改请用 read_record）。"""
+    key = _file_key(path)
+    if key is None:
+        _RECORD_CACHE.pop(str(path), None)
+        return None
+    cached = _RECORD_CACHE.get(str(path))
+    if cached is not None and cached[0] == key[0] and cached[1] == key[1]:
+        return cached[2]
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -63,6 +104,7 @@ def _read_record(path: Path) -> dict[str, Any] | None:
     # 读取时规范化旧脚本的完整 resource-id（宿主包前缀不进入元素身份）。
     # 不立刻回写文件；用户下次保存时自然落盘为本地 ID。
     normalize_target_resource_ids(raw.get("data"))
+    _RECORD_CACHE[str(path)] = (key[0], key[1], raw)
     return raw
 
 
@@ -106,6 +148,9 @@ def _record_to_dict(record: dict[str, Any], last_run: dict[str, Any] | None = No
         "schema_version": int(record.get("schema_version") or 1),
         "data": data,
         "step_count": step_count(data),
+        # 列表摘要：让列表/选择器 UI 不必读完整 data 就能显示「N 变量 · 子脚本 M」。
+        "variable_count": variable_count(data),
+        "sub_script_count": sub_script_count(data),
         "created_at": record.get("created_at"),
         "updated_at": record.get("updated_at"),
         "last_run": last_run,
@@ -205,11 +250,12 @@ def list_trash(session: Session, limit: int = 50, offset: int = 0) -> dict[str, 
 
 
 def read_record(script_id: str) -> dict[str, Any]:
+    """脚本记录的**可修改副本**（深拷贝）；不存在 -> NOT_FOUND。只读场景走 _records()/_read_record()。"""
     path = _script_path(script_id)
     record = _read_record(path) if path.exists() else None
     if record is None:
         raise not_found("script", script_id)
-    return record
+    return copy.deepcopy(record)
 
 
 def read_script_data(script_id: str) -> dict[str, Any]:
@@ -236,6 +282,22 @@ def step_count(data: Any) -> int:
         return 0
     steps = data.get("steps")
     return len(steps) if isinstance(steps, list) else 0
+
+
+def variable_count(data: Any) -> int:
+    if not isinstance(data, dict):
+        return 0
+    variables = data.get("variables")
+    return len(variables) if isinstance(variables, dict) else 0
+
+
+def sub_script_count(data: Any) -> int:
+    if not isinstance(data, dict):
+        return 0
+    steps = data.get("steps")
+    if not isinstance(steps, list):
+        return 0
+    return sum(1 for step in steps if isinstance(step, dict) and step.get("type") == "sub_script")
 
 
 def known_script_ids(session: Session | None = None) -> set[str]:
@@ -276,10 +338,17 @@ def _last_run_payload(row: Any) -> dict[str, Any]:
 
 
 def _last_runs(session: Session, script_ids: list[str]) -> dict[str, dict[str, Any]]:
-    """一次查询取多个脚本的最新 Run，避免列表 N+1。"""
+    """一次查询取多个脚本的最新 Run，避免列表 N+1；超过绑定变量上限时分批再合并。"""
     ids = [str(script_id) for script_id in script_ids if script_id]
     if not ids:
         return {}
+    found: dict[str, dict[str, Any]] = {}
+    for start in range(0, len(ids), _LAST_RUN_CHUNK):
+        found.update(_last_runs_chunk(session, ids[start : start + _LAST_RUN_CHUNK]))
+    return found
+
+
+def _last_runs_chunk(session: Session, ids: list[str]) -> dict[str, dict[str, Any]]:
     ranked = (
         select(
             Run.id,
@@ -348,43 +417,183 @@ def _new_id() -> str:
 
 
 # ---------------------------------------------------------------- 查询
+def _check_list_args(*, source: str | None, result: str | None, sort: str | None) -> None:
+    if source is not None and source not in SCRIPT_SOURCES:
+        raise ApiError(
+            "INVALID_ARGUMENT",
+            f"unknown script source filter: {source}",
+            {"source": source, "expected": list(SCRIPT_SOURCES)},
+        )
+    if not valid_run_result_filter(result):
+        raise ApiError(
+            "INVALID_ARGUMENT",
+            f"unknown script result filter: {result}",
+            {"result": result, "expected": list(RUN_RESULT_FILTERS)},
+        )
+    if sort is not None and sort not in SCRIPT_SORTS:
+        raise ApiError(
+            "INVALID_ARGUMENT",
+            f"unknown script sort: {sort}",
+            {"sort": sort, "expected": list(SCRIPT_SORTS)},
+        )
+
+
+def _record_source(record: dict[str, Any]) -> str:
+    return str(record.get("source") or "manual")
+
+
+def _filter_records(
+    records: list[dict[str, Any]],
+    *,
+    query: str | None = None,
+    origin_recording_id: str | None = None,
+    source: str | None = None,
+) -> list[dict[str, Any]]:
+    """不依赖运行记录的过滤（搜索 name/notes、来源录制、来源），全部在分页之前生效。"""
+    origin = str(origin_recording_id or "").strip()
+    text = (query or "").strip().casefold()
+    picked: list[dict[str, Any]] = []
+    for record in records:
+        if origin and str(record.get("origin_recording_id") or "") != origin:
+            continue
+        if source and _record_source(record) != source:
+            continue
+        if text and (
+            text not in str(record.get("name") or "").casefold()
+            and text not in str(record.get("notes") or "").casefold()
+        ):
+            continue
+        picked.append(record)
+    return picked
+
+
+def _result_bucket(last_run: dict[str, Any] | None) -> str | None:
+    """最近一次运行（或从未运行）归到的结果桶。"""
+    return run_result_bucket(last_run.get("status") if last_run else None)
+
+
+def _matches_result(last_run: dict[str, Any] | None, result: str | None) -> bool:
+    if result is None:
+        return True
+    return _result_bucket(last_run) == result
+
+
+def _sort_records(
+    records: list[dict[str, Any]],
+    last_runs: dict[str, dict[str, Any]],
+    sort: str,
+) -> list[dict[str, Any]]:
+    """稳定排序；updated_desc 是默认且与历史顺序一致（updated_at → created_at → id）。"""
+    if sort == "name":
+        return sorted(
+            records,
+            key=lambda record: (
+                str(record.get("name") or "").casefold(),
+                str(record.get("id") or ""),
+            ),
+        )
+    if sort == "updated_asc":
+        return sorted(records, key=_record_sort_key)
+    if sort == "last_run_desc":
+        # 最近运行越新越靠前；从未运行的排最后（started_at 缺失时退回 created_at）。
+        def key(record: dict[str, Any]) -> tuple[int, str]:
+            run = last_runs.get(str(record.get("id"))) or {}
+            stamp = str(run.get("started_at") or run.get("created_at") or "")
+            return (1 if stamp else 0, stamp)
+
+        return sorted(records, key=key, reverse=True)
+    return sorted(records, key=_record_sort_key, reverse=True)
+
+
 def list_scripts(
     session: Session,
     query: str | None = None,
     limit: int = 50,
     offset: int = 0,
     origin_recording_id: str | None = None,
+    *,
+    source: str | None = None,
+    result: str | None = None,
+    sort: str = "updated_desc",
 ) -> dict[str, Any]:
-    """GET /api/scripts：name/notes 模糊匹配，items 带 step_count，total 为命中总数。
+    """GET /api/scripts：服务端过滤 + 排序后再分页，total 为命中总数。
 
-    origin_recording_id：只看某次录制生成的脚本（同一录制可多次生成多个脚本）。
+    - query：name/notes 模糊匹配；origin_recording_id：只看某次录制生成的脚本；
+    - source：脚本来源；result：最近一次运行的结果桶（run_status 口径）；
+    - sort：updated_desc（默认）/ updated_asc / name / last_run_desc。
+    items 带 step_count / variable_count / sub_script_count 与 last_run（只给当前页）。
     """
     limit = max(1, min(int(limit), MAX_LIMIT))
     offset = max(0, int(offset))
-    text = (query or "").strip().casefold()
-    records = _records()
-    origin = str(origin_recording_id or "").strip()
-    if origin:
-        records = [
-            record for record in records if str(record.get("origin_recording_id") or "") == origin
-        ]
-    if text:
+    _check_list_args(source=source, result=result, sort=sort)
+    records = _filter_records(
+        _records(),
+        query=query,
+        origin_recording_id=origin_recording_id,
+        source=source,
+    )
+    # 结果筛选 / 按最近运行排序都需要「全部命中」的 last_run；其余情况只给当前页取。
+    needs_all_runs = result is not None or sort == "last_run_desc"
+    last_runs = _last_runs(session, [str(r["id"]) for r in records]) if needs_all_runs else {}
+    if result is not None:
         records = [
             record
             for record in records
-            if text in str(record.get("name") or "").casefold()
-            or text in str(record.get("notes") or "").casefold()
+            if _matches_result(last_runs.get(str(record["id"])), result)
         ]
-    records.sort(key=_record_sort_key, reverse=True)
+    records = _sort_records(records, last_runs, sort)
     total = len(records)
     page = records[offset : offset + limit]
-    last_runs = _last_runs(session, [str(record["id"]) for record in page])
+    if not needs_all_runs:
+        last_runs = _last_runs(session, [str(record["id"]) for record in page])
     return {
         "items": [
             _record_to_dict(record, last_runs.get(str(record["id"])))
             for record in page
         ],
         "total": total,
+    }
+
+
+def script_facets(
+    session: Session,
+    query: str | None = None,
+    origin_recording_id: str | None = None,
+    *,
+    source: str | None = None,
+    result: str | None = None,
+) -> dict[str, Any]:
+    """GET /api/scripts/facets：各筛选维度的计数（标准 faceted search）。
+
+    每个维度在「其他筛选都生效、唯独不限定本维度」的集合上计数，所以 chip 上的数字
+    就是点下去会得到的条数；query / origin_recording_id 不是维度，对所有计数都生效。
+    返回 {total, results:{success,partial,failed,draft}, sources:{manual,…}}。
+    """
+    _check_list_args(source=source, result=result, sort=None)
+    base = _filter_records(_records(), query=query, origin_recording_id=origin_recording_id)
+    last_runs = _last_runs(session, [str(record["id"]) for record in base]) if base else {}
+
+    def pick(*, only_source: str | None, only_result: str | None) -> list[dict[str, Any]]:
+        return [
+            record
+            for record in base
+            if (only_source is None or _record_source(record) == only_source)
+            and _matches_result(last_runs.get(str(record["id"])), only_result)
+        ]
+
+    results = {bucket: 0 for bucket in RUN_RESULT_FILTERS}
+    for record in pick(only_source=source, only_result=None):
+        bucket = _result_bucket(last_runs.get(str(record["id"])))
+        if bucket:
+            results[bucket] += 1
+    sources = {name: 0 for name in SCRIPT_SOURCES}
+    for record in pick(only_source=None, only_result=result):
+        name = _record_source(record)
+        sources[name] = sources.get(name, 0) + 1
+    return {
+        "total": len(pick(only_source=source, only_result=result)),
+        "results": results,
+        "sources": sources,
     }
 
 
@@ -838,11 +1047,14 @@ def migrate_db_scripts_to_files() -> int:
 
 __all__ = [
     "MAX_LIMIT",
+    "SCRIPT_SOURCES",
+    "SCRIPT_SORTS",
     "create_script",
     "create_script_record",
     "delete_script",
     "duplicate_script",
     "export_script",
+    "forget_record_cache",
     "get_script",
     "import_script",
     "known_script_ids",
@@ -850,8 +1062,11 @@ __all__ = [
     "migrate_db_scripts_to_files",
     "read_record",
     "read_script_data",
+    "script_facets",
     "script_names",
     "step_count",
+    "sub_script_count",
     "update_script",
     "validate_data",
+    "variable_count",
 ]

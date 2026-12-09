@@ -6,13 +6,12 @@ import {
   averageDurationsByScript,
   averageStepCount,
   countRunsToday,
-  filterScriptsByRunResult,
-  filterScriptsBySource,
+  facetResultCounts,
+  facetSourceCounts,
   findSubScriptReferenceHint,
   formatDurationShort,
   formatRunTimestamp,
   runPassRate,
-  runResultCounts,
   scriptMetaText,
   scriptRunResultBucket,
 } from './scriptList'
@@ -31,36 +30,28 @@ function makeScript(partial: Partial<Script>): Script {
   }
 }
 
-describe('filterScriptsBySource', () => {
-  const scripts = [
-    makeScript({ id: 'manual-1', source: 'manual' }),
-    makeScript({ id: 'mirror-1', source: 'mirror' }),
-    makeScript({ id: 'physical-1', source: 'physical' }),
-    makeScript({ id: 'imported-1', source: 'imported' }),
-    makeScript({ id: 'restored-1', source: 'restored' }),
-  ]
+describe('facets 计数', () => {
+  const facets = {
+    total: 7,
+    results: { success: 3, partial: 1, failed: 2, draft: 1 },
+    sources: { manual: 5, mirror: 2, physical: 0, imported: 0, restored: 0 },
+  }
 
-  it('returns a copy of every script for 全部', () => {
-    const result = filterScriptsBySource(scripts, 'all')
-    expect(result.map((script) => script.id)).toEqual(scripts.map((script) => script.id))
-    expect(result).not.toBe(scripts)
+  it('结果 chips：各桶计数 +「全部」= 各桶之和', () => {
+    expect(facetResultCounts(facets)).toEqual({ all: 7, success: 3, partial: 1, failed: 2, draft: 1 })
   })
 
-  it('filters by each concrete source value', () => {
-    expect(filterScriptsBySource(scripts, 'mirror').map((script) => script.id)).toEqual(['mirror-1'])
-    expect(filterScriptsBySource(scripts, 'physical').map((script) => script.id)).toEqual([
-      'physical-1',
-    ])
-    expect(filterScriptsBySource(scripts, 'restored').map((script) => script.id)).toEqual([
-      'restored-1',
-    ])
-  })
-
-  it('does not match unknown source when a concrete filter is active', () => {
-    const mixed = [...scripts, makeScript({ id: 'unknown-1', source: undefined as never })]
-    expect(filterScriptsBySource(mixed, 'imported').map((script) => script.id)).toEqual([
-      'imported-1',
-    ])
+  it('来源筛选项：各来源计数 +「全部」= 各来源之和；接口未返回时全 0', () => {
+    expect(facetSourceCounts(facets)).toEqual({
+      all: 7,
+      manual: 5,
+      mirror: 2,
+      physical: 0,
+      imported: 0,
+      restored: 0,
+    })
+    expect(facetSourceCounts(undefined).all).toBe(0)
+    expect(facetResultCounts(null).success).toBe(0)
   })
 })
 
@@ -78,6 +69,17 @@ describe('scriptMetaText', () => {
       } as never,
     })
     expect(scriptMetaText(script)).toBe('3 步 · 2 变量 · 子脚本 1')
+  })
+
+  it('prefers backend summary counts over data when present', () => {
+    const script = makeScript({
+      step_count: 12,
+      variable_count: 3,
+      sub_script_count: 2,
+      // data 故意给出不同数字：有摘要字段时不应再读 data。
+      data: { steps: [{ id: 's1', type: 'click' }], variables: { a: '1' } } as never,
+    })
+    expect(scriptMetaText(script)).toBe('12 步 · 3 变量 · 子脚本 2')
   })
 
   it('falls back to data.steps and says 无变量 when empty', () => {
@@ -115,33 +117,18 @@ describe('averageDurationsByScript', () => {
 })
 
 describe('运行结果筛选', () => {
-  const scripts = [
-    makeScript({ id: 'ok', last_run: { status: 'done' } as never }),
-    makeScript({ id: 'part', last_run: { status: 'partial' } as never }),
-    makeScript({ id: 'fail', last_run: { status: 'failed' } as never }),
-    makeScript({ id: 'never', last_run: null }),
-    makeScript({ id: 'running', last_run: { status: 'running' } as never }),
-  ]
-
-  it('把最近运行归桶并统计 chips 数量', () => {
+  it('用后端运行状态词汇把最近运行归桶；活跃态不进任何桶', () => {
     expect(scriptRunResultBucket(null)).toBe('draft')
-    expect(scriptRunResultBucket({ status: 'done' })).toBe('success')
+    expect(scriptRunResultBucket(undefined)).toBe('draft')
+    expect(scriptRunResultBucket({ status: 'succeeded' })).toBe('success')
     expect(scriptRunResultBucket({ status: 'partial' })).toBe('partial')
+    expect(scriptRunResultBucket({ status: 'failed' })).toBe('failed')
+    expect(scriptRunResultBucket({ status: 'aborted' })).toBe('failed')
     expect(scriptRunResultBucket({ status: 'stopped' })).toBe('failed')
+    expect(scriptRunResultBucket({ status: 'interrupted' })).toBe('failed')
     expect(scriptRunResultBucket({ status: 'running' })).toBeNull()
-    expect(runResultCounts(scripts)).toEqual({
-      all: 5,
-      success: 1,
-      partial: 1,
-      failed: 1,
-      draft: 1,
-    })
-  })
-
-  it('当前页按结果过滤，草稿 = 从未运行', () => {
-    expect(filterScriptsByRunResult(scripts, 'all')).toHaveLength(5)
-    expect(filterScriptsByRunResult(scripts, 'success').map((script) => script.id)).toEqual(['ok'])
-    expect(filterScriptsByRunResult(scripts, 'draft').map((script) => script.id)).toEqual(['never'])
+    expect(scriptRunResultBucket({ status: 'queued' })).toBeNull()
+    expect(scriptRunResultBucket({ status: 'stopping' })).toBeNull()
   })
 })
 
@@ -171,13 +158,15 @@ describe('列表/页头格式化', () => {
     ]
     expect(averageStepCount(scripts)).toBe(6)
     const runs = [
-      { created_at: new Date(2026, 11, 3, 9, 0).toISOString(), status: 'done' },
+      { created_at: new Date(2026, 11, 3, 9, 0).toISOString(), status: 'succeeded' },
       { created_at: new Date(2026, 11, 3, 10, 0).toISOString(), status: 'failed' },
-      { created_at: new Date(2026, 11, 1, 10, 0).toISOString(), status: 'done' },
+      { created_at: new Date(2026, 11, 1, 10, 0).toISOString(), status: 'succeeded' },
+      { created_at: new Date(2026, 11, 1, 11, 0).toISOString(), status: 'aborted' },
       { created_at: null, status: 'running' },
     ]
     expect(countRunsToday(runs, now)).toBe(2)
-    expect(runPassRate(runs)).toBe(67)
+    expect(runPassRate(runs)).toBe(50)
+    expect(runPassRate([{ status: 'running' }])).toBeNull()
   })
 })
 

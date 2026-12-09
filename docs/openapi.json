@@ -1285,6 +1285,33 @@
         "title": "ScriptCreateRequest",
         "type": "object"
       },
+      "ScriptFacetsOut": {
+        "additionalProperties": true,
+        "description": "GET /api/scripts/facets：各筛选维度的计数（每个维度在「其他筛选生效」的集合上数）。",
+        "properties": {
+          "results": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Results",
+            "type": "object"
+          },
+          "sources": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Sources",
+            "type": "object"
+          },
+          "total": {
+            "default": 0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "title": "ScriptFacetsOut",
+        "type": "object"
+      },
       "ScriptListOut": {
         "additionalProperties": true,
         "properties": {
@@ -1375,6 +1402,11 @@
             "title": "Step Count",
             "type": "integer"
           },
+          "sub_script_count": {
+            "default": 0,
+            "title": "Sub Script Count",
+            "type": "integer"
+          },
           "updated_at": {
             "anyOf": [
               {
@@ -1385,6 +1417,11 @@
               }
             ],
             "title": "Updated At"
+          },
+          "variable_count": {
+            "default": 0,
+            "title": "Variable Count",
+            "type": "integer"
           }
         },
         "required": [
@@ -1524,6 +1561,11 @@
             "title": "Step Count",
             "type": "integer"
           },
+          "sub_script_count": {
+            "default": 0,
+            "title": "Sub Script Count",
+            "type": "integer"
+          },
           "updated_at": {
             "anyOf": [
               {
@@ -1534,6 +1576,11 @@
               }
             ],
             "title": "Updated At"
+          },
+          "variable_count": {
+            "default": 0,
+            "title": "Variable Count",
+            "type": "integer"
           }
         },
         "required": [
@@ -5808,6 +5855,7 @@
     },
     "/api/scripts": {
       "get": {
+        "description": "脚本列表：source/result/sort 与 query 一样在服务端、分页之前生效（契约 §7.2）。",
         "operationId": "list_scripts_api_scripts_get",
         "parameters": [
           {
@@ -5840,6 +5888,48 @@
                 }
               ],
               "title": "Origin Recording Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "source",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Source"
+            }
+          },
+          {
+            "in": "query",
+            "name": "result",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Result"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "default": "updated_desc",
+              "title": "Sort",
+              "type": "string"
             }
           },
           {
@@ -5974,6 +6064,104 @@
           }
         },
         "summary": "Bulk Delete Scripts",
+        "tags": [
+          "scripts"
+        ]
+      }
+    },
+    "/api/scripts/facets": {
+      "get": {
+        "description": "筛选 chip 的计数：每个维度在「其他筛选生效、不限本维度」的集合上计数。",
+        "operationId": "script_facets_api_scripts_facets_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Query"
+            }
+          },
+          {
+            "in": "query",
+            "name": "origin_recording_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Origin Recording Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "source",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Source"
+            }
+          },
+          {
+            "in": "query",
+            "name": "result",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Result"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScriptFacetsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Script Facets",
         "tags": [
           "scripts"
         ]

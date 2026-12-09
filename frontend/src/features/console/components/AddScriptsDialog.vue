@@ -1,10 +1,15 @@
 <script setup lang="ts">
 // 添加脚本到运行队列：可多选、带搜索、已在队列里的置灰。
+// 列表按「页」累加加载（首屏 50 条，底部「加载更多」），保证脚本超过一页后仍能翻到任何脚本；
+// 单次请求上限 500（后端 MAX_LIMIT），超过时提示用搜索缩小范围。
 import { computed, ref, watch } from 'vue'
 
 import { useScripts } from '@/api/scripts'
 import { orderedSelection } from '@/lib/orderedSelection'
 import type { Script } from '@/types/api'
+
+const PAGE_SIZE = 50
+const MAX_LOADED = 500
 
 const props = defineProps<{
   open: boolean
@@ -19,11 +24,15 @@ const emit = defineEmits<{
 
 const searchInput = ref('')
 const search = ref('')
+const limit = ref(PAGE_SIZE)
 const selected = ref<Set<string>>(new Set())
 let searchTimer: ReturnType<typeof setTimeout> | null = null
 
-const scriptsQuery = useScripts(computed(() => ({ query: search.value, limit: 50, offset: 0 })))
+const scriptsQuery = useScripts(
+  computed(() => ({ query: search.value, limit: limit.value, offset: 0 })),
+)
 const scripts = computed<Script[]>(() => scriptsQuery.data.value?.items ?? [])
+const total = computed(() => scriptsQuery.data.value?.total ?? 0)
 const queued = computed(() => new Set(props.queuedIds))
 
 const selectable = computed(() => scripts.value.filter((script) => !queued.value.has(script.id)))
@@ -31,11 +40,15 @@ const allSelected = computed(
   () => selectable.value.length > 0 && selectable.value.every((script) => selected.value.has(script.id)),
 )
 const selectedCount = computed(() => selectable.value.filter((script) => selected.value.has(script.id)).length)
+/** 还有多少条没加载出来（total 大于已加载条数）。 */
+const remaining = computed(() => Math.max(0, total.value - scripts.value.length))
+const capped = computed(() => remaining.value > 0 && limit.value >= MAX_LOADED)
 
 watch(searchInput, (value) => {
   if (searchTimer) clearTimeout(searchTimer)
   searchTimer = setTimeout(() => {
     search.value = value.trim()
+    limit.value = PAGE_SIZE
   }, 250)
 })
 
@@ -45,9 +58,14 @@ watch(
     if (!open) return
     searchInput.value = ''
     search.value = ''
+    limit.value = PAGE_SIZE
     selected.value = new Set()
   },
 )
+
+function loadMore(): void {
+  limit.value = Math.min(MAX_LOADED, limit.value + PAGE_SIZE)
+}
 
 function toggle(script: Script): void {
   if (queued.value.has(script.id)) return
@@ -118,6 +136,14 @@ function scriptMeta(script: Script): string {
       <p v-else-if="scripts.length === 0" class="console-hint">没有匹配的脚本</p>
     </div>
 
+    <!-- 放在滚动区外：不用滚到底也能看到「还有多少没加载」。 -->
+    <div v-if="remaining > 0" class="scripts-load-row">
+      <span v-if="capped" class="console-hint">仅显示前 {{ MAX_LOADED }} 个，请用搜索缩小范围</span>
+      <button v-else type="button" class="console-inline-link" @click="loadMore">
+        加载更多（还有 {{ remaining }} 个）
+      </button>
+    </div>
+
     <template #footer>
       <div class="console-dialog-foot">
         <el-button size="small" text :disabled="selectable.length === 0" @click="toggleAll">
@@ -133,3 +159,14 @@ function scriptMeta(script: Script): string {
     </template>
   </el-dialog>
 </template>
+
+<style scoped>
+.scripts-load-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 26px;
+  margin-top: 6px;
+  font-size: 11.5px;
+}
+</style>

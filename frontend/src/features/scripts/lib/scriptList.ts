@@ -1,7 +1,8 @@
-// 脚本列表的纯逻辑：来源筛选、行 meta 文案、平均耗时聚合（不依赖 Vue，便于单测）。
-// 注意：来源筛选是「当前页」前端过滤，后端未提供 source 查询参数，UI 必须标注仅当前页。
+// 脚本列表的纯逻辑：筛选选项、行 meta 文案、平均耗时聚合（不依赖 Vue，便于单测）。
+// 来源 / 运行结果筛选与排序都在服务端、分页之前生效（GET /scripts?source=&result=&sort=），
+// chip 计数来自 GET /scripts/facets（每个维度在「其他筛选生效」的集合上计数）。
 import { runDurationMs } from '@/lib/format'
-import type { ScriptSource } from '@/types/api'
+import type { ScriptFacets, ScriptRunResult, ScriptSort, ScriptSource } from '@/types/api'
 
 import { scriptStepCount } from '../nodeDefaults'
 
@@ -17,13 +18,39 @@ export const SCRIPT_SOURCE_FILTERS: ReadonlyArray<{ value: ScriptSourceFilter; l
   { value: 'restored', label: '快照恢复' },
 ]
 
-/** 当前页脚本按来源过滤；不修改入参。 */
-export function filterScriptsBySource<T extends { source?: ScriptSource | null }>(
-  scripts: readonly T[],
-  filter: ScriptSourceFilter,
-): T[] {
-  if (filter === 'all') return [...scripts]
-  return scripts.filter((script) => script.source === filter)
+/** 排序下拉（服务端）；默认「最近修改」与历史顺序一致。 */
+export const SCRIPT_SORT_OPTIONS: ReadonlyArray<{ value: ScriptSort; label: string }> = [
+  { value: 'updated_desc', label: '最近修改' },
+  { value: 'updated_asc', label: '最早修改' },
+  { value: 'name', label: '名称' },
+  { value: 'last_run_desc', label: '最近运行' },
+]
+
+/** 结果 chips 的计数（含「全部」= 各桶之和 = 当前搜索 + 来源筛选下的总数）；接口未返回时全 0。 */
+export function facetResultCounts(facets: ScriptFacets | null | undefined): Record<ScriptRunResultFilter, number> {
+  const results = facets?.results
+  return {
+    all: results ? Object.values(results).reduce((sum, count) => sum + count, 0) : 0,
+    success: results?.success ?? 0,
+    partial: results?.partial ?? 0,
+    failed: results?.failed ?? 0,
+    draft: results?.draft ?? 0,
+  }
+}
+
+/** 来源筛选项的计数（含「全部」= 各来源之和 = 当前搜索 + 结果筛选下的总数）。 */
+export function facetSourceCounts(
+  facets: ScriptFacets | null | undefined,
+): Record<ScriptSourceFilter, number> {
+  const sources = facets?.sources
+  return {
+    all: sources ? Object.values(sources).reduce((sum, count) => sum + count, 0) : 0,
+    manual: sources?.manual ?? 0,
+    mirror: sources?.mirror ?? 0,
+    physical: sources?.physical ?? 0,
+    imported: sources?.imported ?? 0,
+    restored: sources?.restored ?? 0,
+  }
 }
 
 export interface ScriptMetaCounts {
@@ -34,21 +61,29 @@ export interface ScriptMetaCounts {
 
 type ScriptMetaSource = {
   step_count?: number
+  variable_count?: number
+  sub_script_count?: number
   data?: {
     steps?: unknown[] | null
     variables?: Record<string, string> | null
   } | null
 }
 
-/** 行内 meta 计数：步骤 / 变量 / 子脚本（旧脚本缺字段时逐项兜底）。 */
+/** 行内 meta 计数：步骤 / 变量 / 子脚本（优先用后端摘要字段，旧响应缺字段时退回 data）。 */
 export function scriptMetaCounts(script: ScriptMetaSource): ScriptMetaCounts {
   const steps = scriptStepCount(script)
-  const variables = Object.keys(script.data?.variables ?? {}).length
-  const subScripts = Array.isArray(script.data?.steps)
-    ? script.data.steps.filter(
-        (step) => Boolean(step) && typeof step === 'object' && (step as { type?: string }).type === 'sub_script',
-      ).length
-    : 0
+  const variables =
+    typeof script.variable_count === 'number'
+      ? script.variable_count
+      : Object.keys(script.data?.variables ?? {}).length
+  let subScripts = script.sub_script_count
+  if (typeof subScripts !== 'number') {
+    subScripts = Array.isArray(script.data?.steps)
+      ? script.data.steps.filter(
+          (step) => Boolean(step) && typeof step === 'object' && (step as { type?: string }).type === 'sub_script',
+        ).length
+      : 0
+  }
   return { steps, variables, subScripts }
 }
 
@@ -102,8 +137,9 @@ export function averageDurationsByScript(
 }
 // ---------------------------------------------------------------- 运行结果筛选（chips）
 // 与 mockup 一致：全部 / 成功 / 部分通过 / 失败 / 草稿；只看脚本最近一次运行。
-// 「草稿」= 从未运行（后端没有脚本级 draft 状态字段）；运行中的脚本只归入「全部」。
-export type ScriptRunResultFilter = 'all' | 'success' | 'partial' | 'failed' | 'draft'
+// 桶口径与后端 run_status.py 一致（契约 §7.2）：success=succeeded；
+// failed=failed/aborted/stopped/interrupted；草稿 = 从未运行；运行中等活跃态只归入「全部」。
+export type ScriptRunResultFilter = 'all' | ScriptRunResult
 
 export const SCRIPT_RUN_RESULT_FILTERS: ReadonlyArray<{
   value: ScriptRunResultFilter
@@ -124,45 +160,18 @@ export function scriptRunResultBucket(
 ): Exclude<ScriptRunResultFilter, 'all'> | null {
   if (!lastRun) return 'draft'
   switch (lastRun.status) {
-    case 'done':
+    case 'succeeded':
       return 'success'
     case 'partial':
       return 'partial'
     case 'failed':
+    case 'aborted':
     case 'stopped':
-    case 'stopping':
-    case 'error':
+    case 'interrupted':
       return 'failed'
     default:
       return null
   }
-}
-
-/** 当前页脚本按运行结果过滤；不修改入参。 */
-export function filterScriptsByRunResult<T extends { last_run?: LastRunLike }>(
-  scripts: readonly T[],
-  filter: ScriptRunResultFilter,
-): T[] {
-  if (filter === 'all') return [...scripts]
-  return scripts.filter((script) => scriptRunResultBucket(script.last_run) === filter)
-}
-
-/** 各结果 chip 的数量（当前页）。 */
-export function runResultCounts(
-  scripts: readonly { last_run?: LastRunLike }[],
-): Record<ScriptRunResultFilter, number> {
-  const counts: Record<ScriptRunResultFilter, number> = {
-    all: scripts.length,
-    success: 0,
-    partial: 0,
-    failed: 0,
-    draft: 0,
-  }
-  for (const script of scripts) {
-    const bucket = scriptRunResultBucket(script.last_run)
-    if (bucket) counts[bucket] += 1
-  }
-  return counts
 }
 
 // ---------------------------------------------------------------- 列表/页头格式化
@@ -226,17 +235,17 @@ export function countRunsToday(runs: readonly RunTimestampLike[], now: Date = ne
   return count
 }
 
-/** 通过率（%）：只统计已结束的运行，done 记通过；没有已结束运行时返回 null。 */
+/** 通过率（%）：只统计已结束的运行，succeeded 记通过；没有已结束运行时返回 null。 */
 export function runPassRate(
   runs: readonly { status?: string | null }[],
 ): number | null {
   let passed = 0
   let finished = 0
   for (const run of runs) {
-    if (run.status === 'done' || run.status === 'partial' || run.status === 'failed' || run.status === 'stopped') {
-      finished += 1
-      if (run.status === 'done') passed += 1
-    }
+    const bucket = scriptRunResultBucket(run)
+    if (bucket === null || bucket === 'draft') continue
+    finished += 1
+    if (bucket === 'success') passed += 1
   }
   if (finished === 0) return null
   return Math.round((passed / finished) * 100)

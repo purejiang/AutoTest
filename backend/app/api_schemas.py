@@ -132,6 +132,9 @@ class ScriptOut(OutModel):
     schema_version: int = 1
     data: dict[str, Any] = Field(default_factory=dict)
     step_count: int = 0
+    # 列表摘要：变量数 / 子脚本节点数，列表与选择器不必读完整 data。
+    variable_count: int = 0
+    sub_script_count: int = 0
     created_at: str | None = None
     updated_at: str | None = None
     last_run: dict[str, Any] | None = None
@@ -140,6 +143,14 @@ class ScriptOut(OutModel):
 class ScriptListOut(OutModel):
     items: list[ScriptOut] = Field(default_factory=list)
     total: int = 0
+
+
+class ScriptFacetsOut(OutModel):
+    """GET /api/scripts/facets：各筛选维度的计数（每个维度在「其他筛选生效」的集合上数）。"""
+
+    total: int = 0
+    results: dict[str, int] = Field(default_factory=dict)
+    sources: dict[str, int] = Field(default_factory=dict)
 
 
 class ScriptTrashItem(ScriptOut):

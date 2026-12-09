@@ -22,6 +22,7 @@ from ..api_schemas import (
     DuplicateRequest,
     ScriptBulkDeleteRequest,
     ScriptCreateRequest,
+    ScriptFacetsOut,
     ScriptListOut,
     ScriptOut,
     ScriptTrashListOut,
@@ -55,16 +56,41 @@ class RestoreFromRunRequest(BaseModel):
 def list_scripts(
     query: str | None = None,
     origin_recording_id: str | None = None,
+    source: str | None = Query(None),
+    result: str | None = Query(None),
+    sort: str = Query("updated_desc"),
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
     session: Session = Depends(get_db),
 ) -> dict[str, Any]:
+    """脚本列表：source/result/sort 与 query 一样在服务端、分页之前生效（契约 §7.2）。"""
     return script_service.list_scripts(
         session,
         query=query,
         limit=limit,
         offset=offset,
         origin_recording_id=origin_recording_id,
+        source=source,
+        result=result,
+        sort=sort,
+    )
+
+
+@router.get("/facets", response_model=ScriptFacetsOut)
+def script_facets(
+    query: str | None = None,
+    origin_recording_id: str | None = None,
+    source: str | None = Query(None),
+    result: str | None = Query(None),
+    session: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """筛选 chip 的计数：每个维度在「其他筛选生效、不限本维度」的集合上计数。"""
+    return script_service.script_facets(
+        session,
+        query=query,
+        origin_recording_id=origin_recording_id,
+        source=source,
+        result=result,
     )
 
 

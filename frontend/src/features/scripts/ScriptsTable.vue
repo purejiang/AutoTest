@@ -282,7 +282,7 @@ function openOrigin(script: Script): void {
             searchActive
               ? '没有匹配的脚本'
               : filterActive
-                ? '当前页没有该来源的脚本'
+                ? '当前筛选下没有脚本'
                 : trashCount > 0
                   ? '当前没有脚本'
                   : '还没有脚本'
@@ -291,7 +291,7 @@ function openOrigin(script: Script): void {
             searchActive
               ? '搜索会查询全部脚本；可以换个关键词或清除搜索。'
               : filterActive
-                ? '来源筛选只在当前页内生效；可以切换来源或翻页继续查找。'
+                ? '换个运行结果或来源筛选，或清除筛选后再看。'
                 : trashCount > 0
                   ? `删除的脚本在回收站，可在 30 天内恢复（${trashCount} 个）。`
                   : '手动新建一个脚本，或从 JSON 文件导入。'

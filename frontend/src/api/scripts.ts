@@ -7,6 +7,10 @@ import type {
   BulkDeleteResult,
   Script,
   ScriptData,
+  ScriptFacets,
+  ScriptRunResult,
+  ScriptSort,
+  ScriptSource,
   ScriptValidation,
 } from '@/types/api'
 
@@ -16,6 +20,10 @@ export interface ScriptListParams {
   query?: string
   /** 只看某次录制生成的脚本（同一录制可多次生成多个脚本）。 */
   origin_recording_id?: string
+  /** 服务端筛选（分页之前生效）：来源 / 最近一次运行结果桶 / 排序。 */
+  source?: ScriptSource
+  result?: ScriptRunResult
+  sort?: ScriptSort
   limit?: number
   offset?: number
 }
@@ -118,6 +126,9 @@ export function useScripts(
         query: {
           query: resolved.value.query,
           origin_recording_id: resolved.value.origin_recording_id,
+          source: resolved.value.source,
+          result: resolved.value.result,
+          sort: resolved.value.sort,
           limit: resolved.value.limit,
           offset: resolved.value.offset,
         },
@@ -126,6 +137,31 @@ export function useScripts(
     },
     // 翻页时保留上一页 data/total，避免 total 瞬时为 0 让 el-pagination 把页码夹回 1。
     placeholderData: keepPreviousData,
+    enabled: computed(() => toValue(options.enabled ?? true)),
+    staleTime: 5000,
+  })
+}
+
+/** facets 的入参：与列表相同的筛选维度（不含分页/排序，它们不影响计数）。 */
+export type ScriptFacetsParams = Pick<ScriptListParams, 'query' | 'origin_recording_id' | 'source' | 'result'>
+
+export function useScriptFacets(
+  params: MaybeRefOrGetter<ScriptFacetsParams> = {},
+  options: { enabled?: MaybeRefOrGetter<boolean> } = {},
+) {
+  const resolved = computed(() => toValue(params))
+  return useQuery({
+    queryKey: computed(() => [...scriptKeys.lists(), 'facets', resolved.value] as const),
+    queryFn: ({ signal }) =>
+      get<ScriptFacets>('/scripts/facets', {
+        signal,
+        query: {
+          query: resolved.value.query,
+          origin_recording_id: resolved.value.origin_recording_id,
+          source: resolved.value.source,
+          result: resolved.value.result,
+        },
+      }),
     enabled: computed(() => toValue(options.enabled ?? true)),
     staleTime: 5000,
   })

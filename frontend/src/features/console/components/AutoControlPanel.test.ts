@@ -17,23 +17,38 @@ vi.mock('@/api/runs', async () => {
 
 vi.mock('@/api/scripts', async () => {
   const { ref } = await import('vue')
-  const scripts = [
-    {
-      id: 's1',
-      name: '下单主流程',
-      step_count: 8,
-      data: { variables: {}, required_variables: [], steps: [] },
-    },
-    {
-      id: 's2',
-      name: '登录冒烟',
-      step_count: 8,
-      data: { variables: { account: '' }, required_variables: ['account'], steps: [] },
-    },
-  ]
   return {
     useScript: () => ({ data: ref(null) }),
-    useScripts: () => ({ data: ref({ items: scripts, total: scripts.length }), isPending: ref(false) }),
+    // 子组件 AddScriptsDialog 仍用列表接口；这里给空列表即可。
+    useScripts: () => ({ data: ref({ items: [], total: 0 }), isPending: ref(false) }),
+  }
+})
+
+// 队列参数预检只按队列里的 scriptId 逐个取详情（不再一次拉几百个脚本的列表）。
+const scriptsById: Record<string, object> = {
+  s1: {
+    id: 's1',
+    name: '下单主流程',
+    step_count: 8,
+    data: { variables: {}, required_variables: [], steps: [] },
+  },
+  s2: {
+    id: 's2',
+    name: '登录冒烟',
+    step_count: 8,
+    data: { variables: { account: '' }, required_variables: ['account'], steps: [] },
+  },
+}
+
+vi.mock('@/api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/client')>()
+  return {
+    ...actual,
+    get: vi.fn(async (path: string) => {
+      const id = decodeURIComponent(path.split('/').pop() ?? '')
+      if (id in scriptsById) return scriptsById[id]
+      throw new Error(`script not found: ${id}`)
+    }),
   }
 })
 

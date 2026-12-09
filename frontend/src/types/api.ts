@@ -242,6 +242,24 @@ export interface ScriptData {
 
 export type ScriptSource = 'manual' | 'mirror' | 'physical' | 'imported' | 'restored'
 
+/** 脚本列表排序（服务端；默认 updated_desc，与历史顺序一致）。 */
+export type ScriptSort = 'updated_desc' | 'updated_asc' | 'name' | 'last_run_desc'
+
+/**
+ * 脚本「运行结果」桶（契约 §7.2，后端 run_status.py 为单一来源）：
+ * success=succeeded；partial=partial；failed=failed/aborted/stopped/interrupted；draft=从未运行；
+ * 活跃态（queued/running/paused/stopping）不进任何桶，只出现在「全部」。
+ */
+export type ScriptRunResult = 'success' | 'partial' | 'failed' | 'draft'
+
+/** GET /scripts/facets：每个维度在「其他筛选生效、不限本维度」的集合上计数。 */
+export interface ScriptFacets {
+  /** 当前全部筛选同时生效时的条数。 */
+  total: number
+  results: Record<ScriptRunResult, number>
+  sources: Record<string, number>
+}
+
 /** 脚本列表/详情附带的“最近一次运行”摘要（后端 additive 字段）。 */
 export interface ScriptLastRun {
   id: number
@@ -272,6 +290,9 @@ export interface Script {
   schema_version: number
   data: ScriptData
   step_count?: number
+  /** 列表摘要（后端 additive）：变量数 / 子脚本节点数，列表与选择器不必读完整 data。 */
+  variable_count?: number
+  sub_script_count?: number
   /** 脚本是 JSON 文件，时间戳可能缺失（导入/手写文件）时为 null。 */
   created_at: string | null
   updated_at: string | null
