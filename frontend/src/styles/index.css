@@ -497,11 +497,12 @@ pre,
   background: currentColor;
 }
 
-/* 项目色点：脚本归属的视觉标记（脚本页 / 选择器 / 管理弹窗共用），色板同 .tag。 */
+/* 项目色点：脚本归属的视觉标记（脚本页 / 选择器 / 管理弹窗共用），色板同 .tag。
+   尺寸对齐 .tag-dot：只做颜色提示，不抢标签和名称。 */
 .project-dot {
   display: inline-block;
-  width: 8px;
-  height: 8px;
+  width: 5px;
+  height: 5px;
   flex: none;
   border-radius: 50%;
   background: var(--muted-2);
