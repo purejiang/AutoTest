@@ -215,36 +215,41 @@ function openOrigin(script: Script): void {
 
       <el-table-column label="名称" min-width="320">
         <template #default="{ row }">
-          <div class="row-name-line">
+          <!-- 两行格子：图标单独一列，名称与 meta 同一列左对齐（meta 不再顶到格子左边缘）。 -->
+          <div class="row-main">
             <span class="row-doc"><SignalIcon name="script" :size="13" /></span>
-            <button type="button" class="cell-link row-name" @click.stop="emit('open-editor', row)">
-              {{ row.name || row.id }}
-            </button>
-            <button
-              v-if="row.origin_recording_id"
-              type="button"
-              class="row-origin"
-              title="查看来源录制"
-              aria-label="查看来源录制"
-              @click.stop="openOrigin(row)"
-            >
-              <SignalIcon name="link" :size="12" />
-            </button>
-          </div>
-          <div class="row-meta">
-            <span>{{ scriptMetaText(row) }}</span>
-            <template v-if="projectOf(row)">
-              <span class="row-meta-sep">·</span>
-              <ProjectChip :name="projectOf(row)!.name" />
-            </template>
-            <span class="row-meta-sep">·</span>
-            <StatusTag :tone="sourceMeta(row.source).tone">
-              {{ sourceMeta(row.source).label }}
-            </StatusTag>
-            <template v-if="isDisabled(row)">
-              <span class="row-meta-sep">·</span>
-              <StatusTag tone="gray" class="row-disabled-tag" :title="disabledHint(row)">已禁用</StatusTag>
-            </template>
+            <div class="row-body">
+              <div class="row-name-line">
+                <button type="button" class="cell-link row-name" @click.stop="emit('open-editor', row)">
+                  {{ row.name || row.id }}
+                </button>
+                <button
+                  v-if="row.origin_recording_id"
+                  type="button"
+                  class="row-origin"
+                  title="查看来源录制"
+                  aria-label="查看来源录制"
+                  @click.stop="openOrigin(row)"
+                >
+                  <SignalIcon name="link" :size="12" />
+                </button>
+              </div>
+              <div class="row-meta">
+                <span class="row-stats">{{ scriptMetaText(row) }}</span>
+                <ProjectChip v-if="projectOf(row)" :name="projectOf(row)!.name" />
+                <StatusTag :tone="sourceMeta(row.source).tone">
+                  {{ sourceMeta(row.source).label }}
+                </StatusTag>
+                <StatusTag
+                  v-if="isDisabled(row)"
+                  tone="gray"
+                  class="row-disabled-tag"
+                  :title="disabledHint(row)"
+                >
+                  已禁用
+                </StatusTag>
+              </div>
+            </div>
           </div>
         </template>
       </el-table-column>
@@ -399,10 +404,37 @@ function openOrigin(script: Script): void {
 </template>
 
 <style scoped>
-.row-name-line {
+/* 名称格：图标列 + 内容列。meta 与名称左对齐，不再顶到格子边缘；
+   上下留 9px 内边距，两行内容不贴表格横线（单元格本身是 height:48 + padding:0）。 */
+.row-main {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
+  padding: 9px 0;
+}
+
+/* 设置 → 通用 → 紧凑表格：两行格子跟着收紧，否则紧凑模式对脚本列表不起作用。 */
+:global(html.compact-table) .row-main {
+  padding: 6px 0;
+}
+
+:global(html.compact-table) .row-body {
+  gap: 3px;
+}
+
+.row-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.row-name-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
 }
 
@@ -418,8 +450,8 @@ function openOrigin(script: Script): void {
 }
 
 .row-name {
-  flex: 1;
   min-width: 0;
+  max-width: 100%;
   overflow: hidden;
   color: var(--ink);
   font-weight: 550;
@@ -446,11 +478,13 @@ function openOrigin(script: Script): void {
   color: var(--accent);
 }
 
+/* meta 行：文字统计用 mono、chip 之间只用间距（不再插「·」，
+   否则圆点会和 chip 边缘挤在一起）。 */
 .row-meta {
   display: flex;
   align-items: center;
-  gap: 5px;
-  margin-top: 2px;
+  gap: 7px;
+  min-width: 0;
   overflow: hidden;
   color: var(--muted-2);
   font-family: var(--mono);
@@ -459,14 +493,15 @@ function openOrigin(script: Script): void {
   white-space: nowrap;
 }
 
-.row-meta > span:first-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
+.row-meta .tag,
+.row-meta .project-chip {
+  flex: none;
 }
 
-.row-meta-sep {
-  flex: none;
-  color: var(--line-2);
+.row-stats {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* 已禁用的行：名称 / meta 灰化（勾选框、操作列保持可用，便于重新启用）。 */

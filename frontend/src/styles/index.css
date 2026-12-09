@@ -505,8 +505,8 @@ pre,
   align-items: center;
   gap: 4px;
   max-width: 132px;
-  height: 18px;
-  padding: 0 6px 0 5px;
+  height: 19px;
+  padding: 0 7px 0 6px;
   border-radius: var(--r-xs);
   background: var(--chip-neutral-bg);
   color: var(--chip-neutral-ink);
