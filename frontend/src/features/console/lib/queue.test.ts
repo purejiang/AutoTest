@@ -108,6 +108,19 @@ describe('run queue · fail-fast 推进', () => {
     expect(decideQueueAdvance(queue, 'passed')).toEqual({ queueState: 'done', continueNext: false })
   })
 
+  it('部分通过 → 继续下一项，队列保持 running', () => {
+    const queue = addQueueItems([], [item('a'), item('b')])
+    const done = setItemStatus(queue, 'uid-a', 'partial')
+    expect(decideQueueAdvance(done, 'partial')).toEqual({ queueState: 'running', continueNext: true })
+  })
+
+  it('最后一项部分通过 → 队列 done', () => {
+    let queue = addQueueItems([], [item('a'), item('b')])
+    queue = setItemStatus(queue, 'uid-a', 'passed')
+    queue = setItemStatus(queue, 'uid-b', 'partial')
+    expect(decideQueueAdvance(queue, 'partial')).toEqual({ queueState: 'done', continueNext: false })
+  })
+
   it('失败 → 停止推进，队列 failed', () => {
     const queue = addQueueItems([], [item('a'), item('b')])
     expect(decideQueueAdvance(queue, 'failed')).toEqual({ queueState: 'failed', continueNext: false })
@@ -132,7 +145,7 @@ describe('run queue · 状态映射与统计', () => {
   it('运行状态映射：succeeded 才算通过，stopped/aborted/interrupted 归为已停止', () => {
     expect(queueItemStatusFromRun('succeeded')).toBe('passed')
     expect(queueItemStatusFromRun('failed')).toBe('failed')
-    expect(queueItemStatusFromRun('partial')).toBe('failed')
+    expect(queueItemStatusFromRun('partial')).toBe('partial')
     expect(queueItemStatusFromRun('stopped')).toBe('stopped')
     expect(queueItemStatusFromRun('aborted')).toBe('stopped')
     expect(queueItemStatusFromRun('interrupted')).toBe('stopped')
@@ -146,6 +159,8 @@ describe('run queue · 状态映射与统计', () => {
     expect(queuePercent(queue)).toBe(50)
     expect(queuePercent([])).toBe(0)
     expect(queueCounts(queue).running).toBe(0)
+    queue = setItemStatus(queue, 'uid-a', 'partial')
+    expect(queueCounts(queue).partial).toBe(1)
   })
 
   it('运行中状态只包含 running/paused', () => {
@@ -158,6 +173,7 @@ describe('run queue · 状态映射与统计', () => {
   it('队列项状态有中文标签与 tone', () => {
     expect(queueItemStatusMeta('running')).toEqual({ label: '运行中', tone: 'blue' })
     expect(queueItemStatusMeta('passed').tone).toBe('green')
+    expect(queueItemStatusMeta('partial')).toEqual({ label: '部分通过', tone: 'amber' })
     expect(queueItemStatusMeta('pending').label).toBe('待运行')
   })
 

@@ -202,6 +202,8 @@ function itemStatus(item: QueueItem): { label: string; tone: 'gray' | 'blue' | '
       return { label: '运行中', tone: 'cyan' }
     case 'passed':
       return { label: '已完成', tone: 'green' }
+    case 'partial':
+      return { label: '部分通过', tone: 'amber' }
     case 'failed':
       return { label: '失败', tone: 'red' }
     case 'stopped':

@@ -133,6 +133,18 @@ describe('AutoControlPanel', () => {
     expect(wrapper.text()).toContain('保存并运行队列')
   })
 
+  it('shows partial success as amber instead of failed red', async () => {
+    const { wrapper, queue } = mountPanel()
+    const item = queue.items[0]!
+    queue.setItem(item.uid, 'partial')
+    queue.setCurrent(item.uid)
+    await flushPromises()
+
+    const row = wrapper.find('.console-queue-item')
+    expect(row.find('.tag').classes()).toContain('amber')
+    expect(row.text()).toContain('部分通过')
+  })
+
   it('marks the running item cyan/current instead of reusing the completed green', async () => {
     const { wrapper, queue } = mountPanel()
     const item = queue.items[0]!

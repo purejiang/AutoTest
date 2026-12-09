@@ -2,14 +2,15 @@
 //
 // 语义（v0.3.0 D11）：
 // - 前端编排，按添加顺序串行创建运行；单脚本运行就是队列里只有一项。
-// - fail-fast：某一项「未通过」即停，剩余项标 skipped，队列 failed/stopped。
+// - fail-fast：某一项「真正失败/停止」即停，剩余项标 skipped，队列 failed/stopped；
+//   partial（有已忽略失败、无未处理失败）视为可继续，下一项照常执行。
 // - 运行中不允许改队列（UI 层禁用），这里只保证状态迁移是纯函数、可预测。
 // - Pinia store（stores/runQueue.ts）+ localStorage 持久化只负责「记住队列内容」，
 //   执行细节交给 features/console/composables/useQueueRunner.ts。
 
 import type { RunStatus } from '@/types/api'
 
-export type QueueItemStatus = 'pending' | 'running' | 'passed' | 'failed' | 'stopped' | 'skipped'
+export type QueueItemStatus = 'pending' | 'running' | 'passed' | 'partial' | 'failed' | 'stopped' | 'skipped'
 
 export type QueueRunState = 'idle' | 'running' | 'paused' | 'stopped' | 'failed' | 'done'
 
@@ -143,6 +144,7 @@ export interface QueueCounts {
   pending: number
   running: number
   passed: number
+  partial: number
   failed: number
   stopped: number
   skipped: number
@@ -156,6 +158,7 @@ export function queueCounts(items: readonly QueueItem[]): QueueCounts {
     pending: 0,
     running: 0,
     passed: 0,
+    partial: 0,
     failed: 0,
     stopped: 0,
     skipped: 0,
@@ -180,9 +183,10 @@ export function hasRunnableItem(items: readonly QueueItem[]): boolean {
   return nextPendingItem(items) !== null
 }
 
-/** 把运行终态映射成队列项状态：succeeded 才算通过，其余都视为未通过（fail-fast）。 */
+/** 把运行终态映射成队列项状态：partial 是“已忽略失败”，仍可继续下一项。 */
 export function queueItemStatusFromRun(status?: RunStatus | string | null): QueueItemStatus {
   if (status === 'succeeded') return 'passed'
+  if (status === 'partial') return 'partial'
   if (status === 'stopped' || status === 'aborted' || status === 'interrupted') return 'stopped'
   return 'failed'
 }
@@ -190,21 +194,21 @@ export function queueItemStatusFromRun(status?: RunStatus | string | null): Queu
 export interface QueueAdvance {
   /** 当前项结束后的队列状态。 */
   queueState: QueueRunState
-  /** 是否继续自动下一项（fail-fast 下只有通过才继续）。 */
+  /** 是否继续自动下一项（passed / partial 都继续；failed/stopped 才停）。 */
   continueNext: boolean
 }
 
 /**
  * 当前项结束后的推进决策（纯函数）：
- * - 通过且还有待运行项 → 继续，队列保持 running；
- * - 通过且没有待运行项 → done；
- * - 未通过 → 队列 failed/stopped，停止，剩余项交给 skipPendingQueueItems。
+ * - 通过或部分通过且还有待运行项 → 继续，队列保持 running；
+ * - 通过或部分通过且没有待运行项 → done；
+ * - 真正失败/停止 → 队列 failed/stopped，停止，剩余项交给 skipPendingQueueItems。
  */
 export function decideQueueAdvance(
   items: readonly QueueItem[],
   finishedItemStatus: QueueItemStatus,
 ): QueueAdvance {
-  if (finishedItemStatus === 'passed') {
+  if (finishedItemStatus === 'passed' || finishedItemStatus === 'partial') {
     const hasNext = nextPendingItem(items) !== null
     return { queueState: hasNext ? 'running' : 'done', continueNext: hasNext }
   }
@@ -277,6 +281,8 @@ export function queueItemStatusMeta(status: QueueItemStatus): {
       return { label: '运行中', tone: 'blue' }
     case 'passed':
       return { label: '已完成', tone: 'green' }
+    case 'partial':
+      return { label: '部分通过', tone: 'amber' }
     case 'failed':
       return { label: '失败', tone: 'red' }
     case 'stopped':
