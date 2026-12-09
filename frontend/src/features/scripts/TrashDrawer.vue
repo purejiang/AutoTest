@@ -16,15 +16,20 @@ import {
   type ScriptTrashItem,
 } from '@/api/scripts'
 import { formatRelative, sourceMeta } from '@/lib/format'
-import type { Script } from '@/types/api'
+import type { Project, Script } from '@/types/api'
 import EmptyState from '@/components/EmptyState.vue'
 import Notice from '@/components/Notice.vue'
 import StatusTag from '@/components/StatusTag.vue'
 
 import { scriptMetaText } from './lib/scriptList'
+import { projectTone } from './lib/projects'
 import { trashEmptyFeedback, trashRemainingDays, trashRemainingLabel } from './lib/trash'
 
-const props = defineProps<{ open: boolean }>()
+const props = defineProps<{
+  open: boolean
+  /** 项目注册表：回收站条目保留原归属，这里只用来显示名称 / 颜色。 */
+  projects?: Project[]
+}>()
 
 const emit = defineEmits<{
   'update:open': [open: boolean]
@@ -36,6 +41,15 @@ const emit = defineEmits<{
 
 const { width: windowWidth } = useWindowSize()
 const drawerSize = computed(() => (windowWidth.value <= 900 ? '100%' : '560px'))
+
+const projectById = computed(
+  () => new Map((props.projects ?? []).map((project) => [project.id, project])),
+)
+
+function projectOf(item: ScriptTrashItem): Project | null {
+  const id = item.project_id ?? null
+  return id ? (projectById.value.get(id) ?? null) : null
+}
 
 const trashQuery = useScriptTrash(computed(() => ({ limit: 100 })), {
   enabled: computed(() => props.open),
@@ -178,6 +192,10 @@ async function emptyTrash(): Promise<void> {
               <StatusTag :tone="sourceMeta(item.source).tone">
                 {{ sourceMeta(item.source).label }}
               </StatusTag>
+              <StatusTag v-if="projectOf(item)" :tone="projectTone(projectOf(item))">
+                {{ projectOf(item)?.name }}
+              </StatusTag>
+              <StatusTag v-if="item.enabled === false" tone="gray">已禁用</StatusTag>
             </div>
             <div class="trash-meta">
               <span>{{ scriptMetaText(item) }}</span>

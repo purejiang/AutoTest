@@ -1,12 +1,16 @@
 <script setup lang="ts">
-// 添加脚本到运行队列：可多选、带搜索、已在队列里的置灰。
-// 列表按「页」累加加载（首屏 50 条，底部「加载更多」），保证脚本超过一页后仍能翻到任何脚本；
-// 单次请求上限 500（后端 MAX_LIMIT），超过时提示用搜索缩小范围。
+// 添加脚本到运行队列：可多选、带搜索、按项目分组、已在队列里的置灰。
+// - 默认只列启用的脚本（禁用的后端会拒绝运行）；「显示已禁用」只用于查看，禁用项不可勾选；
+// - 列表按「页」累加加载（首屏 50 条，底部「加载更多」），保证脚本超过一页后仍能翻到任何脚本；
+//   单次请求上限 500（后端 MAX_LIMIT），超过时提示用搜索缩小范围。
 import { computed, ref, watch } from 'vue'
 
+import { useProjects } from '@/api/projects'
 import { useScripts } from '@/api/scripts'
 import { orderedSelection } from '@/lib/orderedSelection'
 import type { Script } from '@/types/api'
+
+import { groupByProject, type ScriptProjectGroup } from '@/features/scripts/lib/projects'
 
 const PAGE_SIZE = 50
 const MAX_LOADED = 500
@@ -25,17 +29,31 @@ const emit = defineEmits<{
 const searchInput = ref('')
 const search = ref('')
 const limit = ref(PAGE_SIZE)
+const showDisabled = ref(false)
 const selected = ref<Set<string>>(new Set())
 let searchTimer: ReturnType<typeof setTimeout> | null = null
 
+const projectsQuery = useProjects()
+const projects = computed(() => projectsQuery.data.value ?? [])
+
 const scriptsQuery = useScripts(
-  computed(() => ({ query: search.value, limit: limit.value, offset: 0 })),
+  computed(() => ({
+    query: search.value,
+    limit: limit.value,
+    offset: 0,
+    enabled: showDisabled.value ? 'all' : 'true',
+  })),
 )
 const scripts = computed<Script[]>(() => scriptsQuery.data.value?.items ?? [])
 const total = computed(() => scriptsQuery.data.value?.total ?? 0)
 const queued = computed(() => new Set(props.queuedIds))
+const groups = computed<ScriptProjectGroup[]>(() => groupByProject(scripts.value, projects.value))
 
-const selectable = computed(() => scripts.value.filter((script) => !queued.value.has(script.id)))
+function isPickable(script: Script): boolean {
+  return !queued.value.has(script.id) && script.enabled !== false
+}
+
+const selectable = computed(() => scripts.value.filter(isPickable))
 const allSelected = computed(
   () => selectable.value.length > 0 && selectable.value.every((script) => selected.value.has(script.id)),
 )
@@ -52,6 +70,12 @@ watch(searchInput, (value) => {
   }, 250)
 })
 
+watch(showDisabled, () => {
+  // 数据集变了，勾选只保留仍然可选项。
+  const pickable = new Set(selectable.value.map((script) => script.id))
+  selected.value = new Set([...selected.value].filter((id) => pickable.has(id)))
+})
+
 watch(
   () => props.open,
   (open) => {
@@ -59,6 +83,7 @@ watch(
     searchInput.value = ''
     search.value = ''
     limit.value = PAGE_SIZE
+    showDisabled.value = false
     selected.value = new Set()
   },
 )
@@ -68,7 +93,7 @@ function loadMore(): void {
 }
 
 function toggle(script: Script): void {
-  if (queued.value.has(script.id)) return
+  if (!isPickable(script)) return
   const next = new Set(selected.value)
   if (next.has(script.id)) next.delete(script.id)
   else next.add(script.id)
@@ -77,6 +102,22 @@ function toggle(script: Script): void {
 
 function toggleAll(): void {
   selected.value = allSelected.value ? new Set() : new Set(selectable.value.map((script) => script.id))
+}
+
+/** 组头：全选 / 取消全选本组（按列表顺序追加到已选集合末尾）。 */
+function toggleGroup(group: ScriptProjectGroup): void {
+  const ids = group.scripts.filter(isPickable).map((script) => script.id)
+  const everySelected = ids.length > 0 && ids.every((id) => selected.value.has(id))
+  const next = new Set(selected.value)
+  for (const id of ids) {
+    if (everySelected) next.delete(id)
+    else next.add(id)
+  }
+  selected.value = next
+}
+
+function groupSelectedCount(group: ScriptProjectGroup): number {
+  return group.scripts.filter((script) => selected.value.has(script.id)).length
 }
 
 function confirm(): void {
@@ -89,7 +130,7 @@ function confirm(): void {
 
 function scriptMeta(script: Script): string {
   const steps = script.step_count ?? script.data?.steps?.length ?? 0
-  const vars = Object.keys(script.data?.variables ?? {}).length
+  const vars = script.variable_count ?? Object.keys(script.data?.variables ?? {}).length
   return `${steps} 步 · ${vars > 0 ? `${vars} 变量` : '无变量'}`
 }
 </script>
@@ -108,32 +149,60 @@ function scriptMeta(script: Script): string {
 
     <el-input v-model="searchInput" size="small" placeholder="搜索脚本名称" clearable />
 
+    <div class="scripts-pick-head">
+      <span class="console-hint">{{ scripts.length }} / {{ total }} 个脚本</span>
+      <span class="spacer" />
+      <el-checkbox v-model="showDisabled" size="small">显示已禁用</el-checkbox>
+    </div>
+
     <div class="console-queue-pick-list">
-      <div
-        v-for="script in scripts"
-        :key="script.id"
-        :class="['console-queue-pick', { 'is-queued': queued.has(script.id) }]"
-        role="button"
-        tabindex="0"
-        @click="toggle(script)"
-        @keydown.enter.prevent="toggle(script)"
-        @keydown.space.prevent="toggle(script)"
-      >
-        <el-checkbox
-          :model-value="selected.has(script.id)"
-          :disabled="queued.has(script.id)"
-          @click.stop
-          @change="toggle(script)"
-        />
-        <span style="flex: 1; min-width: 0">
-          <span class="qp-name">{{ script.name || script.id }}</span>
-          <span class="qp-meta">{{ scriptMeta(script) }}</span>
-        </span>
-        <span v-if="queued.has(script.id)" class="q-queued">已在队列</span>
-      </div>
+      <template v-for="group in groups" :key="group.projectId ?? '__unassigned'">
+        <div
+          class="console-queue-group"
+          role="button"
+          tabindex="0"
+          :title="groupSelectedCount(group) > 0 ? '取消全选本项目' : '全选本项目'"
+          @click="toggleGroup(group)"
+          @keydown.enter.prevent="toggleGroup(group)"
+        >
+          <span class="project-dot" :class="group.tone" />
+          <span class="qg-name">{{ group.name }}</span>
+          <span class="qg-count">{{ group.scripts.length }}</span>
+          <span class="qg-action">{{ groupSelectedCount(group) > 0 ? '取消全选' : '全选' }}</span>
+        </div>
+        <div
+          v-for="script in group.scripts"
+          :key="script.id"
+          :class="[
+            'console-queue-pick',
+            { 'is-queued': queued.has(script.id), 'is-disabled': script.enabled === false },
+          ]"
+          role="button"
+          tabindex="0"
+          :title="script.enabled === false ? '脚本已禁用，不能运行；先在脚本页重新启用' : undefined"
+          @click="toggle(script)"
+          @keydown.enter.prevent="toggle(script)"
+          @keydown.space.prevent="toggle(script)"
+        >
+          <el-checkbox
+            :model-value="selected.has(script.id)"
+            :disabled="!isPickable(script)"
+            @click.stop
+            @change="toggle(script)"
+          />
+          <span style="flex: 1; min-width: 0">
+            <span class="qp-name">{{ script.name || script.id }}</span>
+            <span class="qp-meta">{{ scriptMeta(script) }}</span>
+          </span>
+          <span v-if="script.enabled === false" class="q-queued">已禁用</span>
+          <span v-else-if="queued.has(script.id)" class="q-queued">已在队列</span>
+        </div>
+      </template>
 
       <p v-if="scriptsQuery.isPending.value" class="console-hint">加载中…</p>
-      <p v-else-if="scripts.length === 0" class="console-hint">没有匹配的脚本</p>
+      <p v-else-if="scripts.length === 0" class="console-hint">
+        {{ showDisabled ? '没有匹配的脚本' : '没有匹配的脚本（已禁用的默认不显示）' }}
+      </p>
     </div>
 
     <!-- 放在滚动区外：不用滚到底也能看到「还有多少没加载」。 -->
@@ -161,6 +230,66 @@ function scriptMeta(script: Script): string {
 </template>
 
 <style scoped>
+.scripts-pick-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+  margin-top: 6px;
+}
+
+.console-queue-group {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 26px;
+  padding: 0 8px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+}
+
+.console-queue-group:hover {
+  color: var(--ink);
+}
+
+.qg-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qg-count {
+  color: var(--muted-2);
+  font-family: var(--mono);
+  font-weight: 400;
+}
+
+.qg-action {
+  color: var(--accent);
+  font-weight: 500;
+  opacity: 0;
+  transition: opacity 160ms var(--ease-out, ease-out);
+}
+
+.console-queue-group:hover .qg-action,
+.console-queue-group:focus-visible .qg-action {
+  opacity: 1;
+}
+
+.console-queue-pick.is-disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .scripts-load-row {
   display: flex;
   align-items: center;

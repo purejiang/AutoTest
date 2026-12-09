@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
+import { useProjects } from '@/api/projects'
 import { useScript, useScripts } from '@/api/scripts'
 import type { NodeType, Target } from '@/types/api'
 import { numberOrNull } from '@/lib/format'
@@ -10,6 +11,7 @@ import HelpTip from '@/components/HelpTip.vue'
 import Notice from '@/components/Notice.vue'
 import VariableField from '@/components/VariableField.vue'
 
+import { groupByProject, type ScriptProjectGroup } from './lib/projects'
 import KeyValueEditor from './KeyValueEditor.vue'
 import TargetEditor from './TargetEditor.vue'
 
@@ -22,8 +24,14 @@ const emit = defineEmits<{ change: [params: Record<string, unknown>] }>()
 
 // 12 类节点 params 的字段差异很大；这里用宽松对象读取，字段级仍由后端 schema 校验。
 const p = computed(() => props.params as Record<string, any>)
-// 子脚本候选：后端单次上限 500（MAX_LIMIT）；超过时靠 el-select 自带的过滤输入缩小范围。
-const scriptsQuery = useScripts({ limit: 500 })
+// 子脚本候选：只列启用的脚本（禁用的后端会拒绝运行），单次上限 500（MAX_LIMIT）；
+// 超过时靠 el-select 自带的过滤输入缩小范围。按项目分组，父子脚本通常在同一个项目里。
+const scriptsQuery = useScripts({ limit: 500, enabled: 'true' })
+const projectsQuery = useProjects()
+const projects = computed(() => projectsQuery.data.value ?? [])
+const scriptGroups = computed<ScriptProjectGroup[]>(() =>
+  groupByProject(scriptsQuery.data.value?.items ?? [], projects.value),
+)
 const childScriptQuery = useScript(
   computed(() => (props.type === 'sub_script' ? String(p.value.script_id || '') : '')),
 )
@@ -57,9 +65,14 @@ const ASSERT_KINDS = [
 ]
 
 const scriptOptions = computed(() =>
-  (scriptsQuery.data.value?.items ?? []).map((script) => ({
-    value: script.id,
-    label: `${script.name}（${script.step_count ?? script.data?.steps?.length ?? '?'} 节点）`,
+  scriptGroups.value.map((group) => ({
+    projectId: group.projectId,
+    label: group.name,
+    tone: group.tone,
+    options: group.scripts.map((script) => ({
+      value: script.id,
+      label: `${script.name}（${script.step_count ?? script.data?.steps?.length ?? '?'} 节点）`,
+    })),
   })),
 )
 
@@ -446,16 +459,22 @@ const needsAssertValue = computed(() => p.value.kind === 'text_contains' || p.va
         size="small"
         filterable
         :loading="scriptsQuery.isLoading.value"
-        placeholder="选择要调用的脚本"
+        placeholder="选择要调用的脚本（已禁用的脚本不列出）"
         style="width: 100%"
         @update:model-value="patch({ script_id: $event })"
       >
-        <el-option
-          v-for="option in scriptOptions"
-          :key="option.value"
-          :value="option.value"
-          :label="option.label"
-        />
+        <el-option-group
+          v-for="group in scriptOptions"
+          :key="group.projectId ?? '__unassigned'"
+          :label="group.label"
+        >
+          <el-option
+            v-for="option in group.options"
+            :key="option.value"
+            :value="option.value"
+            :label="option.label"
+          />
+        </el-option-group>
       </el-select>
     </el-form-item>
     <el-form-item label="变量覆盖（可选）">

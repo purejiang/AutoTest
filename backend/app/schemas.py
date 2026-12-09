@@ -572,12 +572,16 @@ def _error_subject(data: Any, loc: tuple[Any, ...]) -> str:
 def validate_script(
     data: Any,
     known_script_ids: set[str] | None = None,
+    disabled_script_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     """返回 {valid, errors[], warnings[], script?}。errors 项：{path, code, message}。
 
     message 会带上节点 id/名称（如「节点 s3（点击1）: target by=text requires value」），
     因为前端 toast 只展示 message、不展示 path，只给 "target by=text requires value"
     用户根本不知道是哪个节点。
+
+    known_script_ids / disabled_script_ids 用于 sub_script 引用的语义检查：不存在 → warning
+    ``sub_script_missing``；已禁用 → warning ``sub_script_disabled``（运行预检会硬拦截）。
     """
     errors: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
@@ -680,6 +684,14 @@ def validate_script(
                     "path": f"steps[{index}].params.script_id",
                     "code": "sub_script_missing",
                     "message": f"子脚本不存在（运行时会失败）: {sid}",
+                }
+            )
+        elif disabled_script_ids is not None and sid in disabled_script_ids:
+            warnings.append(
+                {
+                    "path": f"steps[{index}].params.script_id",
+                    "code": "sub_script_disabled",
+                    "message": f"子脚本已禁用（运行前需先启用或改指向）: {sid}",
                 }
             )
     return {"valid": not errors, "errors": errors, "warnings": warnings, "script": script}

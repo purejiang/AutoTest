@@ -9,7 +9,10 @@
   定义，写入前一律 `schemas.validate_script()`（id 唯一、goto 目标等），失败抛 VALIDATION_ERROR；
 - 文件名只允许 `[A-Za-z0-9_-]{1,64}`（防路径穿越）；
 - 已解析的记录按 (mtime_ns, size) 进程内缓存（见「记录缓存」），脚本多了之后列表/引用检查/预检
-  不必每次全量读盘解析。
+  不必每次全量读盘解析；
+- 信封里的归属 / 启停字段（v0.4.0）：``project_id``（所属项目，null = 未归类）、``enabled``
+  （false = 禁用：默认不进选择器、禁止运行、被引用时预检报错）、``disabled_reason``。它们不进
+  ``data``（导出/导入的是脚本本体），导入的脚本默认「未归类 + 启用」。
 """
 
 from __future__ import annotations
@@ -41,6 +44,11 @@ SCRIPT_SOURCES: tuple[str, ...] = ("manual", "mirror", "physical", "imported", "
 SCRIPT_SORTS: tuple[str, ...] = ("updated_desc", "updated_asc", "name", "last_run_desc")
 # SQLite 对 IN (...) 的绑定变量数有上限（旧版默认 999），按最保守值分批取 last_run。
 _LAST_RUN_CHUNK = 400
+# 列表的 enabled 过滤值与「未归类」字面量（契约 §7.2）。
+_ENABLED_FILTERS: tuple[str, ...] = ("all", "true", "false")
+UNASSIGNED = "none"
+# 「没传这个字段」的哨兵：update/bulk-update 用它区分「不改」和「显式设为 null / 空」。
+_UNSET = object()
 
 # ---------------------------------------------------------------- 回收站
 # 软删除 = 把脚本文件移动到 <scripts_dir>/.trash/<id>.json，记录 _deleted_at；
@@ -123,6 +131,9 @@ def _write_record(record: dict[str, Any]) -> Path:
 def _records() -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     for path in sorted(config.scripts_dir().glob(f"*{_SUFFIX}")):
+        # pathlib 的 glob 会匹配点开头的文件；.projects.json 是项目注册表，不是脚本。
+        if path.name.startswith("."):
+            continue
         record = _read_record(path)
         if record is not None:
             records.append(record)
@@ -139,6 +150,7 @@ def _record_sort_key(record: dict[str, Any]) -> tuple[str, str, str]:
 
 def _record_to_dict(record: dict[str, Any], last_run: dict[str, Any] | None = None) -> dict[str, Any]:
     data = record.get("data") or {}
+    enabled = record_enabled(record)
     return {
         "id": str(record["id"]),
         "name": str(record.get("name") or ""),
@@ -151,10 +163,26 @@ def _record_to_dict(record: dict[str, Any], last_run: dict[str, Any] | None = No
         # 列表摘要：让列表/选择器 UI 不必读完整 data 就能显示「N 变量 · 子脚本 M」。
         "variable_count": variable_count(data),
         "sub_script_count": sub_script_count(data),
+        # 归属 / 启停（信封字段）：未归类 = null；禁用时才带原因。
+        "project_id": record_project_id(record),
+        "enabled": enabled,
+        "disabled_reason": str(record.get("disabled_reason") or "") if not enabled else "",
         "created_at": record.get("created_at"),
         "updated_at": record.get("updated_at"),
         "last_run": last_run,
     }
+
+
+def record_enabled(record: dict[str, Any]) -> bool:
+    """只有显式 ``enabled: false`` 才是禁用；缺失 / 其他值一律按启用。"""
+    return record.get("enabled") is not False
+
+
+def record_project_id(record: dict[str, Any]) -> str | None:
+    value = record.get("project_id")
+    if value is None or str(value).strip() == "":
+        return None
+    return str(value).strip()
 
 
 def exists(script_id: str) -> bool:
@@ -304,9 +332,18 @@ def known_script_ids(session: Session | None = None) -> set[str]:
     return {str(record["id"]) for record in _records()}
 
 
+def disabled_script_ids() -> set[str]:
+    """已禁用的脚本 id（校验时用来给「引用了禁用子脚本」加 warning）。"""
+    return {str(record["id"]) for record in _records() if not record_enabled(record)}
+
+
 def validate_data(session: Session | None, data: Any) -> dict[str, Any]:
     """结构 + 语义校验；返回 {valid, errors[], warnings[]}（可直接 JSON 返回）。"""
-    result = schemas.validate_script(data, known_script_ids=known_script_ids(session))
+    result = schemas.validate_script(
+        data,
+        known_script_ids=known_script_ids(session),
+        disabled_script_ids=disabled_script_ids(),
+    )
     return {
         "valid": bool(result.get("valid")),
         "errors": result.get("errors") or [],
@@ -417,7 +454,14 @@ def _new_id() -> str:
 
 
 # ---------------------------------------------------------------- 查询
-def _check_list_args(*, source: str | None, result: str | None, sort: str | None) -> None:
+def _check_list_args(
+    *,
+    source: str | None,
+    result: str | None,
+    sort: str | None,
+    project_id: str | None = None,
+    enabled: str = "all",
+) -> None:
     if source is not None and source not in SCRIPT_SOURCES:
         raise ApiError(
             "INVALID_ARGUMENT",
@@ -436,10 +480,28 @@ def _check_list_args(*, source: str | None, result: str | None, sort: str | None
             f"unknown script sort: {sort}",
             {"sort": sort, "expected": list(SCRIPT_SORTS)},
         )
+    if enabled not in _ENABLED_FILTERS:
+        raise ApiError(
+            "INVALID_ARGUMENT",
+            f"unknown enabled filter: {enabled}",
+            {"enabled": enabled, "expected": list(_ENABLED_FILTERS)},
+        )
+    if project_id is not None and project_id != UNASSIGNED:
+        from . import project_service  # noqa: PLC0415 - 延迟导入避免循环依赖
+
+        project_service.require_project(project_id)
 
 
 def _record_source(record: dict[str, Any]) -> str:
     return str(record.get("source") or "manual")
+
+
+def _effective_project_id(record: dict[str, Any], known: set[str] | None) -> str | None:
+    """所属项目；指向已不存在的项目（手改/删项目未迁移）按「未归类」处理。"""
+    project_id = record_project_id(record)
+    if project_id is None:
+        return None
+    return project_id if known is None or project_id in known else None
 
 
 def _filter_records(
@@ -448,15 +510,32 @@ def _filter_records(
     query: str | None = None,
     origin_recording_id: str | None = None,
     source: str | None = None,
+    project_id: str | None = None,
+    enabled: str = "all",
 ) -> list[dict[str, Any]]:
-    """不依赖运行记录的过滤（搜索 name/notes、来源录制、来源），全部在分页之前生效。"""
+    """不依赖运行记录的过滤（搜索、来源录制、来源、项目、启停），全部在分页之前生效。
+
+    project_id：项目 id 或 ``none``（未归类，含指向已不存在项目的）；enabled：``true`` / ``false``。
+    """
     origin = str(origin_recording_id or "").strip()
     text = (query or "").strip().casefold()
+    only_project = str(project_id or "").strip() if project_id is not None else ""
+    known: set[str] | None = None
+    if only_project == UNASSIGNED:
+        from . import project_service  # noqa: PLC0415 - 延迟导入避免循环依赖
+
+        known = project_service.known_project_ids()
     picked: list[dict[str, Any]] = []
     for record in records:
         if origin and str(record.get("origin_recording_id") or "") != origin:
             continue
         if source and _record_source(record) != source:
+            continue
+        if only_project and _effective_project_id(record, known) != (
+            None if only_project == UNASSIGNED else only_project
+        ):
+            continue
+        if enabled != "all" and record_enabled(record) is not (enabled == "true"):
             continue
         if text and (
             text not in str(record.get("name") or "").casefold()
@@ -515,22 +594,27 @@ def list_scripts(
     source: str | None = None,
     result: str | None = None,
     sort: str = "updated_desc",
+    project_id: str | None = None,
+    enabled: str = "all",
 ) -> dict[str, Any]:
     """GET /api/scripts：服务端过滤 + 排序后再分页，total 为命中总数。
 
     - query：name/notes 模糊匹配；origin_recording_id：只看某次录制生成的脚本；
     - source：脚本来源；result：最近一次运行的结果桶（run_status 口径）；
+    - project_id：项目 id 或 ``none``（未归类）；enabled：``true`` / ``false`` / ``all``（默认）；
     - sort：updated_desc（默认）/ updated_asc / name / last_run_desc。
-    items 带 step_count / variable_count / sub_script_count 与 last_run（只给当前页）。
+    items 带 step_count / variable_count / sub_script_count / project_id / enabled 与 last_run（只给当前页）。
     """
     limit = max(1, min(int(limit), MAX_LIMIT))
     offset = max(0, int(offset))
-    _check_list_args(source=source, result=result, sort=sort)
+    _check_list_args(source=source, result=result, sort=sort, project_id=project_id, enabled=enabled)
     records = _filter_records(
         _records(),
         query=query,
         origin_recording_id=origin_recording_id,
         source=source,
+        project_id=project_id,
+        enabled=enabled,
     )
     # 结果筛选 / 按最近运行排序都需要「全部命中」的 last_run；其余情况只给当前页取。
     needs_all_runs = result is not None or sort == "last_run_desc"
@@ -562,39 +646,91 @@ def script_facets(
     *,
     source: str | None = None,
     result: str | None = None,
+    project_id: str | None = None,
+    enabled: str = "all",
 ) -> dict[str, Any]:
     """GET /api/scripts/facets：各筛选维度的计数（标准 faceted search）。
 
     每个维度在「其他筛选都生效、唯独不限定本维度」的集合上计数，所以 chip 上的数字
     就是点下去会得到的条数；query / origin_recording_id 不是维度，对所有计数都生效。
-    返回 {total, results:{success,partial,failed,draft}, sources:{manual,…}}。
+    返回 {total, results:{success,partial,failed,draft}, sources:{manual,…},
+    projects:[{project_id,name,count}]（含未归类 project_id=null，按名称排序、未归类最后）,
+    enabled:{on,off}}。
     """
-    _check_list_args(source=source, result=result, sort=None)
+    from . import project_service  # noqa: PLC0415 - 延迟导入避免循环依赖
+
+    _check_list_args(source=source, result=result, sort=None, project_id=project_id, enabled=enabled)
     base = _filter_records(_records(), query=query, origin_recording_id=origin_recording_id)
     last_runs = _last_runs(session, [str(record["id"]) for record in base]) if base else {}
+    known = project_service.known_project_ids()
 
-    def pick(*, only_source: str | None, only_result: str | None) -> list[dict[str, Any]]:
+    def pick(
+        *,
+        only_source: str | None,
+        only_result: str | None,
+        only_project: str | None,
+        only_enabled: str,
+    ) -> list[dict[str, Any]]:
         return [
             record
             for record in base
             if (only_source is None or _record_source(record) == only_source)
             and _matches_result(last_runs.get(str(record["id"])), only_result)
+            and _matches_project(record, only_project, known)
+            and (only_enabled == "all" or record_enabled(record) is (only_enabled == "true"))
         ]
 
+    others = {
+        "only_source": source,
+        "only_result": result,
+        "only_project": project_id,
+        "only_enabled": enabled,
+    }
     results = {bucket: 0 for bucket in RUN_RESULT_FILTERS}
-    for record in pick(only_source=source, only_result=None):
+    for record in pick(**{**others, "only_result": None}):
         bucket = _result_bucket(last_runs.get(str(record["id"])))
         if bucket:
             results[bucket] += 1
     sources = {name: 0 for name in SCRIPT_SOURCES}
-    for record in pick(only_source=None, only_result=result):
+    for record in pick(**{**others, "only_source": None}):
         name = _record_source(record)
         sources[name] = sources.get(name, 0) + 1
+    # 项目维度：注册表里的项目都列（0 个也列，下拉里仍可点），未归类最后。
+    registry = project_service.load_projects()
+    project_counts: dict[str, int] = {str(item["id"]): 0 for item in registry}
+    unassigned = 0
+    for record in pick(**{**others, "only_project": None}):
+        effective = _effective_project_id(record, known)
+        if effective is None:
+            unassigned += 1
+        else:
+            project_counts[effective] = project_counts.get(effective, 0) + 1
+    projects = [
+        {
+            "project_id": str(item["id"]),
+            "name": str(item.get("name") or ""),
+            "count": project_counts.get(str(item["id"]), 0),
+        }
+        for item in registry
+    ]
+    projects.append({"project_id": None, "name": "未归类", "count": unassigned})
+    enabled_counts = {"on": 0, "off": 0}
+    for record in pick(**{**others, "only_enabled": "all"}):
+        enabled_counts["on" if record_enabled(record) else "off"] += 1
     return {
-        "total": len(pick(only_source=source, only_result=result)),
+        "total": len(pick(**others)),
         "results": results,
         "sources": sources,
+        "projects": projects,
+        "enabled": enabled_counts,
     }
+
+
+def _matches_project(record: dict[str, Any], only_project: str | None, known: set[str]) -> bool:
+    if only_project is None:
+        return True
+    wanted = None if only_project == UNASSIGNED else only_project
+    return _effective_project_id(record, known) == wanted
 
 
 def get_script(session: Session, script_id: str) -> dict[str, Any]:
@@ -641,6 +777,49 @@ def _seed_new_script_defaults(payload: dict[str, Any], *, force: bool = False) -
         settings["on_fail"] = value if value in _VALID_ON_FAIL else "abort"
 
 
+def _normalize_project_id(value: Any) -> str | None:
+    """project_id 入参归一：None / 空串 / ``none`` = 未归类；否则必须是已存在的项目（422）。"""
+    if value is None or str(value).strip() == "" or str(value).strip() == UNASSIGNED:
+        return None
+    project_id = str(value).strip()
+    from . import project_service  # noqa: PLC0415 - 延迟导入避免循环依赖
+
+    if project_service.get_project(project_id) is None:
+        raise ApiError(
+            "VALIDATION_ERROR",
+            f"项目不存在：{project_id}",
+            {"field": "project_id", "id": project_id},
+        )
+    return project_id
+
+
+def _normalize_disabled_reason(value: Any) -> str:
+    return str(value or "").strip()[:500]
+
+
+def _apply_metadata(
+    record: dict[str, Any],
+    *,
+    project_id: Any = _UNSET,
+    enabled: Any = _UNSET,
+    disabled_reason: Any = _UNSET,
+) -> None:
+    """把显式传入的归属 / 启停字段写到记录上；没传（_UNSET）的保持不变。
+
+    启用（enabled=true）时顺带清空 disabled_reason；单独改 reason 只在禁用状态下保留。
+    """
+    if project_id is not _UNSET:
+        record["project_id"] = _normalize_project_id(project_id)
+    if enabled is not _UNSET:
+        record["enabled"] = bool(enabled)
+    if disabled_reason is not _UNSET:
+        record["disabled_reason"] = _normalize_disabled_reason(disabled_reason)
+    if record_enabled(record):
+        record["disabled_reason"] = ""
+    else:
+        record.setdefault("disabled_reason", "")
+
+
 def _save_record(
     *,
     data: dict[str, Any],
@@ -650,6 +829,8 @@ def _save_record(
     origin_recording_id: str | None = None,
     script_id: str | None = None,
     created_at: str | None = None,
+    project_id: str | None = None,
+    enabled: bool = True,
 ) -> dict[str, Any]:
     stamp = now_iso()
     record = {
@@ -661,6 +842,10 @@ def _save_record(
         "schema_version": int(data.get("schema_version") or 1),
         "created_at": created_at or stamp,
         "updated_at": stamp,
+        # 归属 / 启停：新建的脚本默认未归类 + 启用（显式写出，文件自解释）。
+        "project_id": _normalize_project_id(project_id),
+        "enabled": bool(enabled),
+        "disabled_reason": "",
         "data": data,
     }
     _write_record(record)
@@ -673,6 +858,7 @@ def create_script(
     notes: str = "",
     data: dict[str, Any] | None = None,
     source: str = "manual",
+    project_id: str | None = None,
 ) -> dict[str, Any]:
     payload = _normalize_payload(data, name=name, notes=notes)
     _seed_new_script_defaults(payload, force=data is None)
@@ -682,6 +868,7 @@ def create_script(
         name=str(payload["name"]),
         notes=str(payload.get("notes") or ""),
         source=source,
+        project_id=project_id,
     )
     return _record_to_dict(record)
 
@@ -696,8 +883,9 @@ def create_script_record(
     origin_recording_id: str | None = None,
     script_id: str | None = None,
     created_at: str | None = None,
+    project_id: str | None = None,
 ) -> dict[str, Any]:
-    """录制转换用：带指定 id / 来源 / 来源录制的脚本落盘。"""
+    """录制转换 / 快照恢复用：带指定 id / 来源 / 来源录制 / 项目的脚本落盘。"""
     payload = _normalize_payload(data, name=name, notes=notes)
     record = _save_record(
         data=payload,
@@ -707,6 +895,7 @@ def create_script_record(
         origin_recording_id=origin_recording_id,
         script_id=script_id,
         created_at=created_at,
+        project_id=project_id,
     )
     return _record_to_dict(record)
 
@@ -717,28 +906,102 @@ def update_script(
     name: str | None = None,
     notes: str | None = None,
     data: dict[str, Any] | None = None,
+    *,
+    project_id: Any = _UNSET,
+    enabled: Any = _UNSET,
+    disabled_reason: Any = _UNSET,
 ) -> dict[str, Any]:
+    """更新脚本。name/notes/data 任一传入 = 内容修改（校验 + 刷新 updated_at）；
+    只传归属 / 启停字段 = 元数据修改：不重新校验内容、不改 updated_at（「最近修改」仍指内容改动）。
+    project_id / enabled / disabled_reason 未传（_UNSET）时保持原值；显式传 null / 空串 = 未归类。
+    """
     record = read_record(script_id)
-    if data is not None and not isinstance(data, dict):
-        raise ApiError("INVALID_ARGUMENT", "script data must be an object", {"type": type(data).__name__})
-    payload = copy.deepcopy(data) if isinstance(data, dict) else copy.deepcopy(record.get("data") or {})
-    target_name = (name or "").strip() or str(payload.get("name") or "").strip() or str(record.get("name") or "")
-    payload["name"] = target_name
-    if notes is None:
-        payload.setdefault("notes", record.get("notes") or "")
-    else:
-        payload["notes"] = str(notes)
-    payload.setdefault("schema_version", int(record.get("schema_version") or 1))
-    _fold_legacy_retry_defaults(payload)
-    normalize_target_resource_ids(payload)
-    _ensure_valid(session, payload)
-    record["name"] = target_name
-    record["notes"] = str(payload.get("notes") or "")
-    record["schema_version"] = int(payload.get("schema_version") or 1)
-    record["data"] = payload
-    record["updated_at"] = now_iso()
+    content_changed = data is not None or name is not None or notes is not None
+    metadata_given = any(value is not _UNSET for value in (project_id, enabled, disabled_reason))
+    if not content_changed and not metadata_given:
+        raise ApiError("INVALID_ARGUMENT", "nothing to update", {"id": str(record["id"])})
+    if content_changed:
+        if data is not None and not isinstance(data, dict):
+            raise ApiError("INVALID_ARGUMENT", "script data must be an object", {"type": type(data).__name__})
+        payload = (
+            copy.deepcopy(data) if isinstance(data, dict) else copy.deepcopy(record.get("data") or {})
+        )
+        target_name = (
+            (name or "").strip() or str(payload.get("name") or "").strip() or str(record.get("name") or "")
+        )
+        payload["name"] = target_name
+        if notes is None:
+            payload.setdefault("notes", record.get("notes") or "")
+        else:
+            payload["notes"] = str(notes)
+        payload.setdefault("schema_version", int(record.get("schema_version") or 1))
+        _fold_legacy_retry_defaults(payload)
+        normalize_target_resource_ids(payload)
+        _ensure_valid(session, payload)
+        record["name"] = target_name
+        record["notes"] = str(payload.get("notes") or "")
+        record["schema_version"] = int(payload.get("schema_version") or 1)
+        record["data"] = payload
+        record["updated_at"] = now_iso()
+    # 先归一（项目不存在 → 422，此时记录还没被改动），再写。
+    normalized = {
+        "project_id": _normalize_project_id(project_id) if project_id is not _UNSET else _UNSET,
+        "enabled": bool(enabled) if enabled is not _UNSET else _UNSET,
+        "disabled_reason": (
+            _normalize_disabled_reason(disabled_reason) if disabled_reason is not _UNSET else _UNSET
+        ),
+    }
+    _apply_metadata(record, **normalized)
     _write_record(record)
     return _record_to_dict(record, _last_runs(session, [str(record["id"])]).get(str(record["id"])))
+
+
+def script_ids_in_project(project_id: str | None) -> list[str]:
+    """属于某项目的脚本 id（project_id 为 None = 未归类，含指向已不存在项目的）。"""
+    from . import project_service  # noqa: PLC0415 - 延迟导入避免循环依赖
+
+    known = project_service.known_project_ids()
+    wanted = str(project_id or "").strip() or None
+    return [
+        str(record["id"])
+        for record in _records()
+        if _effective_project_id(record, known) == wanted
+    ]
+
+
+def bulk_update_scripts(
+    session: Session,
+    script_ids: list[str],
+    *,
+    project_id: Any = _UNSET,
+    enabled: Any = _UNSET,
+    disabled_reason: Any = _UNSET,
+) -> dict[str, Any]:
+    """批量改归属 / 启停：单条失败不影响其他，返回 {updated, failed:[{id,code,message}]}（同 bulk-delete）。"""
+    if all(value is _UNSET for value in (project_id, enabled, disabled_reason)):
+        raise ApiError("INVALID_ARGUMENT", "nothing to update", {"fields": []})
+    # 先整体校验一次（项目不存在时整批拒绝，而不是每条都失败一遍）。
+    if project_id is not _UNSET:
+        _normalize_project_id(project_id)
+    updated = 0
+    failed: list[dict[str, Any]] = []
+    for script_id in dict.fromkeys(str(item) for item in script_ids):
+        try:
+            update_script(
+                session,
+                script_id,
+                project_id=project_id,
+                enabled=enabled,
+                disabled_reason=disabled_reason,
+            )
+        except ApiError as exc:
+            failed.append({"id": script_id, "code": exc.code, "message": exc.message})
+        except Exception as exc:  # noqa: BLE001 - 单条失败不能中断整批
+            logger.exception("bulk update script failed: %s", script_id)
+            failed.append({"id": script_id, "code": "INTERNAL", "message": f"{type(exc).__name__}: {exc}"})
+        else:
+            updated += 1
+    return {"updated": updated, "failed": failed}
 
 
 def sub_script_references(
@@ -828,6 +1091,53 @@ def missing_sub_script_references(script_id: str) -> list[dict[str, Any]]:
                 continue
             stack.append((child_id, meta))
     return missing
+
+
+def disabled_sub_script_references(script_id: str) -> list[dict[str, Any]]:
+    """递归找出依赖树里「启用的 sub_script 节点引用了已禁用脚本」的位置（run 启动前预检）。
+
+    与 missing_sub_script_references 同口径：只沿启用的节点递归，不进入禁用子脚本的内部
+    （它本来就不该跑）；缺失的引用由 missing 检查负责，这里不重复报。
+    """
+    records = {str(record["id"]): record for record in _records() if record.get("id")}
+    disabled: list[dict[str, Any]] = []
+    visited: set[str] = set()
+    stack: list[str] = [str(script_id)]
+    while stack:
+        current_id = stack.pop()
+        if current_id in visited:
+            continue
+        visited.add(current_id)
+        record = records.get(current_id)
+        data = record.get("data") if record else None
+        steps = data.get("steps") if isinstance(data, dict) else None
+        if not isinstance(steps, list):
+            continue
+        for step in steps:
+            if not isinstance(step, dict) or step.get("type") != "sub_script":
+                continue
+            if step.get("enabled") is False:
+                continue
+            params = step.get("params")
+            child_id = str((params or {}).get("script_id") or "") if isinstance(params, dict) else ""
+            if not child_id:
+                continue
+            child = records.get(child_id)
+            if child is None or record_enabled(child):
+                stack.append(child_id)
+                continue
+            disabled.append(
+                {
+                    "script_id": current_id,
+                    "script_name": str((records.get(current_id) or {}).get("name") or current_id),
+                    "step_id": str(step.get("id") or ""),
+                    "step_name": str(step.get("name") or step.get("id") or ""),
+                    "disabled_script_id": child_id,
+                    "disabled_script_name": str(child.get("name") or child_id),
+                    "disabled_reason": str(child.get("disabled_reason") or ""),
+                }
+            )
+    return disabled
 
 
 def _check_deletable_references(
@@ -979,6 +1289,8 @@ def duplicate_script(session: Session, script_id: str, name: str | None = None) 
         notes=str(record.get("notes") or ""),
         source=str(record.get("source") or "manual"),
         origin_recording_id=record.get("origin_recording_id"),
+        # 副本留在同一个项目里，且一律是启用的（新副本是新的工作脚本）。
+        project_id=record_project_id(record),
     )
     return _record_to_dict(clone)
 
@@ -1049,9 +1361,13 @@ __all__ = [
     "MAX_LIMIT",
     "SCRIPT_SOURCES",
     "SCRIPT_SORTS",
+    "UNASSIGNED",
+    "bulk_update_scripts",
     "create_script",
     "create_script_record",
     "delete_script",
+    "disabled_script_ids",
+    "disabled_sub_script_references",
     "duplicate_script",
     "export_script",
     "forget_record_cache",
@@ -1062,7 +1378,10 @@ __all__ = [
     "migrate_db_scripts_to_files",
     "read_record",
     "read_script_data",
+    "record_enabled",
+    "record_project_id",
     "script_facets",
+    "script_ids_in_project",
     "script_names",
     "step_count",
     "sub_script_count",

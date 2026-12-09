@@ -242,6 +242,17 @@ export interface ScriptData {
 
 export type ScriptSource = 'manual' | 'mirror' | 'physical' | 'imported' | 'restored'
 
+/** 项目 = 脚本的归属分组（一个脚本最多属于一个项目；null = 未归类）。 */
+export interface Project {
+  id: string
+  name: string
+  /** 复用 StatusTag 的 tone（blue/green/violet/amber/cyan/gray）；空 = 前端自动配色。 */
+  color: string
+  notes: string
+  created_at: string | null
+  updated_at: string | null
+}
+
 /** 脚本列表排序（服务端；默认 updated_desc，与历史顺序一致）。 */
 export type ScriptSort = 'updated_desc' | 'updated_asc' | 'name' | 'last_run_desc'
 
@@ -258,6 +269,9 @@ export interface ScriptFacets {
   total: number
   results: Record<ScriptRunResult, number>
   sources: Record<string, number>
+  /** 注册表里的项目都列（含 0 个），未归类（project_id=null）最后。 */
+  projects?: Array<{ project_id: string | null; name: string; count: number }>
+  enabled?: { on: number; off: number }
 }
 
 /** 脚本列表/详情附带的“最近一次运行”摘要（后端 additive 字段）。 */
@@ -293,6 +307,11 @@ export interface Script {
   /** 列表摘要（后端 additive）：变量数 / 子脚本节点数，列表与选择器不必读完整 data。 */
   variable_count?: number
   sub_script_count?: number
+  /** 所属项目（信封字段）：null / 缺失 = 未归类；指向已删除项目时 UI 也按未归类显示。 */
+  project_id?: string | null
+  /** false = 已禁用：默认不进选择器、禁止运行、被引用时运行预检报错。 */
+  enabled?: boolean
+  disabled_reason?: string
   /** 脚本是 JSON 文件，时间戳可能缺失（导入/手写文件）时为 null。 */
   created_at: string | null
   updated_at: string | null

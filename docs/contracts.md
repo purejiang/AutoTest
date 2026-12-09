@@ -106,6 +106,12 @@ recording_events/reports，索引见 models.py。
 **v0.2.8 起脚本与配置不存 DB：**
 - 脚本 = `<scripts_dir>/<id>.json`（默认 `~/.autotest/scripts`，`runtime.scripts_dir` / `AUTOTEST_SCRIPTS_DIR` 可改），
   文件内容 `{id,name,notes,source,origin_recording_id,schema_version,created_at,updated_at,data}`；
+- **归属 / 启停信封字段（v0.4.0，全部可选、additive）**：`project_id`（所属项目 id；缺失 / null / 指向已不存在
+  的项目 = 未归类）、`enabled`（只有显式 `false` 才是禁用；缺失 / 其他值按启用）、`disabled_reason`（禁用原因，
+  ≤500 字，启用时清空）。它们是「本机库状态」，**不进 `data`**：导出 / 导入的是脚本本体，导入的脚本默认
+  「未归类 + 启用」；复制继承 `project_id` 且一律启用；回收站恢复原样保留；
+- 项目注册表 = `<scripts_dir>/.projects.json`：`{"schema_version":1,"projects":[{id,name,color,notes,
+  created_at,updated_at}]}`（见 §7.8）。点开头的文件不是脚本，脚本枚举一律跳过；
 - 配置 = `~/.autotest/config.json`（见 §11）；
 - `scripts` / `settings` 两张表只作为旧库迁移来源：启动时 `migrate_db_scripts_to_files()` /
   `migrate_db_settings_to_file()` 写入文件后清空表；文件已存在时不覆盖。
@@ -277,7 +283,8 @@ goto 目标、sub_script 存在性 warning）用 `schemas.validate_script()`。
   clamp 到目标屏幕），同一分辨率时不变。无该字段的旧脚本保持绝对像素。
   `swipe`/`drag` 的 `from`/`to` 各自可带 `source_screen`；`path` 采样点用节点级 `source_screen`。
   录制转脚本默认 `element`（元素优先）；元素不可用时回退到带源分辨率的 point。
-- `source` / `origin_recording_id` 是 DB 资源元数据（见 §2.1），不属于脚本 JSON。
+- `source` / `origin_recording_id` / `project_id` / `enabled` / `disabled_reason` 是资源元数据（见 §2 / §2.1），
+  不属于脚本 JSON（`data`）。
 - when：`null` 或一个新的条件树对象；**不接受** v0.1 的 `when.target/state` 结构。
   ```json
   {"mode": "require|optional", "timeout_ms": 0, "poll_interval_ms": 350,
@@ -422,8 +429,9 @@ POST /api/devices/{serial}/mirror/diag：浏览器每 5s 上报一条诊断采�
 > 录制挂钩：serial 有活跃录制时注入动作必须经 `app.recorder.hooks` 留痕（on_before_pointer→注入→on_action）。
 
 ### 7.2 脚本（be-core）
-GET /api/scripts?query=&origin_recording_id=&source=&result=&sort=&limit=&offset=；
-GET /api/scripts/facets?query=&origin_recording_id=&source=&result=；POST /api/scripts；GET/PUT/DELETE /api/scripts/{id}；
+GET /api/scripts?query=&origin_recording_id=&source=&result=&sort=&project_id=&enabled=&limit=&offset=；
+GET /api/scripts/facets?query=&origin_recording_id=&source=&result=&project_id=&enabled=；
+POST /api/scripts {name,notes?,data?,project_id?}；GET/PUT/DELETE /api/scripts/{id}；POST /api/scripts/bulk-update；
 POST /api/scripts/{id}/duplicate；POST /api/scripts/validate {data}；
 GET /api/scripts/trash?limit=&offset=；POST /api/scripts/{id}/restore；DELETE /api/scripts/{id}/purge；
 POST /api/scripts/trash/empty；
@@ -445,13 +453,33 @@ details.missing_sub_scripts 列出引用节点，不创建 Run。
     `draft`=从未运行（无 `last_run`）；活跃态（`queued|running|paused|stopping`）不进任何桶，只在不过滤时出现；
   - `sort=updated_desc（默认，= 历史 updated_at→created_at→id 倒序）|updated_asc|name（大小写不敏感）|last_run_desc`
     （最近运行越新越靠前，从未运行的排最后）；同值按 id 稳定排序；
-  - 未知 `source/result/sort` → 400 INVALID_ARGUMENT（details.expected 列出合法值）。
+  - `project_id=<项目 id>`（见 §7.8）或 `none`（未归类，含指向已不存在项目的脚本）；未知项目 id → 404；
+  - `enabled=true|false|all`（默认 `all`，不悄悄改变既有调用方语义；控制台选择器 / 子脚本候选应传 `true`）；
+  - 未知 `source/result/sort/enabled` → 400 INVALID_ARGUMENT（details.expected 列出合法值）。
 - `GET /api/scripts/facets` → `{total, results:{success,partial,failed,draft}, sources:{manual,mirror,physical,
-  imported,restored}}`：筛选 chip 的计数。**每个维度在「其他筛选都生效、唯独不限本维度」的集合上计数**
-  （标准 faceted search），所以 chip 上的数字就是点下去列表会返回的条数；`query`/`origin_recording_id`
-  不是维度，对所有计数生效；`total` = 全部筛选同时生效的条数。不受 `sort/limit/offset` 影响。
+  imported,restored}, projects:[{project_id,name,count}], enabled:{on,off}}`：筛选 chip 的计数。
+  **每个维度在「其他筛选都生效、唯独不限本维度」的集合上计数**（标准 faceted search），所以 chip 上的数字
+  就是点下去列表会返回的条数；`query`/`origin_recording_id` 不是维度，对所有计数生效；`total` = 全部筛选
+  同时生效的条数。不受 `sort/limit/offset` 影响。`projects` 列出注册表里的全部项目（0 个也列，按名称排序），
+  未归类（`project_id: null`）永远最后一项。
 - 脚本资源 **additive** 摘要字段 `variable_count`（`data.variables` 键数）、`sub_script_count`
   （`sub_script` 节点数，含禁用节点）：列表 / 选择器展示「N 变量 · 子脚本 M」时不必读完整 `data`。
+- 脚本资源 **additive** 归属 / 启停字段 `project_id`（原样返回，指向已不存在项目时前端按未归类显示）、
+  `enabled`、`disabled_reason`（启用时恒为空串）。
+- **禁用语义（脚本级，区别于节点级 `enabled`）**：禁用脚本仍可在脚本库看到（灰显、带「已禁用」与原因），
+  但默认不出现在选择器（调用方传 `enabled=true`）、`POST /api/runs` / 快捷运行返回 422（见 §7.3）、
+  被 `sub_script` 引用时父脚本启动前被拦下。删除 / 回收站语义不变。
+- `PUT /api/scripts/{id}` 追加可选 `project_id` / `enabled` / `disabled_reason`，按「是否显式传入」判断：
+  没传 = 不改；显式 `project_id: null` / `""` = 移到未归类（未知项目 → 422 VALIDATION_ERROR，
+  details.field=`project_id`，此时记录不变）；`enabled: true` 顺带清空 `disabled_reason`。
+  只传这些字段 = **元数据修改**：不重新校验内容、不改 `updated_at`（「最近修改」仍指内容改动）；
+  `name/notes/data` 任一传入仍是内容修改（校验 + 刷新 `updated_at`）。三者都没传 → 400 INVALID_ARGUMENT。
+- `POST /api/scripts/bulk-update {ids≤200, project_id?, enabled?, disabled_reason?}` → `{updated, failed:[{id,code,message}]}`
+  （对齐 bulk-delete：去重、至少显式传一个字段否则 422、单条失败不影响其他）。用于批量移动 / 禁用 / 启用。
+- `POST /api/scripts {project_id?}`：新建时直接归入项目（未知 → 422）；`duplicate` 继承 `project_id`、一律启用；
+  `import` / `restore-from-run` 落未归类 + 启用；回收站 `restore` 原样保留归属与启停。
+- `POST /api/scripts/validate` 对「启用的 `sub_script` 节点引用了已禁用脚本」追加 warning
+  `{path: steps[i].params.script_id, code: "sub_script_disabled"}`（不阻止保存；硬拦截在运行预检）。
 - 脚本文件解析结果在进程内按 `(mtime_ns, size)` 缓存：手改 / 外部工具改写文件后立刻可见，
   写入、删除、恢复走服务层时自动失效；解析失败的文件不缓存（跳过 + 告警，语义不变）。
 - 脚本资源新增 **additive** 字段 `last_run`：当前脚本最新一条 Run 的摘要
@@ -479,6 +507,11 @@ details.missing_sub_scripts 列出引用节点，不创建 Run。
 POST /api/runs {script_id,serial?,variables?,debug?}（占用/录制中→409；必填参数解析后为空 → 422
 VALIDATION_ERROR，details.missing_required；子脚本必填为空 → 422 VALIDATION_ERROR，
 details.missing_sub_script_required；两种情况都不占用设备、不创建 Run）；
+**禁用拦截（v0.4.0，同样不占用设备、不创建 Run，先于结构校验）**：根脚本已禁用 → 422 VALIDATION_ERROR，
+details=`{reason:"script_disabled", script_id, disabled_reason}`；依赖树里启用的 `sub_script` 节点引用了
+已禁用脚本 → 422 VALIDATION_ERROR，details.disabled_sub_scripts=`[{script_id,script_name,step_id,step_name,
+disabled_script_id,disabled_script_name,disabled_reason}]`（只沿启用节点递归，不进入禁用子脚本内部；
+缺失引用仍由 missing_sub_scripts 负责）；快捷运行 `POST /api/scripts/{id}/run` 转调同一函数，行为一致；
 GET /api/runs?status=&script_id=&limit=&offset=；GET /api/runs/{id}（含 steps + artifacts：
 `[{id,kind,name,path,url,size,created_at}]`，url 为 `/artifacts/<相对 artifacts_dir 路径>`，无直链为 null）；
 运行资源 additive 字段：`variables`（当前版本起新运行 = 创建时完全解析后的**固定参数表**，根变量已解析；
@@ -514,8 +547,9 @@ POST /api/runs/{id}/debug {action:"step"|"continue"|"run_from", step_id?}。
 POST /api/recordings {name?,serial,mode,video?}（video=None 跟随设置，false 只录事件不录屏）；GET /api/recordings?status=&mode=&limit=&offset=（v0.2.5 起支持 mode/offset）；
 GET /api/recordings/{id}；POST /api/recordings/{id}/pause|resume|stop；
 GET /api/recordings/{id}/events?since_seq=&limit=；DELETE /api/recordings/{id}/events/{seq}；
-POST /api/recordings/{id}/to_script {name?,include_kinds?,exclude_seqs?,include_seqs?,seq_from?,seq_to?}
+POST /api/recordings/{id}/to_script {name?,include_kinds?,exclude_seqs?,include_seqs?,seq_from?,seq_to?,project_id?}
 → `{id, script_id, name, data, source, origin_recording_id, warnings:[{seq,reason}]}`；DELETE /api/recordings/{id}。
+- `to_script` 的 `project_id`（v0.4.0）把生成的脚本归入项目（必须是已存在的项目，否则 422；不传 = 未归类）。
 - 录制资源（创建/查询/列表/暂停恢复停止）响应新增 `script_name`：由 `script_id` 软关联查询；
   列表按当前页 `script_ids` 批量查询一次，禁止 N+1。未关联/脚本已删除时为 `null`。
 - `to_script` 按 `Recording.mode` 写 `source`：`web → mirror`、`physical → physical`；写
@@ -627,6 +661,24 @@ PUT /api/variables `{variables}` → 原子写 `~/.autotest/variables.json`（`A
 返回同一结构。校验：必须是 JSON 对象；键匹配 `[A-Za-z0-9_.-]+`；值是字符串（文件里的数字/布尔会转字符串）；
 根变量之间不得有循环引用或未知引用（`VALIDATION_ERROR`，details 带 `path` 与 `errors`）。
 文件损坏时 GET 也返回 `VALIDATION_ERROR`，不会静默清空/覆盖原文件。
+
+### 7.8 项目（be-core，v0.4.0）
+
+项目 = 脚本的归属分组（一个脚本最多属于一个项目），注册表是 `<scripts_dir>/.projects.json`（§2），
+脚本只存 `project_id`；移动脚本只改一个字段，文件不动、子脚本引用不受影响。不做嵌套。
+
+- `GET /api/projects` → `{items:[{id,name,color,notes,created_at,updated_at}], total}`，按名称排序（大小写不敏感）；
+- `POST /api/projects {name, color?, notes?}`：`name` 去空白后 1–80 字、大小写不敏感唯一，重名 → 409 CONFLICT，
+  空名 → 400 INVALID_ARGUMENT；`color` ∈ `""|blue|green|violet|amber|cyan|gray`（复用前端 StatusTag 色板，
+  空 = 自动配色；红色保留给失败语义），其他值 → 400；`notes` ≤ 2000 字；id 形如 `p_<12hex>`；
+- `GET /api/projects/{id}`（404）；`PUT /api/projects/{id} {name?,color?,notes?}`：没传的字段不变，
+  `color` 显式传空串 = 自动配色，重名 → 409；
+- `DELETE /api/projects/{id}?move_to=<项目 id|none>`：项目非空且未给 `move_to` → 409 CONFLICT
+  （details=`{id,count}`）；给了则把成员脚本逐个迁到目标（`none` = 未归类）再删除项目，
+  → `{ok, id, moved, failed:[{id,code,message}]}`（单条迁移失败不影响其他）；`move_to` 指向自己 → 400、
+  指向不存在的项目 → 404；
+- 注册表文件缺失 / 损坏 = 空项目列表 + 告警（不崩溃、不自动覆盖），下一次写入才重建；
+  脚本指向已删除项目时按「未归类」参与筛选与 facets，资源里仍原样返回该 `project_id`。
 
 ## 8. 录制挂钩（`app/recorder/hooks.py`，Lead 已写）
 
@@ -763,7 +815,8 @@ v0.2.5 路由与导航：
 - 主导航四项：`/console`（控制台）、`/scripts`（脚本）、`/recorder`（录制）、`/settings`（设置）；
   顶部栏不再放页面切换，设备选择在控制台镜像卡头部。
 - `/` → `/console`；`/devices` → `/console`（旧链接兼容）；`/runs` → `/scripts?tab=runs`；`/runs/:id` 保留运行详情。
-- `/scripts` 用 `?tab=library|runs` 区分脚本库与运行记录，数量来自接口 `total`；`/scripts/:id` 编辑；
+- `/scripts` 用 `?tab=library|runs` 区分脚本库与运行记录，数量来自接口 `total`；`?project=<id>`
+  （或 `none`）作为进入页面时的项目筛选初值；`/scripts/:id` 编辑；
   `/recorder?new=physical` 自动打开新建真机录制弹框；`/recorder/:id` 详情。
 - 脚本页/编辑器「运行」统一跳 `/console?tab=auto&script=<id>`，由控制台自动控制用当前设备启动；
   不再有 RunScriptModal，也不再在编辑器里收集设备/变量。

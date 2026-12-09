@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 from ..api_schemas import (
     DuplicateRequest,
     ScriptBulkDeleteRequest,
+    ScriptBulkUpdateRequest,
     ScriptCreateRequest,
     ScriptFacetsOut,
     ScriptListOut,
@@ -59,11 +60,16 @@ def list_scripts(
     source: str | None = Query(None),
     result: str | None = Query(None),
     sort: str = Query("updated_desc"),
+    project_id: str | None = Query(None),
+    enabled: str = Query("all"),
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
     session: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """脚本列表：source/result/sort 与 query 一样在服务端、分页之前生效（契约 §7.2）。"""
+    """脚本列表：筛选与排序都在服务端、分页之前生效（契约 §7.2）。
+
+    project_id=none → 未归类；enabled=true/false（默认 all）；选择器类调用方应传 enabled=true。
+    """
     return script_service.list_scripts(
         session,
         query=query,
@@ -73,6 +79,8 @@ def list_scripts(
         source=source,
         result=result,
         sort=sort,
+        project_id=project_id,
+        enabled=enabled,
     )
 
 
@@ -82,6 +90,8 @@ def script_facets(
     origin_recording_id: str | None = None,
     source: str | None = Query(None),
     result: str | None = Query(None),
+    project_id: str | None = Query(None),
+    enabled: str = Query("all"),
     session: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """筛选 chip 的计数：每个维度在「其他筛选生效、不限本维度」的集合上计数。"""
@@ -91,6 +101,8 @@ def script_facets(
         origin_recording_id=origin_recording_id,
         source=source,
         result=result,
+        project_id=project_id,
+        enabled=enabled,
     )
 
 
@@ -151,7 +163,12 @@ def restore_from_run(
 @router.post("")
 def create_script(payload: ScriptCreateRequest, session: Session = Depends(get_db)) -> dict[str, Any]:
     return script_service.create_script(
-        session, name=payload.name, notes=payload.notes, data=payload.data, source="manual"
+        session,
+        name=payload.name,
+        notes=payload.notes,
+        data=payload.data,
+        source="manual",
+        project_id=payload.project_id,
     )
 
 
@@ -159,9 +176,36 @@ def create_script(payload: ScriptCreateRequest, session: Session = Depends(get_d
 def update_script(
     script_id: str, payload: ScriptUpdateRequest, session: Session = Depends(get_db)
 ) -> dict[str, Any]:
+    """更新脚本：name/notes/data 是内容修改；project_id/enabled/disabled_reason 是元数据修改。
+
+    元数据字段按「是否显式传入」判断：没传 = 不改；显式传 null / "" = 未归类。
+    """
+    metadata = {
+        key: getattr(payload, key)
+        for key in ("project_id", "enabled", "disabled_reason")
+        if key in payload.model_fields_set
+    }
     return script_service.update_script(
-        session, script_id, name=payload.name, notes=payload.notes, data=payload.data
+        session,
+        script_id,
+        name=payload.name,
+        notes=payload.notes,
+        data=payload.data,
+        **metadata,
     )
+
+
+@router.post("/bulk-update")
+def bulk_update_scripts(
+    payload: ScriptBulkUpdateRequest, session: Session = Depends(get_db)
+) -> dict[str, Any]:
+    """批量改归属 / 启停：去重、至少一个字段、单条失败不影响其他条。"""
+    fields = {
+        key: getattr(payload, key)
+        for key in ("project_id", "enabled", "disabled_reason")
+        if key in payload.model_fields_set
+    }
+    return script_service.bulk_update_scripts(session, payload.ids, **fields)
 
 
 @router.post("/{script_id}/restore")

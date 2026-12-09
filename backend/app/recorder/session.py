@@ -1414,11 +1414,13 @@ def to_script(
     include_seqs: list[int] | None = None,
     seq_from: int | None = None,
     seq_to: int | None = None,
+    project_id: str | None = None,
 ) -> dict[str, Any]:
     """读录制事件 -> convert -> schemas.validate_script -> 建脚本（source=mirror/physical）。
 
     同一录制可多次生成：每次新建脚本，`recording.script_id` 只指向最近一次；
-    旧脚本仍保留在脚本库，可按 `origin_recording_id` 查全。
+    旧脚本仍保留在脚本库，可按 `origin_recording_id` 查全。`project_id` 把生成的脚本归入项目
+    （必须是已存在的项目，否则 422；不传 = 未归类）。
     """
     recording_id = str(recording_id)
     if seq_from is not None and seq_to is not None and int(seq_from) > int(seq_to):
@@ -1508,6 +1510,7 @@ def to_script(
         origin_recording_id=recording_id,
         script_id=script_id,
         created_at=timestamp,
+        project_id=project_id,
     )
     with session_scope() as db:
         recorder = db.get(Recording, recording_id)

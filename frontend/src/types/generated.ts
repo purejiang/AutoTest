@@ -675,6 +675,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Projects */
+        get: operations["list_projects_api_projects_get"];
+        put?: never;
+        /** Create Project */
+        post: operations["create_project_api_projects_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Project */
+        get: operations["get_project_api_projects__project_id__get"];
+        /** Update Project */
+        put: operations["update_project_api_projects__project_id__put"];
+        post?: never;
+        /**
+         * Delete Project
+         * @description 删除项目；非空项目必须带 move_to（项目 id 或 none），成员脚本逐个迁移。
+         */
+        delete: operations["delete_project_api_projects__project_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/recordings": {
         parameters: {
             query?: never;
@@ -1132,7 +1172,9 @@ export interface paths {
         };
         /**
          * List Scripts
-         * @description 脚本列表：source/result/sort 与 query 一样在服务端、分页之前生效（契约 §7.2）。
+         * @description 脚本列表：筛选与排序都在服务端、分页之前生效（契约 §7.2）。
+         *
+         *     project_id=none → 未归类；enabled=true/false（默认 all）；选择器类调用方应传 enabled=true。
          */
         get: operations["list_scripts_api_scripts_get"];
         put?: never;
@@ -1158,6 +1200,26 @@ export interface paths {
          * @description 批量删除脚本：去重、空列表 400、单条失败不影响其他条。
          */
         post: operations["bulk_delete_scripts_api_scripts_bulk_delete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/scripts/bulk-update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Bulk Update Scripts
+         * @description 批量改归属 / 启停：去重、至少一个字段、单条失败不影响其他条。
+         */
+        post: operations["bulk_update_scripts_api_scripts_bulk_update_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1293,7 +1355,12 @@ export interface paths {
         };
         /** Get Script */
         get: operations["get_script_api_scripts__script_id__get"];
-        /** Update Script */
+        /**
+         * Update Script
+         * @description 更新脚本：name/notes/data 是内容修改；project_id/enabled/disabled_reason 是元数据修改。
+         *
+         *     元数据字段按「是否显式传入」判断：没传 = 不改；显式传 null / "" = 未归类。
+         */
         put: operations["update_script_api_scripts__script_id__put"];
         post?: never;
         /**
@@ -1749,6 +1816,71 @@ export interface components {
             /** Y */
             y?: number | null;
         };
+        /** ProjectCreateRequest */
+        ProjectCreateRequest: {
+            /**
+             * Color
+             * @default
+             */
+            color: string;
+            /** Name */
+            name: string;
+            /**
+             * Notes
+             * @default
+             */
+            notes: string;
+        };
+        /** ProjectListOut */
+        ProjectListOut: {
+            /** Items */
+            items?: components["schemas"]["ProjectOut"][];
+            /**
+             * Total
+             * @default 0
+             */
+            total: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /** ProjectOut */
+        ProjectOut: {
+            /**
+             * Color
+             * @default
+             */
+            color: string;
+            /** Created At */
+            created_at?: string | null;
+            /** Id */
+            id: string;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /**
+             * Notes
+             * @default
+             */
+            notes: string;
+            /** Updated At */
+            updated_at?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * ProjectUpdateRequest
+         * @description 没传的字段不变；color 显式传空串 = 自动配色。
+         */
+        ProjectUpdateRequest: {
+            /** Color */
+            color?: string | null;
+            /** Name */
+            name?: string | null;
+            /** Notes */
+            notes?: string | null;
+        };
         /** RecordingBulkDeleteRequest */
         RecordingBulkDeleteRequest: {
             /** Ids */
@@ -2058,6 +2190,20 @@ export interface components {
             /** Ids */
             ids: string[];
         };
+        /**
+         * ScriptBulkUpdateRequest
+         * @description 批量改归属 / 启停：至少显式传一个字段；project_id=null / "" = 移到未归类。
+         */
+        ScriptBulkUpdateRequest: {
+            /** Disabled Reason */
+            disabled_reason?: string | null;
+            /** Enabled */
+            enabled?: boolean | null;
+            /** Ids */
+            ids: string[];
+            /** Project Id */
+            project_id?: string | null;
+        };
         /** ScriptCreateRequest */
         ScriptCreateRequest: {
             /** Data */
@@ -2071,12 +2217,22 @@ export interface components {
              * @default
              */
             notes: string;
+            /** Project Id */
+            project_id?: string | null;
         };
         /**
          * ScriptFacetsOut
          * @description GET /api/scripts/facets：各筛选维度的计数（每个维度在「其他筛选生效」的集合上数）。
          */
         ScriptFacetsOut: {
+            /** Enabled */
+            enabled?: {
+                [key: string]: number;
+            };
+            /** Projects */
+            projects?: {
+                [key: string]: unknown;
+            }[];
             /** Results */
             results?: {
                 [key: string]: number;
@@ -2113,6 +2269,16 @@ export interface components {
             data?: {
                 [key: string]: unknown;
             };
+            /**
+             * Disabled Reason
+             * @default
+             */
+            disabled_reason: string;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
             /** Id */
             id: string;
             /** Last Run */
@@ -2131,6 +2297,8 @@ export interface components {
             notes: string;
             /** Origin Recording Id */
             origin_recording_id?: string | null;
+            /** Project Id */
+            project_id?: string | null;
             /**
              * Schema Version
              * @default 1
@@ -2190,6 +2358,16 @@ export interface components {
             };
             /** Deleted At */
             deleted_at?: string | null;
+            /**
+             * Disabled Reason
+             * @default
+             */
+            disabled_reason: string;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
             /** Id */
             id: string;
             /** Last Run */
@@ -2208,6 +2386,8 @@ export interface components {
             notes: string;
             /** Origin Recording Id */
             origin_recording_id?: string | null;
+            /** Project Id */
+            project_id?: string | null;
             /** Purge At */
             purge_at?: string | null;
             /**
@@ -2263,10 +2443,16 @@ export interface components {
             data?: {
                 [key: string]: unknown;
             } | null;
+            /** Disabled Reason */
+            disabled_reason?: string | null;
+            /** Enabled */
+            enabled?: boolean | null;
             /** Name */
             name?: string | null;
             /** Notes */
             notes?: string | null;
+            /** Project Id */
+            project_id?: string | null;
         };
         /** ScriptValidateRequest */
         ScriptValidateRequest: {
@@ -2571,6 +2757,8 @@ export interface components {
             include_seqs?: number[] | null;
             /** Name */
             name?: string | null;
+            /** Project Id */
+            project_id?: string | null;
             /** Seq From */
             seq_from?: number | null;
             /** Seq To */
@@ -3840,6 +4028,160 @@ export interface operations {
             };
         };
     };
+    list_projects_api_projects_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectListOut"];
+                };
+            };
+        };
+    };
+    create_project_api_projects_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProjectCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_project_api_projects__project_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_project_api_projects__project_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProjectUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_project_api_projects__project_id__delete: {
+        parameters: {
+            query?: {
+                move_to?: string | null;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_recordings_api_recordings_get: {
         parameters: {
             query?: {
@@ -4844,6 +5186,8 @@ export interface operations {
                 source?: string | null;
                 result?: string | null;
                 sort?: string;
+                project_id?: string | null;
+                enabled?: string;
                 limit?: number;
                 offset?: number;
             };
@@ -4943,6 +5287,41 @@ export interface operations {
             };
         };
     };
+    bulk_update_scripts_api_scripts_bulk_update_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScriptBulkUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     script_facets_api_scripts_facets_get: {
         parameters: {
             query?: {
@@ -4950,6 +5329,8 @@ export interface operations {
                 origin_recording_id?: string | null;
                 source?: string | null;
                 result?: string | null;
+                project_id?: string | null;
+                enabled?: string;
             };
             header?: never;
             path?: never;

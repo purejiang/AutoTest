@@ -34,7 +34,8 @@ const emit = defineEmits<{
   close: []
 }>()
 
-const scriptsQuery = useScripts({ limit: 6, offset: 0 })
+// 快捷脚本只列启用的（禁用的后端会拒绝运行）。
+const scriptsQuery = useScripts({ limit: 6, offset: 0, enabled: 'true' })
 const scripts = computed<Script[]>(() => scriptsQuery.data.value?.items ?? [])
 const runsQuery = useRuns({ limit: 50, offset: 0 })
 const runs = computed<Run[]>(() => runsQuery.data.value?.items ?? [])

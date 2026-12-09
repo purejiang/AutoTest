@@ -58,11 +58,12 @@ const scriptCommands = computed<PaletteCommand[]>(() => {
   if (!scriptQuery.value || !query.value.trim()) return []
   return scripts.value.map((script) => {
     const steps = script.step_count ?? script.data?.steps?.length ?? 0
+    const hints = [steps > 0 ? `${steps} 节点` : '', script.enabled === false ? '已禁用' : ''].filter(Boolean)
     return {
       id: `script-${script.id}`,
       group: '脚本' as const,
       label: script.name || `脚本 ${script.id}`,
-      hint: steps > 0 ? `${steps} 节点` : undefined,
+      hint: hints.length > 0 ? hints.join(' · ') : undefined,
       icon: 'script' as const,
       action: { kind: 'navigate' as const, path: `/scripts/${encodeURIComponent(script.id)}` },
     }

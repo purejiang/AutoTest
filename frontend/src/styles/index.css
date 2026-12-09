@@ -497,6 +497,40 @@ pre,
   background: currentColor;
 }
 
+/* 项目色点：脚本归属的视觉标记（脚本页 / 选择器 / 管理弹窗共用），色板同 .tag。 */
+.project-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--muted-2);
+}
+
+.project-dot.blue {
+  background: var(--accent);
+}
+
+.project-dot.green {
+  background: var(--green);
+}
+
+.project-dot.violet {
+  background: var(--violet);
+}
+
+.project-dot.amber {
+  background: var(--amber);
+}
+
+.project-dot.cyan {
+  background: var(--cyan);
+}
+
+.project-dot.gray {
+  background: var(--muted);
+}
+
 .dot {
   width: 7px;
   height: 7px;

@@ -80,6 +80,11 @@ vi.mock('@/api/scripts', () => ({
   scriptKeys: { detail: (id: string) => ['scripts', 'detail', id] },
 }))
 
+vi.mock('@/api/projects', async () => {
+  const { ref: vueRef } = await import('vue')
+  return { useProjects: () => ({ data: vueRef([]) }) }
+})
+
 vi.mock('@/api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/api/client')>()
   return { ...actual, put: vi.fn(), describeApiError: () => '接口失败' }

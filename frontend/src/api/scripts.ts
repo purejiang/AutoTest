@@ -20,24 +20,53 @@ export interface ScriptListParams {
   query?: string
   /** 只看某次录制生成的脚本（同一录制可多次生成多个脚本）。 */
   origin_recording_id?: string
-  /** 服务端筛选（分页之前生效）：来源 / 最近一次运行结果桶 / 排序。 */
+  /** 服务端筛选（分页之前生效）：来源 / 最近一次运行结果桶 / 项目 / 启停。 */
   source?: ScriptSource
   result?: ScriptRunResult
+  /** 项目 id；UNASSIGNED_PROJECT（'none'）= 未归类。 */
+  project_id?: string
+  /** 默认 all；选择器类调用方应传 'true' 把禁用脚本藏起来。 */
+  enabled?: ScriptEnabledFilter
   sort?: ScriptSort
   limit?: number
   offset?: number
 }
 
+/** 列表 enabled 参数：all / true / false。 */
+export type ScriptEnabledFilter = 'all' | 'true' | 'false'
+
+/** 「未归类」在接口里的字面量（project_id 过滤 / 删除项目的 move_to）。 */
+export const UNASSIGNED_PROJECT = 'none'
+
 export interface CreateScriptPayload {
   name: string
   notes?: string
   data?: ScriptData | Record<string, unknown>
+  /** 新建时归入的项目；不传 / null = 未归类。 */
+  project_id?: string | null
 }
 
 export interface UpdateScriptPayload {
   name?: string
   notes?: string
   data?: ScriptData
+  /** 归属 / 启停：不传 = 不改；显式 null = 未归类。只传这些字段时不改 updated_at。 */
+  project_id?: string | null
+  enabled?: boolean
+  disabled_reason?: string
+}
+
+export interface BulkUpdateScriptsPayload {
+  ids: string[]
+  /** 不传 = 不改；null = 移到未归类。 */
+  project_id?: string | null
+  enabled?: boolean
+  disabled_reason?: string
+}
+
+export interface BulkUpdateScriptsResult {
+  updated: number
+  failed: BulkDeleteFailure<string>[]
 }
 
 export interface DuplicateScriptPayload {
@@ -128,6 +157,8 @@ export function useScripts(
           origin_recording_id: resolved.value.origin_recording_id,
           source: resolved.value.source,
           result: resolved.value.result,
+          project_id: resolved.value.project_id,
+          enabled: resolved.value.enabled,
           sort: resolved.value.sort,
           limit: resolved.value.limit,
           offset: resolved.value.offset,
@@ -143,7 +174,10 @@ export function useScripts(
 }
 
 /** facets 的入参：与列表相同的筛选维度（不含分页/排序，它们不影响计数）。 */
-export type ScriptFacetsParams = Pick<ScriptListParams, 'query' | 'origin_recording_id' | 'source' | 'result'>
+export type ScriptFacetsParams = Pick<
+  ScriptListParams,
+  'query' | 'origin_recording_id' | 'source' | 'result' | 'project_id' | 'enabled'
+>
 
 export function useScriptFacets(
   params: MaybeRefOrGetter<ScriptFacetsParams> = {},
@@ -160,6 +194,8 @@ export function useScriptFacets(
           origin_recording_id: resolved.value.origin_recording_id,
           source: resolved.value.source,
           result: resolved.value.result,
+          project_id: resolved.value.project_id,
+          enabled: resolved.value.enabled,
         },
       }),
     enabled: computed(() => toValue(options.enabled ?? true)),
@@ -251,6 +287,16 @@ export function useBulkDeleteScripts() {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (ids: string[]) => post<BulkDeleteResult<string>>('/scripts/bulk-delete', { ids }),
+    onSuccess: () => invalidateScriptCaches(queryClient),
+  })
+}
+
+/** 批量改归属 / 启停；单条失败不影响其他（failed 汇总返回）。 */
+export function useBulkUpdateScripts() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (payload: BulkUpdateScriptsPayload) =>
+      post<BulkUpdateScriptsResult>('/scripts/bulk-update', payload),
     onSuccess: () => invalidateScriptCaches(queryClient),
   })
 }

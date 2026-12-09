@@ -41,6 +41,8 @@ def migrate_scripts_dir(
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     backup_root = root / f".resource-id-migration-{stamp}"
     for path in sorted(root.glob("*.json")):
+        if path.name.startswith("."):
+            continue  # .projects.json 等点开头的不是脚本文件
         script_id = ""
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))

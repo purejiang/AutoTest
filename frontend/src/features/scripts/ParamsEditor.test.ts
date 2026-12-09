@@ -1,6 +1,11 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 
+vi.mock('@/api/projects', async () => {
+  const { ref } = await import('vue')
+  return { useProjects: () => ({ data: ref([]) }) }
+})
+
 vi.mock('@/api/scripts', async () => {
   const { ref } = await import('vue')
   return {
@@ -45,6 +50,7 @@ describe('ParamsEditor 子脚本配置说明', () => {
           'el-form-item': passthrough,
           'el-select': true,
           'el-option': true,
+          'el-option-group': true,
           'el-input': true,
           'el-input-number': true,
           'el-radio-group': true,

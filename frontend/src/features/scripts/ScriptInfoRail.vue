@@ -1,16 +1,20 @@
 <script setup lang="ts">
-// 编辑器右信息栏：脚本信息 / 最近运行 / 变量。
+// 编辑器右信息栏：脚本信息（归属 / 启停）/ 最近运行 / 变量。
 // ≤1080 时同一个组件放进「信息」抽屉里渲染，不改数据结构。
-import { ElMessage } from 'element-plus'
-import { computed } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { computed, ref } from 'vue'
+import { useRouter } from 'vue-router'
 
+import { useProjects } from '@/api/projects'
 import { useRuns } from '@/api/runs'
+import { useUpdateScript } from '@/api/scripts'
 import { formatDateTime, formatRelative, runStatusMeta, sourceMeta } from '@/lib/format'
-import type { Script, ScriptData } from '@/types/api'
+import type { Project, Script, ScriptData } from '@/types/api'
 import SignalIcon from '@/components/SignalIcon.vue'
 import StatusTag from '@/components/StatusTag.vue'
 
 import { formatRunTimestamp, scriptMetaCounts } from './lib/scriptList'
+import { disabledHint, effectiveProjectId, projectTone, UNASSIGNED_LABEL } from './lib/projects'
 
 const props = defineProps<{
   script: Script
@@ -26,6 +30,7 @@ const emit = defineEmits<{
   'open-origin': [recordingId: string]
 }>()
 
+const router = useRouter()
 const runLimit = computed(() => props.runLimit ?? 5)
 const recentRunsQuery = useRuns(
   computed(() => ({ script_id: props.script.id, limit: runLimit.value })),
@@ -37,6 +42,52 @@ const counts = computed(() => scriptMetaCounts({ data: props.draft }))
 const variableKeys = computed(() => Object.keys(props.draft.variables ?? {}))
 const requiredKeys = computed(() => new Set(props.draft.required_variables ?? []))
 const source = computed(() => sourceMeta(props.script.source))
+
+// ---------------------------------------------------------------- 归属 / 启停
+const projectsQuery = useProjects()
+const projects = computed<Project[]>(() => projectsQuery.data.value ?? [])
+const project = computed<Project | null>(() => {
+  const id = effectiveProjectId(props.script, new Set(projects.value.map((item) => item.id)))
+  return id ? (projects.value.find((item) => item.id === id) ?? null) : null
+})
+const isEnabled = computed(() => props.script.enabled !== false)
+const metadataMutation = useUpdateScript(() => props.script.id)
+const reasonDraft = ref('')
+
+async function setEnabled(enabled: boolean): Promise<void> {
+  if (enabled === isEnabled.value || metadataMutation.isPending.value) return
+  if (!enabled) {
+    try {
+      const result = await ElMessageBox.prompt(
+        '禁用后这个脚本不会出现在控制台的脚本选择器里，也不能运行；被其他脚本引用时，父脚本会在运行前被拦下。可以填写原因（可选）。',
+        '禁用脚本',
+        {
+          confirmButtonText: '禁用',
+          cancelButtonText: '取消',
+          inputValue: props.script.disabled_reason ?? '',
+          inputValidator: (value) => String(value ?? '').length <= 500 || '原因最多 500 字',
+        },
+      )
+      reasonDraft.value = result.value.trim()
+    } catch {
+      return
+    }
+  }
+  try {
+    await metadataMutation.mutateAsync(
+      enabled ? { enabled: true } : { enabled: false, disabled_reason: reasonDraft.value },
+    )
+    ElMessage.success(enabled ? '已启用脚本' : '已禁用脚本')
+  } catch {
+    // 全局错误提示
+  }
+}
+
+function openProjectInLibrary(): void {
+  const id = project.value?.id
+  if (!id) return
+  void router.push({ path: '/scripts', query: { project: id } })
+}
 
 function isRequired(key: string): boolean {
   return requiredKeys.value.has(key)
@@ -78,6 +129,40 @@ async function copyScriptId(): Promise<void> {
         <div>
           <dt>来源</dt>
           <dd><StatusTag :tone="source.tone">{{ source.label }}</StatusTag></dd>
+        </div>
+        <div>
+          <dt>所属项目</dt>
+          <dd>
+            <button
+              v-if="project"
+              type="button"
+              class="rail-project"
+              title="在脚本库里查看本项目"
+              @click="openProjectInLibrary"
+            >
+              <StatusTag :tone="projectTone(project)">
+                <span class="project-dot" :class="projectTone(project)" />
+                {{ project.name }}
+              </StatusTag>
+            </button>
+            <span v-else class="rail-muted">{{ UNASSIGNED_LABEL }}</span>
+          </dd>
+        </div>
+        <div>
+          <dt>启用</dt>
+          <dd class="rail-enabled">
+            <el-switch
+              :model-value="isEnabled"
+              size="small"
+              :loading="metadataMutation.isPending.value"
+              aria-label="启用脚本"
+              @change="setEnabled(Boolean($event))"
+            />
+            <span v-if="!isEnabled" class="rail-disabled-hint" :title="disabledHint(script)">
+              已禁用{{ script.disabled_reason ? `：${script.disabled_reason}` : '' }}
+            </span>
+            <span v-else class="rail-muted">可在控制台运行</span>
+          </dd>
         </div>
         <div>
           <dt>节点 / 变量</dt>
@@ -317,6 +402,39 @@ async function copyScriptId(): Promise<void> {
 .rail-link:hover {
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+
+.rail-project {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.rail-project:hover .tag {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.rail-muted {
+  color: var(--muted-2);
+  font-size: 11px;
+}
+
+.rail-enabled {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+.rail-disabled-hint {
+  overflow: hidden;
+  color: var(--muted-2);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .rail-runs {

@@ -8,10 +8,12 @@ import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { describeApiError } from '@/api/client'
+import { useProjects } from '@/api/projects'
 import { useRuns } from '@/api/runs'
 import {
   exportScript,
   useBulkDeleteScripts,
+  useBulkUpdateScripts,
   useCreateScript,
   useDeleteScript,
   useDuplicateScript,
@@ -19,11 +21,12 @@ import {
   useScriptFacets,
   useScripts,
   useScriptTrash,
+  useUpdateScript,
 } from '@/api/scripts'
 import { safeParseJson } from '@/lib/format'
 import { notifyBulkDeleteResult } from '@/lib/bulk'
 import { useRunQueueStore } from '@/stores/runQueue'
-import type { Recording, Script, ScriptSort } from '@/types/api'
+import type { Project, Recording, Script, ScriptSort } from '@/types/api'
 import AppTabs from '@/components/AppTabs.vue'
 import type { AppTabItem } from '@/components/appTabs'
 import Notice from '@/components/Notice.vue'
@@ -46,8 +49,20 @@ import {
   type ScriptRunResultFilter,
   type ScriptSourceFilter,
 } from './lib/scriptList'
+import {
+  facetProjectCounts,
+  projectTone,
+  readLastProject,
+  writeLastProject,
+  UNASSIGNED_LABEL,
+  UNASSIGNED_PROJECT,
+  type EnabledFilter,
+  type ProjectFilter,
+} from './lib/projects'
 import { toggleAllSelection, toggleSelection } from './lib/selection'
 import { orderedSelection } from '@/lib/orderedSelection'
+import MoveToProjectDialog from './MoveToProjectDialog.vue'
+import ProjectManagerDialog from './ProjectManagerDialog.vue'
 import RunHistoryPanel from './RunHistoryPanel.vue'
 import ScriptsTable from './ScriptsTable.vue'
 import TrashDrawer from './TrashDrawer.vue'
@@ -92,12 +107,29 @@ const updateSearch = useDebounceFn((value: string) => {
 const resultFilter = ref<ScriptRunResultFilter>('all')
 const sourceFilter = ref<ScriptSourceFilter>('all')
 const sort = ref<ScriptSort>('updated_desc')
+/** 项目筛选：'all' / UNASSIGNED_PROJECT（未归类）/ 项目 id；可由 ?project=<id> 深链进入。 */
+function projectFromRoute(): ProjectFilter {
+  const value = String(route.query.project ?? '')
+  return value ? value : 'all'
+}
+const projectFilter = ref<ProjectFilter>(projectFromRoute())
+watch(
+  () => route.query.project,
+  () => {
+    const next = projectFromRoute()
+    if (next !== projectFilter.value) projectFilter.value = next
+  },
+)
+/** 启停筛选：默认全部；chip「已禁用」切到 'false'。 */
+const enabledFilter = ref<EnabledFilter>('all')
 
 // 列表与 facets 共用同一组筛选；「全部」不下发参数（后端默认不过滤）。
 const listFilters = computed(() => ({
   query: search.value,
   source: sourceFilter.value === 'all' ? undefined : sourceFilter.value,
   result: resultFilter.value === 'all' ? undefined : resultFilter.value,
+  project_id: projectFilter.value === 'all' ? undefined : projectFilter.value,
+  enabled: enabledFilter.value,
 }))
 
 // tab 数量来自接口 total：脚本用 limit 1 单独取总数，不受当前搜索/筛选/分页影响。
@@ -114,6 +146,17 @@ const scriptsQuery = useScripts(
 const facetsQuery = useScriptFacets(listFilters)
 const resultCounts = computed(() => facetResultCounts(facetsQuery.data.value))
 const sourceCounts = computed(() => facetSourceCounts(facetsQuery.data.value))
+const projectCounts = computed(() => facetProjectCounts(facetsQuery.data.value))
+const disabledCount = computed(() => facetsQuery.data.value?.enabled?.off ?? 0)
+const projectsQuery = useProjects()
+const projects = computed<Project[]>(() => projectsQuery.data.value ?? [])
+const projectById = computed(() => new Map(projects.value.map((project) => [project.id, project])))
+/** 「项目：全部」的计数 = 各项目 + 未归类（在当前其他筛选下）。 */
+const projectTotalCount = computed(() => {
+  let total = 0
+  for (const count of projectCounts.value.values()) total += count
+  return total
+})
 const runsCountQuery = useRuns(computed(() => ({ limit: 1 })), { refetchInterval: false })
 // 页头「今日运行 / 通过率」与平均耗时的数据源：最近 200 条运行（后端没有统计接口）。
 const recentRunsQuery = useRuns(computed(() => ({ limit: 200 })), { refetchInterval: false })
@@ -128,6 +171,11 @@ const duplicateMutation = useDuplicateScript()
 const deleteMutation = useDeleteScript()
 const importMutation = useImportScript()
 const bulkDeleteMutation = useBulkDeleteScripts()
+// 归属 / 启停（单个与批量都走 bulk-update：单条失败不影响其他，且不改 updated_at）。
+const bulkUpdateMutation = useBulkUpdateScripts()
+const moveOpen = ref(false)
+const moveIds = ref<string[]>([])
+const projectManagerOpen = ref(false)
 
 const scriptTotal = computed(() => scriptsCountQuery.data.value?.total ?? 0)
 const runTotal = computed(() => runsCountQuery.data.value?.total ?? 0)
@@ -165,7 +213,7 @@ const headerMeta = computed(() => {
 
 // ---------------------------------------------------------------- 筛选交互
 // 筛选值变化 = 换了一组结果：回第 1 页并清掉勾选（勾选只对当前可见行有意义）。
-watch([sourceFilter, resultFilter, sort], () => {
+watch([sourceFilter, resultFilter, projectFilter, enabledFilter, sort], () => {
   page.value = 1
   clearSelection()
 })
@@ -180,8 +228,17 @@ function setSourceFilter(value: ScriptSourceFilter): void {
   sourceFilter.value = value
 }
 
+/** 「已禁用」chip 是开关：再点一次回到全部。 */
+function toggleDisabledFilter(): void {
+  enabledFilter.value = enabledFilter.value === 'false' ? 'all' : 'false'
+}
+
 const hasActiveFilter = computed(
-  () => resultFilter.value !== 'all' || sourceFilter.value !== 'all',
+  () =>
+    resultFilter.value !== 'all' ||
+    sourceFilter.value !== 'all' ||
+    projectFilter.value !== 'all' ||
+    enabledFilter.value !== 'all',
 )
 
 function clearFilters(): void {
@@ -190,8 +247,14 @@ function clearFilters(): void {
   page.value = 1
   resultFilter.value = 'all'
   sourceFilter.value = 'all'
+  projectFilter.value = 'all'
+  enabledFilter.value = 'all'
   sort.value = 'updated_desc'
   clearSelection()
+}
+
+function projectLabel(projectId: string | null | undefined): string {
+  return (projectId && projectById.value.get(projectId)?.name) || UNASSIGNED_LABEL
 }
 
 // ---------------------------------------------------------------- 多选
@@ -232,21 +295,27 @@ const averageDurations = computed<Record<string, number>>(() =>
 const subScriptHint = computed(() => findSubScriptReferenceHint(scripts.value))
 
 // ---------------------------------------------------------------- 运行（统一走控制台队列）
-function enqueueForRun(list: Script[]): number {
-  if (list.length === 0) return 0
+/**
+ * 加入控制台队列。禁用的脚本后端会拒绝运行，所以这里直接跳过并告知数量；
+ * 返回 added = -1 表示队列正在执行（不能追加）。
+ */
+function enqueueForRun(list: Script[]): { added: number; skipped: number } {
+  const runnable = list.filter((script) => script.enabled !== false)
+  const skipped = list.length - runnable.length
+  if (runnable.length === 0) return { added: 0, skipped }
   const queue = useRunQueueStore()
   // -1 表示队列正在运行（不能追加），调用方给出明确提示而不是「已在队列中」。
-  if (queue.isActive) return -1
+  if (queue.isActive) return { added: -1, skipped }
   const added = queue.add(
-    list.map((script) => ({
+    runnable.map((script) => ({
       scriptId: script.id,
       scriptName: script.name || script.id,
       stepCount: scriptStepCount(script),
       variableCount: Object.keys(script.data?.variables ?? {}).length,
     })),
   )
-  for (const script of list) queue.selectScript(script.id)
-  return added.length
+  for (const script of runnable) queue.selectScript(script.id)
+  return { added: added.length, skipped }
 }
 
 function openConsoleQueue(): void {
@@ -254,7 +323,11 @@ function openConsoleQueue(): void {
 }
 
 function runScript(script: Script): void {
-  const added = enqueueForRun([script])
+  const { added, skipped } = enqueueForRun([script])
+  if (skipped > 0) {
+    ElMessage.warning(`「${script.name || script.id}」已禁用，不能运行；先在脚本页重新启用`)
+    return
+  }
   if (added < 0) ElMessage.warning('运行队列正在执行，先停止或等待结束再添加')
   else if (added > 0) ElMessage.success(`已加入队列：${script.name || script.id}`)
   else ElMessage.info('该脚本已在运行队列中，已切到控制台')
@@ -264,12 +337,87 @@ function runScript(script: Script): void {
 function bulkRun(): void {
   const list = [...selectedScripts.value]
   if (list.length === 0) return
-  const added = enqueueForRun(list)
+  const { added, skipped } = enqueueForRun(list)
   clearSelection()
+  if (skipped > 0) ElMessage.info(`已跳过 ${skipped} 个已禁用的脚本`)
+  const runnable = list.length - skipped
   if (added < 0) ElMessage.warning('运行队列正在执行，先停止或等待结束再添加')
-  else if (added === list.length) ElMessage.success(`已加入队列 ${added} 个脚本`)
-  else ElMessage.info(`已加入队列 ${added} 个，${list.length - added} 个已在队列中`)
-  openConsoleQueue()
+  else if (added > 0) {
+    const already = runnable - added
+    ElMessage.success(`已加入队列 ${added} 个脚本${already > 0 ? `，${already} 个已在队列中` : ''}`)
+    openConsoleQueue()
+  } else if (runnable > 0) {
+    ElMessage.info('所选脚本都已在运行队列中')
+    openConsoleQueue()
+  }
+}
+
+// ---------------------------------------------------------------- 启停 / 归属
+async function setScriptsEnabled(ids: string[], enabled: boolean): Promise<void> {
+  if (ids.length === 0) return
+  try {
+    const result = await bulkUpdateMutation.mutateAsync({ ids, enabled })
+    const failed = result.failed.length
+    if (result.updated > 0) ElMessage.success(`已${enabled ? '启用' : '禁用'} ${result.updated} 个脚本`)
+    if (failed > 0) ElMessage.warning(`${failed} 个脚本操作失败：${result.failed[0]?.message ?? ''}`)
+    clearSelection()
+  } catch {
+    // 全局错误提示
+  }
+}
+
+/** 禁用前问一句原因（可留空）；原因会显示在徽标提示和运行预检的错误里。 */
+async function disableScripts(ids: string[], label: string): Promise<void> {
+  let reason = ''
+  try {
+    const result = await ElMessageBox.prompt(
+      `禁用后「${label}」不会出现在控制台的脚本选择器里，也不能运行；被其他脚本引用时，父脚本会在运行前被拦下。可以填写原因（可选）。`,
+      '禁用脚本',
+      {
+        confirmButtonText: '禁用',
+        cancelButtonText: '取消',
+        inputPlaceholder: '例如：流程已下线 / 被新版本取代',
+        inputValidator: (value) => String(value ?? '').length <= 500 || '原因最多 500 字',
+      },
+    )
+    reason = result.value.trim()
+  } catch {
+    return
+  }
+  try {
+    const slice = ids.slice(0, 200)
+    const result = await bulkUpdateMutation.mutateAsync({
+      ids: slice,
+      enabled: false,
+      disabled_reason: reason,
+    })
+    const failed = result.failed.length
+    if (result.updated > 0) ElMessage.success(`已禁用 ${result.updated} 个脚本`)
+    if (failed > 0) ElMessage.warning(`${failed} 个脚本操作失败：${result.failed[0]?.message ?? ''}`)
+    clearSelection()
+  } catch {
+    // 全局错误提示
+  }
+}
+
+function openMoveToProject(ids: string[]): void {
+  if (ids.length === 0) return
+  moveIds.value = ids
+  moveOpen.value = true
+}
+
+function batchMove(): void {
+  openMoveToProject(selectedIds.value)
+}
+
+function batchDisable(): void {
+  const ids = selectedIds.value.filter((id) => scripts.value.find((script) => script.id === id)?.enabled !== false)
+  void disableScripts(ids, `选中的 ${ids.length} 个脚本`)
+}
+
+function batchEnable(): void {
+  const ids = selectedIds.value.filter((id) => scripts.value.find((script) => script.id === id)?.enabled === false)
+  void setScriptsEnabled(ids, true)
 }
 
 // ---------------------------------------------------------------- 列表行操作
@@ -319,6 +467,18 @@ async function handleRowCommand(command: string, script: Script): Promise<void> 
   }
   if (command === 'origin') {
     openOrigin(script)
+    return
+  }
+  if (command === 'disable') {
+    await disableScripts([script.id], script.name || script.id)
+    return
+  }
+  if (command === 'enable') {
+    await setScriptsEnabled([script.id], true)
+    return
+  }
+  if (command === 'move') {
+    openMoveToProject([script.id])
     return
   }
   if (command === 'delete') {
@@ -435,12 +595,21 @@ async function refreshScripts(): Promise<void> {
 const manualOpen = ref(false)
 const manualName = ref('')
 const manualNotes = ref('')
+/** 新建脚本的归属：'' = 未归类；默认沿用当前项目筛选，否则用上次选择。 */
+const manualProject = ref('')
 const physicalOpen = ref(false)
 const importInput = ref<HTMLInputElement | null>(null)
+
+function defaultProjectForNew(): string {
+  if (projectFilter.value !== 'all' && projectById.value.has(projectFilter.value)) return projectFilter.value
+  const last = readLastProject()
+  return last && projectById.value.has(last) ? last : ''
+}
 
 function openManual(): void {
   manualName.value = ''
   manualNotes.value = ''
+  manualProject.value = defaultProjectForNew()
   manualOpen.value = true
 }
 
@@ -462,9 +631,15 @@ async function createManual(): Promise<void> {
     ElMessage.warning('请输入脚本名称')
     return
   }
+  const projectId = manualProject.value || null
   try {
-    const script = await createMutation.mutateAsync({ name, notes: manualNotes.value.trim() })
-    ElMessage.success('脚本已创建')
+    const script = await createMutation.mutateAsync({
+      name,
+      notes: manualNotes.value.trim(),
+      project_id: projectId,
+    })
+    writeLastProject(projectId)
+    ElMessage.success(`脚本已创建${projectId ? `，归入「${projectLabel(projectId)}」` : ''}`)
     manualOpen.value = false
     await router.push(`/scripts/${script.id}`)
   } catch {
@@ -622,8 +797,54 @@ async function handleImportFile(event: Event): Promise<void> {
             {{ option.label }}
             <span class="filter-chip-count">{{ resultCounts[option.value] }}</span>
           </button>
+          <span class="filter-chip-divider" aria-hidden="true" />
+          <button
+            type="button"
+            :class="['filter-chip', { active: enabledFilter === 'false' }]"
+            :aria-pressed="enabledFilter === 'false'"
+            :title="enabledFilter === 'false' ? '只看已禁用的脚本；再点一次回到全部' : '只看已禁用的脚本'"
+            @click="toggleDisabledFilter"
+          >
+            已禁用
+            <span class="filter-chip-count">{{ disabledCount }}</span>
+          </button>
         </div>
         <span class="spacer" />
+        <el-select
+          v-model="projectFilter"
+          class="scripts-project"
+          size="small"
+          aria-label="按项目筛选"
+          title="按项目筛选"
+        >
+          <el-option value="all" :label="`项目：全部（${projectTotalCount}）`" />
+          <el-option
+            :value="UNASSIGNED_PROJECT"
+            :label="`${UNASSIGNED_LABEL}（${projectCounts.get(null) ?? 0}）`"
+          />
+          <el-option
+            v-for="project in projects"
+            :key="project.id"
+            :value="project.id"
+            :label="`${project.name}（${projectCounts.get(project.id) ?? 0}）`"
+          >
+            <span class="project-option">
+              <span class="project-dot" :class="projectTone(project)" />
+              <span class="project-option-name">{{ project.name }}</span>
+              <span class="filter-option-count">{{ projectCounts.get(project.id) ?? 0 }}</span>
+            </span>
+          </el-option>
+        </el-select>
+        <el-tooltip content="管理项目（新建 / 改名 / 删除）" placement="bottom">
+          <button
+            class="icon-btn bordered"
+            type="button"
+            aria-label="管理项目"
+            @click="projectManagerOpen = true"
+          >
+            <SignalIcon name="folder" :size="15" />
+          </button>
+        </el-tooltip>
         <el-select
           v-model="sort"
           class="scripts-sort"
@@ -675,6 +896,7 @@ async function handleImportFile(event: Event): Promise<void> {
 
       <ScriptsTable
         :scripts="scripts"
+        :projects="projects"
         :loading="scriptsQuery.isLoading.value"
         :selected-ids="selectedIds"
         :average-durations="averageDurations"
@@ -685,6 +907,7 @@ async function handleImportFile(event: Event): Promise<void> {
         :filter-active="hasActiveFilter"
         :batch-busy="batchBusy"
         :delete-pending="bulkDeleteMutation.isPending.value"
+        :metadata-pending="bulkUpdateMutation.isPending.value"
         :trash-count="trashCount"
         @toggle-row="toggleRow"
         @toggle-all="toggleAllVisible"
@@ -698,6 +921,9 @@ async function handleImportFile(event: Event): Promise<void> {
         @batch-duplicate="bulkDuplicate"
         @batch-export="bulkExport"
         @batch-delete="bulkDeleteScripts"
+        @batch-move="batchMove"
+        @batch-disable="batchDisable"
+        @batch-enable="batchEnable"
         @clear-selection="clearSelection"
         @create="openManual"
         @import="triggerImport"
@@ -715,9 +941,23 @@ async function handleImportFile(event: Event): Promise<void> {
 
     <TrashDrawer
       :open="trashOpen"
+      :projects="projects"
       @update:open="trashOpen = $event"
       @restored="refreshScripts"
       @purged="refreshScripts"
+    />
+
+    <MoveToProjectDialog
+      v-model:open="moveOpen"
+      :ids="moveIds"
+      :projects="projects"
+      @done="refreshScripts"
+    />
+
+    <ProjectManagerDialog
+      v-model:open="projectManagerOpen"
+      :projects="projects"
+      :counts="projectCounts"
     />
 
     <el-dialog v-model="manualOpen" title="新建脚本" width="520px" append-to-body>
@@ -729,6 +969,22 @@ async function handleImportFile(event: Event): Promise<void> {
             maxlength="200"
             @keyup.enter="createManual"
           />
+        </el-form-item>
+        <el-form-item label="归属项目">
+          <el-select v-model="manualProject" style="width: 100%" aria-label="归属项目">
+            <el-option value="" :label="UNASSIGNED_LABEL" />
+            <el-option
+              v-for="project in projects"
+              :key="project.id"
+              :value="project.id"
+              :label="project.name"
+            >
+              <span class="project-option">
+                <span class="project-dot" :class="projectTone(project)" />
+                <span class="project-option-name">{{ project.name }}</span>
+              </span>
+            </el-option>
+          </el-select>
         </el-form-item>
         <el-form-item label="备注">
           <el-input v-model="manualNotes" type="textarea" :rows="2" placeholder="可选" />
@@ -849,6 +1105,33 @@ async function handleImportFile(event: Event): Promise<void> {
 .scripts-sort {
   width: 112px;
   flex: none;
+}
+
+.scripts-project {
+  width: 168px;
+  flex: none;
+}
+
+.project-option {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.project-option-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.filter-chip-divider {
+  width: 1px;
+  height: 14px;
+  margin: 0 4px;
+  background: var(--line);
 }
 
 .filter-option {

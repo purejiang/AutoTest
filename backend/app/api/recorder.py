@@ -519,6 +519,7 @@ def recording_to_script(
         include_seqs=payload.include_seqs,
         seq_from=payload.seq_from,
         seq_to=payload.seq_to,
+        project_id=payload.project_id,
     )
 
 

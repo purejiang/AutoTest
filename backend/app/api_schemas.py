@@ -135,6 +135,10 @@ class ScriptOut(OutModel):
     # 列表摘要：变量数 / 子脚本节点数，列表与选择器不必读完整 data。
     variable_count: int = 0
     sub_script_count: int = 0
+    # 归属 / 启停（信封字段）：未归类 = null；禁用脚本默认不进选择器、禁止运行。
+    project_id: str | None = None
+    enabled: bool = True
+    disabled_reason: str = ""
     created_at: str | None = None
     updated_at: str | None = None
     last_run: dict[str, Any] | None = None
@@ -151,6 +155,23 @@ class ScriptFacetsOut(OutModel):
     total: int = 0
     results: dict[str, int] = Field(default_factory=dict)
     sources: dict[str, int] = Field(default_factory=dict)
+    # [{project_id, name, count}]：注册表里的项目都列（含 0 个），未归类（project_id=null）最后。
+    projects: list[dict[str, Any]] = Field(default_factory=list)
+    enabled: dict[str, int] = Field(default_factory=dict)
+
+
+class ProjectOut(OutModel):
+    id: str
+    name: str = ""
+    color: str = ""
+    notes: str = ""
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+class ProjectListOut(OutModel):
+    items: list[ProjectOut] = Field(default_factory=list)
+    total: int = 0
 
 
 class ScriptTrashItem(ScriptOut):
@@ -382,17 +403,23 @@ class ConnectRequest(ApiModel):
     address: str
 
 
-# ---------------------------------------------------------------- 脚本
+# ---------------------------------------------------------------- 脚本 / 项目
 class ScriptCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     notes: str = ""
     data: dict[str, Any] | None = None
+    # 新建时直接归入某项目（必须是已存在的项目 id）；不传 = 未归类。
+    project_id: str | None = None
 
 
 class ScriptUpdateRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=200)
     notes: str | None = None
     data: dict[str, Any] | None = None
+    # 归属 / 启停：按 model_fields_set 区分「没传（不改）」和「显式传 null（未归类）」。
+    project_id: str | None = None
+    enabled: bool | None = None
+    disabled_reason: str | None = Field(default=None, max_length=500)
 
 
 class ScriptValidateRequest(BaseModel):
@@ -405,6 +432,36 @@ class DuplicateRequest(BaseModel):
 
 class ScriptBulkDeleteRequest(ApiModel):
     ids: list[str] = Field(max_length=200)
+
+
+class ScriptBulkUpdateRequest(ApiModel):
+    """批量改归属 / 启停：至少显式传一个字段；project_id=null / "" = 移到未归类。"""
+
+    ids: list[str] = Field(min_length=1, max_length=200)
+    project_id: str | None = None
+    enabled: bool | None = None
+    disabled_reason: str | None = Field(default=None, max_length=500)
+
+    @model_validator(mode="after")
+    def _at_least_one_field(self) -> ScriptBulkUpdateRequest:
+        if not self.model_fields_set & {"project_id", "enabled", "disabled_reason"}:
+            raise ValueError("at least one of project_id / enabled / disabled_reason is required")
+        return self
+
+
+class ProjectCreateRequest(ApiModel):
+    name: str = Field(min_length=1, max_length=80)
+    # 复用前端 StatusTag 的 tone（blue/green/violet/amber/cyan/gray）；空 = 自动配色。
+    color: str = Field(default="", max_length=16)
+    notes: str = Field(default="", max_length=2000)
+
+
+class ProjectUpdateRequest(ApiModel):
+    """没传的字段不变；color 显式传空串 = 自动配色。"""
+
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    color: str | None = Field(default=None, max_length=16)
+    notes: str | None = Field(default=None, max_length=2000)
 
 
 # ---------------------------------------------------------------- 运行
@@ -462,6 +519,8 @@ class ToScriptRequest(ApiModel):
     seq_to: int | None = Field(default=None, ge=1)
     # 定位方式：point=绝对坐标（默认）| element=元素优先
     target_mode: str | None = None
+    # 生成的脚本归入某项目（必须是已存在的项目 id）；不传 = 未归类。
+    project_id: str | None = None
 
 
 # ---------------------------------------------------------------- 报告/维护/设置

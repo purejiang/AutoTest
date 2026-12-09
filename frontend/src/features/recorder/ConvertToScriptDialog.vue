@@ -4,12 +4,19 @@
 // 自定义节点不进入 to_script 请求：生成脚本后由页面对 ScriptData 追加节点再 PUT 写回。
 import { computed, ref, watch } from 'vue'
 
+import { useProjects } from '@/api/projects'
 import type { ConvertRecordingPayload } from '@/api/recordings'
 import type { RecordingEvent } from '@/types/api'
 import Notice from '@/components/Notice.vue'
 import SignalIcon from '@/components/SignalIcon.vue'
 import StatusTag from '@/components/StatusTag.vue'
 
+import {
+  projectTone,
+  readLastProject,
+  UNASSIGNED_LABEL,
+  writeLastProject,
+} from '@/features/scripts/lib/projects'
 import CustomNodesEditor from './CustomNodesEditor.vue'
 import { buildRecordingEventRows } from './lib/eventDisplay'
 import { validateCustomNodes, type CustomNodeDraft } from './lib/customNodes'
@@ -82,7 +89,17 @@ const targetMode = ref<'point' | 'element'>('element')
 const name = ref('')
 const nameEdited = ref(false)
 const openEditor = ref(true)
+/** 生成的脚本归入哪个项目：'' = 未归类；默认沿用上次选择。 */
+const projectId = ref('')
 const editorRef = ref<{ add: () => void } | null>(null)
+
+const projectsQuery = useProjects()
+const projects = computed(() => projectsQuery.data.value ?? [])
+
+function defaultProject(): string {
+  const last = readLastProject()
+  return last && projects.value.some((project) => project.id === last) ? last : ''
+}
 
 const scope = computed<ConvertScope>(() => ({
   kind: scopeKind.value,
@@ -133,6 +150,7 @@ watch(
     openEditor.value = true
     scopeKind.value =
       props.initialScope === 'selected' && props.selectedEvents.length > 0 ? 'selected' : 'all'
+    projectId.value = defaultProject()
     applyDefaultName()
   },
   { immediate: true },
@@ -160,11 +178,13 @@ function submit(): void {
     return
   }
   if (!valid.value || props.pending || !customValid.value) return
+  writeLastProject(projectId.value || null)
   emit(
     'submit',
     {
       name: name.value.trim() || undefined,
       target_mode: targetMode.value,
+      ...(projectId.value ? { project_id: projectId.value } : {}),
       ...scopeRequest(scope.value, props.selectedEvents),
     },
     { customNodes: props.customNodes.map((draft) => ({ ...draft })), openEditor: openEditor.value },
@@ -197,6 +217,23 @@ function addCustomNode(): void {
           placeholder="默认：录制名称 + 节点范围"
           @input="markNameEdited"
         />
+      </el-form-item>
+
+      <el-form-item v-if="projects.length > 0" label="归属项目">
+        <el-select v-model="projectId" style="width: 100%" aria-label="归属项目">
+          <el-option value="" :label="UNASSIGNED_LABEL" />
+          <el-option
+            v-for="project in projects"
+            :key="project.id"
+            :value="project.id"
+            :label="project.name"
+          >
+            <span class="conv-project-option">
+              <span class="project-dot" :class="projectTone(project)" />
+              {{ project.name }}
+            </span>
+          </el-option>
+        </el-select>
       </el-form-item>
 
       <el-form-item label="转换范围">
@@ -302,6 +339,12 @@ function addCustomNode(): void {
 </template>
 
 <style scoped>
+.conv-project-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
 .conv-sub {
   margin: -2px 0 12px;
   color: var(--muted);

@@ -6,6 +6,11 @@ import type { ScriptListParams } from '@/api/scripts'
 
 import AddScriptsDialog from './AddScriptsDialog.vue'
 
+vi.mock('@/api/projects', async () => {
+  const { ref } = await import('vue')
+  return { useProjects: () => ({ data: ref([]) }) }
+})
+
 function threeScripts() {
   return [
     { id: 'a', name: '脚本 A', step_count: 2, data: { variables: {}, steps: [] } },

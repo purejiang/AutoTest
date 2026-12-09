@@ -24,6 +24,11 @@ vi.mock('@/api/scripts', async () => {
   }
 })
 
+vi.mock('@/api/projects', async () => {
+  const { ref } = await import('vue')
+  return { useProjects: () => ({ data: ref([]) }) }
+})
+
 // 队列参数预检只按队列里的 scriptId 逐个取详情（不再一次拉几百个脚本的列表）。
 const scriptsById: Record<string, object> = {
   s1: {

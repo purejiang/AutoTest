@@ -1,21 +1,24 @@
 <script setup lang="ts">
 // 脚本列表表格 + 批量条 + 分页（受控子组件）。
-// 多选状态、来源筛选、排序/分页由父级 ScriptsPage 持有；本组件只展示与发事件。
+// 多选状态、筛选、排序/分页由父级 ScriptsPage 持有；本组件只展示与发事件。
 import { computed } from 'vue'
-import { CopyDocument, Delete, Document, Download } from '@element-plus/icons-vue'
+import { CopyDocument, Delete, Document, Download, FolderOpened, Lock, Unlock } from '@element-plus/icons-vue'
 
 import { formatDateTime, formatShortDateTime, runStatusMeta, sourceMeta } from '@/lib/format'
-import type { Script } from '@/types/api'
+import type { Project, Script } from '@/types/api'
 import EmptyState from '@/components/EmptyState.vue'
 import HelpTip from '@/components/HelpTip.vue'
 import SignalIcon from '@/components/SignalIcon.vue'
 import StatusTag from '@/components/StatusTag.vue'
 
 import { formatDurationShort, formatRunTimestamp, scriptMetaText } from './lib/scriptList'
+import { disabledHint, effectiveProjectId, projectTone, UNASSIGNED_LABEL } from './lib/projects'
 
 const props = defineProps<{
   /** 当前页 + 来源筛选后的行。 */
   scripts: Script[]
+  /** 项目注册表（行内项目 tag 的名称 / 颜色）。 */
+  projects: Project[]
   loading: boolean
   selectedIds: string[]
   averageDurations: Record<string, number>
@@ -27,6 +30,8 @@ const props = defineProps<{
   filterActive: boolean
   batchBusy: boolean
   deletePending: boolean
+  /** 归属 / 启停批量操作进行中（按钮置灰）。 */
+  metadataPending?: boolean
   /** 回收站条数：为 0 时列表空态不提示恢复入口。 */
   trashCount: number
 }>()
@@ -44,6 +49,9 @@ const emit = defineEmits<{
   'batch-duplicate': []
   'batch-export': []
   'batch-delete': []
+  'batch-move': []
+  'batch-disable': []
+  'batch-enable': []
   'clear-selection': []
   create: []
   import: []
@@ -52,6 +60,29 @@ const emit = defineEmits<{
 }>()
 
 const selectedSet = computed(() => new Set(props.selectedIds))
+const knownProjectIds = computed(() => new Set(props.projects.map((project) => project.id)))
+const projectById = computed(() => new Map(props.projects.map((project) => [project.id, project])))
+/** 选中项里有几个已禁用 / 未禁用（决定批量条「禁用 / 启用」是否可点）。 */
+const selectedDisabledCount = computed(
+  () => props.scripts.filter((script) => script.enabled === false && selectedSet.value.has(script.id)).length,
+)
+const selectedEnabledCount = computed(
+  () => props.scripts.filter((script) => script.enabled !== false && selectedSet.value.has(script.id)).length,
+)
+
+function projectOf(script: Script): Project | null {
+  const id = effectiveProjectId(script, knownProjectIds.value)
+  return id ? (projectById.value.get(id) ?? null) : null
+}
+
+function isDisabled(script: Script): boolean {
+  return script.enabled === false
+}
+
+function projectTagTitle(script: Script): string {
+  const project = projectOf(script)
+  return project ? `所属项目：${project.name}` : UNASSIGNED_LABEL
+}
 // 表头全选/半选：只统计当前可见（筛选后）行。
 const headerSelection = computed<'none' | 'some' | 'all'>(() => {
   let count = 0
@@ -81,7 +112,9 @@ function lastRunTitle(run: NonNullable<Script['last_run']>): string {
 }
 
 function rowClassName({ row }: { row: Script }): string {
-  return isSelected(row.id) ? 'is-selected' : ''
+  return [isSelected(row.id) ? 'is-selected' : '', isDisabled(row) ? 'is-disabled' : '']
+    .filter(Boolean)
+    .join(' ')
 }
 
 function openOrigin(script: Script): void {
@@ -109,6 +142,33 @@ function openOrigin(script: Script): void {
       </button>
       <button class="batch-action" type="button" @click="emit('batch-export')">
         <SignalIcon name="download" :size="12" />导出
+      </button>
+      <button
+        class="batch-action"
+        type="button"
+        :disabled="metadataPending"
+        title="移动到项目"
+        @click="emit('batch-move')"
+      >
+        <el-icon><FolderOpened /></el-icon>移动到项目
+      </button>
+      <button
+        class="batch-action"
+        type="button"
+        :disabled="metadataPending || selectedEnabledCount === 0"
+        :title="selectedEnabledCount === 0 ? '选中的脚本都已禁用' : '禁用后不能运行，也不会出现在选择器里'"
+        @click="emit('batch-disable')"
+      >
+        <el-icon><Lock /></el-icon>禁用{{ selectedEnabledCount > 0 ? ` ${selectedEnabledCount}` : '' }}
+      </button>
+      <button
+        class="batch-action"
+        type="button"
+        :disabled="metadataPending || selectedDisabledCount === 0"
+        :title="selectedDisabledCount === 0 ? '选中的脚本没有已禁用的' : '重新允许运行'"
+        @click="emit('batch-enable')"
+      >
+        <el-icon><Unlock /></el-icon>启用{{ selectedDisabledCount > 0 ? ` ${selectedDisabledCount}` : '' }}
       </button>
       <button
         class="batch-action danger"
@@ -181,6 +241,17 @@ function openOrigin(script: Script): void {
             <StatusTag :tone="sourceMeta(row.source).tone">
               {{ sourceMeta(row.source).label }}
             </StatusTag>
+            <template v-if="projectOf(row)">
+              <span class="row-meta-sep">·</span>
+              <StatusTag :tone="projectTone(projectOf(row))" :title="projectTagTitle(row)">
+                <span class="project-dot" :class="projectTone(projectOf(row))" />
+                {{ projectOf(row)?.name }}
+              </StatusTag>
+            </template>
+            <template v-if="isDisabled(row)">
+              <span class="row-meta-sep">·</span>
+              <StatusTag tone="gray" class="row-disabled-tag" :title="disabledHint(row)">已禁用</StatusTag>
+            </template>
           </div>
         </template>
       </el-table-column>
@@ -234,8 +305,9 @@ function openOrigin(script: Script): void {
             <button
               type="button"
               class="icon-btn row-action"
-              title="运行（加入控制台队列）"
+              :title="isDisabled(row) ? disabledHint(row) : '运行（加入控制台队列）'"
               aria-label="运行"
+              :disabled="isDisabled(row)"
               @click="emit('run-script', row)"
             >
               <SignalIcon name="play" :size="14" />
@@ -258,7 +330,12 @@ function openOrigin(script: Script): void {
               </button>
               <template #dropdown>
                 <el-dropdown-menu>
-                  <el-dropdown-item command="duplicate" :icon="CopyDocument">复制</el-dropdown-item>
+                  <el-dropdown-item command="move" :icon="FolderOpened">移动到项目…</el-dropdown-item>
+                  <el-dropdown-item v-if="!isDisabled(row)" command="disable" :icon="Lock">
+                    禁用
+                  </el-dropdown-item>
+                  <el-dropdown-item v-else command="enable" :icon="Unlock">启用</el-dropdown-item>
+                  <el-dropdown-item command="duplicate" :icon="CopyDocument" divided>复制</el-dropdown-item>
                   <el-dropdown-item command="export" :icon="Download">导出</el-dropdown-item>
                   <el-dropdown-item command="copy-id" :icon="CopyDocument">
                     复制脚本 ID
@@ -397,6 +474,21 @@ function openOrigin(script: Script): void {
 .row-meta-sep {
   flex: none;
   color: var(--line-2);
+}
+
+/* 已禁用的行：名称 / meta 灰化（勾选框、操作列保持可用，便于重新启用）。 */
+:deep(.el-table__row.is-disabled) .row-name,
+:deep(.el-table__row.is-disabled) .row-meta,
+:deep(.el-table__row.is-disabled) .last-run {
+  opacity: 0.55;
+}
+
+.row-disabled-tag {
+  cursor: help;
+}
+
+.batch-action .el-icon {
+  font-size: 12px;
 }
 
 .row-average {

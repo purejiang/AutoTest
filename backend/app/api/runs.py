@@ -48,6 +48,19 @@ def create_run(
     acquire(serial, "run", str(run.id))（冲突 409 DEVICE_BUSY）→ engine.start_run。
     """
     script = _load_script(script_id)
+    # 禁用的脚本不可运行（契约 §7.3）：在结构校验、占用设备之前就拦下，不创建 Run。
+    if script.get("enabled") is False:
+        reason = str(script.get("disabled_reason") or "")
+        raise ApiError(
+            "VALIDATION_ERROR",
+            f"脚本已禁用，无法启动运行：{script['name'] or script_id}"
+            + (f"（{reason}）" if reason else ""),
+            {
+                "reason": "script_disabled",
+                "script_id": script_id,
+                "disabled_reason": reason,
+            },
+        )
     validation = validate_script(script["data"])
     if not validation.get("valid"):
         raise ApiError(
@@ -66,6 +79,20 @@ def create_run(
             "VALIDATION_ERROR",
             f"子脚本不存在，无法启动运行：{detail}{more}",
             {"missing_sub_scripts": missing_sub_scripts},
+        )
+    # 启用的 sub_script 节点引用了已禁用的脚本：运行会执行一段被淘汰/暂缓的流程，启动前拦下。
+    disabled_sub_scripts = script_service.disabled_sub_script_references(script_id)
+    if disabled_sub_scripts:
+        detail = "、".join(
+            f"{item['disabled_script_name']}（节点 {item['step_id']}）"
+            for item in disabled_sub_scripts[:5]
+        )
+        more = f" 等 {len(disabled_sub_scripts)} 处" if len(disabled_sub_scripts) > 5 else ""
+        hint = "；请先启用子脚本，或把节点改指向其他脚本"
+        raise ApiError(
+            "VALIDATION_ERROR",
+            f"子脚本已禁用，无法启动运行：{detail}{more}{hint}",
+            {"disabled_sub_scripts": disabled_sub_scripts},
         )
     # 主脚本的 variables 就是本次运行的固定参数表：请求只能改值，不能临时加变量。
     raw_defaults = script["data"].get("variables") if isinstance(script["data"], dict) else None
@@ -520,10 +547,13 @@ def _load_script(script_id: str) -> dict[str, Any]:
         raise ApiError(
             "NOT_FOUND", f"script not found: {script_id}", {"script_id": script_id}
         ) from None
+    enabled = script_service.record_enabled(record)
     return {
         "id": str(record["id"]),
         "name": str(record.get("name") or ""),
         "data": dict(record.get("data") or {}),
+        "enabled": enabled,
+        "disabled_reason": "" if enabled else str(record.get("disabled_reason") or ""),
     }
 
 

@@ -1,10 +1,15 @@
 import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import type { RecordingEvent } from '@/types/api'
 
 import ConvertToScriptDialog from './ConvertToScriptDialog.vue'
+
+vi.mock('@/api/projects', async () => {
+  const { ref } = await import('vue')
+  return { useProjects: () => ({ data: ref([]) }) }
+})
 
 const events = [1, 2, 3, 9, 10].map((seq) => ({ seq }) as unknown as RecordingEvent)
 const selected = [2, 9].map((seq) => ({ seq }) as unknown as RecordingEvent)

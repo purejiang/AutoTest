@@ -41,6 +41,8 @@ export interface ConvertRecordingPayload {
   seq_to?: number
   exclude_seqs?: number[]
   target_mode?: 'point' | 'element'
+  /** 生成的脚本归入某项目（必须是已存在的项目 id）；不传 = 未归类。 */
+  project_id?: string
 }
 
 export interface ConvertRecordingResult {
