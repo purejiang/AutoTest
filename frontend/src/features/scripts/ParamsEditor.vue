@@ -380,7 +380,7 @@ const needsAssertValue = computed(() => p.value.kind === 'text_contains' || p.va
       <VariableField
         :model-value="p.activity ?? ''"
         size="small"
-        placeholder="默认：launcher activity（也可填 .MainActivity）"
+        placeholder="默认 launcher activity"
         style="max-width: 360px"
         @update:model-value="patch({ activity: $event || null })"
       />
@@ -394,7 +394,7 @@ const needsAssertValue = computed(() => p.value.kind === 'text_contains' || p.va
         :model-value="p.command ?? ''"
         multiline
         :rows="3"
-        placeholder="adb shell 命令（不含 adb shell 前缀），支持 {{var}}"
+        placeholder="adb shell 命令，支持 {{var}}"
         @update:model-value="patch({ command: $event })"
       />
     </el-form-item>
@@ -458,7 +458,7 @@ const needsAssertValue = computed(() => p.value.kind === 'text_contains' || p.va
         size="small"
         filterable
         :loading="scriptsQuery.isLoading.value"
-        placeholder="选择要调用的脚本（已禁用的脚本不列出）"
+        placeholder="选择脚本"
         style="width: 100%"
         @update:model-value="patch({ script_id: $event })"
       >
@@ -507,7 +507,7 @@ const needsAssertValue = computed(() => p.value.kind === 'text_contains' || p.va
       <VariableField
         :model-value="p.name ?? ''"
         size="small"
-        placeholder="默认：自动命名（也可填 {{name}}）"
+        placeholder="自动命名"
         style="max-width: 360px"
         @update:model-value="patch({ name: $event || null })"
       />

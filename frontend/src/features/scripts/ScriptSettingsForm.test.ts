@@ -102,7 +102,7 @@ describe('ScriptSettingsForm 固定参数表与根变量', () => {
     expect(wrapper.find('.kv').attributes('data-label')).toBe('根变量 / 脚本变量')
     expect(wrapper.find('.kv').attributes('data-required')).toBe('account')
     expect(helpText(wrapper)).toContain('固定参数表')
-    expect(wrapper.text()).toContain('必填')
+    expect(helpText(wrapper)).toContain('必填')
     expect(wrapper.text()).toContain('引用了不存在的变量')
     expect(wrapper.text()).toContain('root.account')
   })

@@ -130,8 +130,8 @@ const autoNodeTimeoutMs = computed<number | null>(() => {
 })
 
 const nodeTimeoutPlaceholder = computed(() => {
-  if (autoNodeTimeoutMs.value !== null) return `自动 ${autoNodeTimeoutMs.value} ms（等待 + 2s）`
-  return `默认 ${props.defaultTimeoutMs} ms`
+  if (autoNodeTimeoutMs.value !== null) return `自动 ${autoNodeTimeoutMs.value} ms`
+  return `${props.defaultTimeoutMs} ms`
 })
 
 /** 显式节点超时小于「等待 + 2s」时会被提前截断，给出可操作的提醒。 */
@@ -192,9 +192,9 @@ function setWhen(value: StepNode['when']): void {
   patch({ when: value })
 }
 
-/** 节点停顿留空时继承脚本默认；占位符直接显示会生效的值。 */
+/** 节点停顿留空时继承脚本默认；占位符只显示会生效的数值，不再写“不停顿”这类说明。 */
 function delayPlaceholder(defaultValue: number): string {
-  return defaultValue > 0 ? `默认 ${defaultValue} ms` : '默认：不停顿'
+  return `${defaultValue} ms`
 }
 </script>
 
@@ -231,7 +231,7 @@ function delayPlaceholder(defaultValue: number): string {
               type="textarea"
               :rows="1"
               autosize
-              placeholder="这一步做什么（可留空）"
+              placeholder="可选"
               @update:model-value="patch({ description: $event })"
             />
           </el-form-item>
@@ -384,10 +384,6 @@ function delayPlaceholder(defaultValue: number): string {
           节点超时 {{ waitTimeoutCut.node }}ms 小于等待超时 + 2s（{{ waitTimeoutCut.needed }}ms），
           等待可能被提前截断；建议留空或调到 ≥ {{ waitTimeoutCut.needed }}ms。
         </Notice>
-        <div class="hint">
-          留空继承脚本默认；大于 0 即节点自定义。
-          <HelpTip text="真正等待界面变化时用 wait 节点或执行条件。" />
-        </div>
       </section>
 
       <section class="editor-section">

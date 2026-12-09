@@ -234,9 +234,7 @@ async function copyScriptId(): Promise<void> {
         <span class="tag mono rail-count">{{ variableKeys.length }}</span>
         <button class="rail-head-action" type="button" @click="emit('open-settings')">管理</button>
       </div>
-      <div v-if="variableKeys.length === 0" class="hint rail-empty">
-        暂无脚本变量；在「脚本设置」中声明。
-      </div>
+      <div v-if="variableKeys.length === 0" class="hint rail-empty">暂无变量</div>
       <ul v-else class="rail-vars">
         <li v-for="key in variableKeys" :key="key">
           <code class="rail-mono rail-var-key" :title="key">{{ key }}</code>
@@ -247,7 +245,7 @@ async function copyScriptId(): Promise<void> {
         </li>
       </ul>
       <div class="hint rail-vars-hint">
-        节点输入框用 <code v-pre>{{变量}}</code> 引用；必填变量在运行前校验，外部传入会覆盖这里的默认值。
+        节点用 <code v-pre>{{变量}}</code> 引用；外部传入会覆盖默认值。
       </div>
     </section>
   </div>

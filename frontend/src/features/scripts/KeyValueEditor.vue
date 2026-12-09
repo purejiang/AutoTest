@@ -36,7 +36,7 @@ const props = withDefaults(
   }>(),
   {
     keyPlaceholder: '变量名',
-    valuePlaceholder: '值（运行时可被请求覆盖）',
+    valuePlaceholder: '值',
     emptyHint: '暂无变量',
     variablePicker: false,
     variableSources: undefined,

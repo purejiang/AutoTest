@@ -151,12 +151,9 @@ function setRetryInterval(value: number | null | undefined): void {
               variable-picker
               :variable-sources="variableSources"
               source-label="根变量 / 脚本变量"
-              empty-hint="暂无脚本变量；节点/运行参数只能引用这里声明的名字"
+              empty-hint="暂无变量"
               @change="applyVariables"
             />
-            <div class="hint script-vars-hint">
-              勾选「必填」的参数在开始运行前校验，为空或纯空白会被拦截。
-            </div>
             <Notice
               v-if="variableIssues.cycle"
               severity="danger"
@@ -277,10 +274,7 @@ function setRetryInterval(value: number | null | undefined): void {
                 </el-input-number>
                 <span class="hint">节点未单独配置时继承此值</span>
               </template>
-              <span v-else class="hint">节点未单独配置时不重试</span>
-            </div>
-            <div v-if="retryOn" class="hint" style="margin-top: 2px">
-              额外次数，1 = 最多 2 次；断言失败不重试。
+              <span v-else class="hint">不重试</span>
             </div>
           </el-form-item>
           <el-form-item class="full">
@@ -306,7 +300,7 @@ function setRetryInterval(value: number | null | undefined): void {
                 aria-label="失败时是否自动截图"
                 @update:model-value="patchSettings({ screenshot_on_fail: Boolean($event) })"
               />
-              <span class="hint">主开关；节点里还要单独开启才会截图。</span>
+              <span class="hint">节点里单独开启才生效。</span>
             </div>
           </el-form-item>
           <el-form-item class="full">
@@ -322,7 +316,6 @@ function setRetryInterval(value: number | null | undefined): void {
                 aria-label="是否每个节点执行后截图"
                 @update:model-value="patchSettings({ screenshot_each_step: Boolean($event) })"
               />
-              <span class="hint">调试用：每步多一次 screencap（约 0.2~0.4s），长脚本会变慢。</span>
             </div>
           </el-form-item>
         </div>
@@ -463,7 +456,7 @@ function setRetryInterval(value: number | null | undefined): void {
             type="textarea"
             :rows="3"
             autosize
-            placeholder="脚本用途、前置条件等（可留空）"
+            placeholder="可选"
             @update:model-value="patchData({ notes: $event })"
           />
         </el-form-item>
@@ -504,11 +497,6 @@ function setRetryInterval(value: number | null | undefined): void {
   .form-grid--dense {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-}
-
-/* 数字输入右对齐：一眼能看出是数值，不再居中飘着。 */
-.script-settings-form :deep(.el-input-number .el-input__inner) {
-  text-align: right;
 }
 
 .notes-preview {
