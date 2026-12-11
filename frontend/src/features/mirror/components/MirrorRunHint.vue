@@ -40,7 +40,7 @@ const positionStyle = computed(() => {
     role="status"
     aria-live="polite"
   >
-    <el-icon :size="16" class="mirror-run-hint-icon">
+    <el-icon :size="13" class="mirror-run-hint-icon">
       <Lock v-if="locked" />
       <VideoPause v-else />
     </el-icon>
@@ -54,12 +54,12 @@ const positionStyle = computed(() => {
   z-index: 6;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   border: 1px solid rgba(148, 163, 184, 0.42);
-  border-radius: 10px;
+  border-radius: var(--r-xl);
   background: rgba(10, 14, 20, 0.94);
   color: #f8fafc;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.34);
   backdrop-filter: blur(6px);
   pointer-events: none;
 }
@@ -78,15 +78,15 @@ const positionStyle = computed(() => {
 }
 
 .mirror-run-hint-text {
-  font-size: 13px;
-  line-height: 1.3;
+  font-size: 12px;
+  line-height: 1.25;
   white-space: nowrap;
 }
 
 /* 横排：落在画面下方的留白里（优先）或上方 */
 .mirror-run-hint.is-pill {
   position: absolute;
-  padding: 8px 12px;
+  padding: 5px 10px;
   transform: translate(-50%, -50%);
 }
 
@@ -94,8 +94,8 @@ const positionStyle = computed(() => {
 .mirror-run-hint.is-strip {
   position: absolute;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px 6px;
+  gap: 4px;
+  padding: 6px 5px;
   transform: translate(-50%, -50%);
 }
 
@@ -110,10 +110,10 @@ const positionStyle = computed(() => {
   position: static;
   display: flex;
   justify-content: center;
-  margin: 8px 8px 0;
-  padding: 7px 12px;
+  margin: 6px 8px 0;
+  padding: 5px 10px;
   border-color: #232b36;
-  border-radius: 8px;
+  border-radius: var(--r-xl);
   background: #0f141b;
 }
 

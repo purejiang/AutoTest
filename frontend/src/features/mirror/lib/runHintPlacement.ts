@@ -6,10 +6,10 @@
 //   - 对应方向都放不下时不覆盖画面，交给舞台外的整行横幅（bar）。
 // 坐标均为“相对舞台内容盒”的中心点；组件用 translate(-50%, -50%) 落位。
 
-// 竖排是单列 13px 文字 + 顶部图标，约 30px 宽；整句约 280px 高，舞台至少要能放下。
+// 竖排是单列 12px 文字 + 顶部图标，约 28px 宽；整句约 260px 高，舞台至少要能放下。
 export const RUN_HINT_STRIP_MIN_GUTTER = 36
 export const RUN_HINT_STRIP_MIN_STAGE_HEIGHT = 360
-// 横排是“图标 + 整句 13px 文字”，约 330px 宽、40px 高。
+// 横排是“图标 + 整句 12px 文字”，约 320px 宽、34px 高；阈值保持保守，避免回归。
 export const RUN_HINT_PILL_MIN_GUTTER = 56
 export const RUN_HINT_PILL_MIN_STAGE_WIDTH = 380
 
