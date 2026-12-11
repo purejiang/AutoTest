@@ -51,6 +51,22 @@ describe('AppTabs', () => {
     expect(wrapper.find('.app-tabs__badge').classes()).toContain('green')
   })
 
+  it('renders disabled tabs but does not emit on click', async () => {
+    const disabledItems: AppTabItem[] = [
+      { key: 'manual', label: '手动控制', disabled: true },
+      { key: 'auto', label: '自动控制' },
+    ]
+    const wrapper = mount(AppTabs, { props: { modelValue: 'auto', items: disabledItems }, global: { stubs } })
+    const tabs = wrapper.findAll('[role="tab"]')
+    expect(tabs[0]?.attributes('disabled')).toBeDefined()
+    expect(tabs[0]?.attributes('aria-disabled')).toBe('true')
+    await tabs[0]?.trigger('click')
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+
+    await tabs[1]?.trigger('click')
+    expect(wrapper.emitted('update:modelValue')).toEqual([['auto']])
+  })
+
   it('defaults to segmented and a generic aria label', () => {
     const wrapper = mount(AppTabs, { props: { modelValue: 'library', items }, global: { stubs } })
     expect(wrapper.classes()).toContain('app-tabs--segmented')

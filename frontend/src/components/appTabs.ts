@@ -7,4 +7,6 @@ export interface AppTabItem {
   icon?: Component
   count?: number | string
   badge?: { text: string; tone?: 'green' | 'amber' }
+  /** 禁用项仍展示，但不响应点击（如运行中锁定「手动控制」）。 */
+  disabled?: boolean
 }

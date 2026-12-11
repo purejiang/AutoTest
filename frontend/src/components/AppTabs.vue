@@ -21,6 +21,12 @@ const props = withDefaults(
 )
 
 const emit = defineEmits<{ 'update:modelValue': [key: string] }>()
+
+/** 禁用项不 emit；组件不做业务判断，保证「可点但无响应」的视觉与语义一致。 */
+function selectTab(item: AppTabItem): void {
+  if (item.disabled) return
+  emit('update:modelValue', item.key)
+}
 </script>
 
 <template>
@@ -32,7 +38,9 @@ const emit = defineEmits<{ 'update:modelValue': [key: string] }>()
       role="tab"
       :class="['app-tabs__tab', { active: item.key === props.modelValue }]"
       :aria-selected="item.key === props.modelValue"
-      @click="emit('update:modelValue', item.key)"
+      :aria-disabled="item.disabled ? 'true' : undefined"
+      :disabled="item.disabled"
+      @click="selectTab(item)"
     >
       <el-icon v-if="item.icon" :size="13"><component :is="item.icon" /></el-icon>
       <span class="app-tabs__label">{{ item.label }}</span>
@@ -305,5 +313,13 @@ const emit = defineEmits<{ 'update:modelValue': [key: string] }>()
     flex: none;
     padding: 0 10px;
   }
+}
+
+.app-tabs__tab:disabled,
+.app-tabs__tab:disabled:hover {
+  background: transparent;
+  color: var(--muted);
+  cursor: not-allowed;
+  opacity: 0.5;
 }
 </style>

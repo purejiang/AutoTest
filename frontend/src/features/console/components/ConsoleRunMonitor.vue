@@ -34,10 +34,11 @@ const {
   progressPercent,
   progressTone,
   counts,
-  terminalTitle,
   terminal,
+  terminalTitle,
   paused,
   starting,
+  advancing,
   startError,
   elapsedText,
   isRowRunning,
@@ -51,7 +52,7 @@ const stepsRef = ref<HTMLElement | null>(null)
 const manualExpanded = ref<Record<string, boolean>>({})
 
 const percent = computed(() => Math.max(0, Math.min(100, Math.round(progressPercent.value))))
-const finished = computed(() => terminal.value && !starting.value)
+const finished = computed(() => terminal.value && !starting.value && !advancing.value)
 /** 已请求停止、引擎还在收尾：别继续显示「运行中」，否则像是不听使唤。 */
 const stopping = computed(() => runStatus.value === 'stopping')
 const counterText = computed(
@@ -61,6 +62,7 @@ const counterText = computed(
     }`,
 )
 const stepLabel = computed(() => {
+  if (advancing.value) return '准备下一个脚本…'
   if (finished.value) return terminalTitle.value
   if (paused.value) return '已暂停'
   if (stopping.value) return '正在停止…'

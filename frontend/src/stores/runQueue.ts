@@ -1,5 +1,5 @@
 // 控制台运行队列状态（Pinia）：只存队列内容 + 选中项 + 队列运行状态。
-// 纯状态机在 features/console/lib/queue.ts；执行器在 features/console/composables/useQueueRunner.ts。
+// 纯状态机在 features/console/lib/queue.ts；执行器由 layouts/AppLayout.vue 持有，跨路由保持队列推进。
 //
 // localStorage 只持久化「队列内容 + 选中项」，不持久化运行状态：
 // 刷新页面后执行器已经不存在，恢复出来的队列必须回到全部待运行，避免假的“运行中”。

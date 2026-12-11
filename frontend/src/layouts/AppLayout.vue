@@ -8,6 +8,9 @@ import { useSettings } from '@/api/settings'
 import { usePersistentFlag } from '@/composables/usePersistentFlag'
 import { useTheme } from '@/composables/useTheme'
 import { LOCAL_PREF_DEFAULTS, LOCAL_PREF_KEYS } from '@/lib/localPrefs'
+import { useQueueRunner } from '@/features/console/composables/useQueueRunner'
+import { provideConsoleRunner } from '@/features/console/lib/consoleContext'
+import { useUiStore } from '@/stores/ui'
 import AppStatusBar from '@/components/AppStatusBar.vue'
 import CommandPalette from '@/components/CommandPalette.vue'
 import SignalIcon from '@/components/SignalIcon.vue'
@@ -17,7 +20,13 @@ const APP_VERSION = __APP_VERSION__
 
 const route = useRoute()
 const router = useRouter()
+const ui = useUiStore()
 const { resolvedTheme, toggleTheme } = useTheme()
+
+// 控制台运行编排放在路由壳层：子页面切换只卸载 ConsolePage，不会卸载 AppLayout，
+// 队列的自动推进、运行 WS 与活跃运行接管因此能跨页面存活。
+const runner = useQueueRunner({ serial: computed(() => ui.selectedSerial) })
+provideConsoleRunner(runner)
 
 const settingsQuery = useSettings()
 

@@ -86,6 +86,7 @@ function mountPanel(withItem = true) {
     queue,
     active: ref(false),
     starting: ref(false),
+    advancing: ref(false),
     canStart: computed(() => true),
     startError: ref(null),
     paused: ref(false),
@@ -204,6 +205,17 @@ describe('AutoControlPanel', () => {
     // 再把它下移回去
     await rows()[0]!.findAll('.qi-move')[1]!.trigger('click')
     expect(queue.items.map((entry) => entry.scriptId)).toEqual(['s1', 's2'])
+  })
+
+  it('shows the handoff label while the queue is advancing', async () => {
+    const { wrapper, runner, queue } = mountPanel()
+    queue.setStatus('running')
+    runner.advancing.value = true
+    await flushPromises()
+
+    const runButton = wrapper.findAll('button').find((button) => button.text().includes('准备下一个脚本'))
+    expect(runButton).toBeTruthy()
+    expect(wrapper.text()).toContain('正在衔接下一个脚本')
   })
 
   it('shows the empty queue hint when there are no items', () => {

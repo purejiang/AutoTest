@@ -81,6 +81,7 @@ function makeRunner() {
   const currentStepKey = ref('')
   const status = ref('running')
   const paused = ref(false)
+  const advancing = ref(false)
   const terminal = ref(false)
   const terminalTitle = ref('成功')
   const isRowRunning = (row: LiveStepRow): boolean =>
@@ -108,6 +109,7 @@ function makeRunner() {
     terminal: computed(() => terminal.value),
     paused: computed(() => paused.value),
     starting: computed(() => false),
+    advancing: computed(() => advancing.value),
     startError: ref(null),
     elapsedText: computed(() => '00:01'),
     isRowRunning,
@@ -118,7 +120,7 @@ function makeRunner() {
     rerun: () => undefined,
     closeMonitor: () => undefined,
   }
-  return { runner, stepRows, currentStepKey, status, terminal }
+  return { runner, stepRows, currentStepKey, status, terminal, advancing }
 }
 
 function mountMonitor() {
@@ -166,6 +168,26 @@ describe('ConsoleRunMonitor 子脚本分层', () => {
     await nextTick()
     expect(wrapper.findAll('.console-step')).toHaveLength(4)
     expect(wrapper.text()).toContain('失败')
+  })
+
+  it('队列衔接时不显示完成操作，显示准备下一个脚本', async () => {
+    const { wrapper, terminal, advancing } = mountMonitor()
+    terminal.value = true
+    advancing.value = true
+    await nextTick()
+
+    expect(wrapper.find('.console-runmon-foot').exists()).toBe(false)
+    expect(wrapper.text()).toContain('准备下一个脚本…')
+  })
+
+  it('终态且未衔接时显示重新运行 / 关闭', async () => {
+    const { wrapper, terminal } = mountMonitor()
+    terminal.value = true
+    await nextTick()
+
+    expect(wrapper.find('.console-runmon-foot').exists()).toBe(true)
+    expect(wrapper.text()).toContain('重新运行')
+    expect(wrapper.text()).toContain('关闭')
   })
 
   it('手动 chevron 可收起/展开当前子脚本', async () => {

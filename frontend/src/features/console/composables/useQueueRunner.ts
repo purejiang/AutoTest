@@ -3,6 +3,8 @@
 // - 单脚本：快捷脚本/运行参数弹窗直接起一个独立运行，不影响队列；
 // - 运行控制：暂停/继续/停止复用现有 mutation 与 WS 事件流，不改执行引擎；
 // - DEVICE_BUSY(409) 时退避重试（上一项收尾/镜像释放通常几百毫秒）。
+// - 由 AppLayout 持有（见 layouts/AppLayout.vue），切页面不卸载；队列衔接窗口
+//   （advancing）与「运行已创建、状态未到」（awaitingState）都算 locked，避免短暂解锁。
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   computed,
@@ -65,6 +67,10 @@ export interface ConsoleRunner {
   paused: ComputedRef<boolean>
   terminal: ComputedRef<boolean>
   starting: ComputedRef<boolean>
+  /** 队列两项之间的衔接窗口（终态后、下一项创建前）。 */
+  advancing: ComputedRef<boolean>
+  /** 运行中且未暂停（含启动/衔接/等待状态）：UI 应锁定手动控制。 */
+  locked: ComputedRef<boolean>
   startError: Ref<string | null>
   runTitle: ComputedRef<string>
   runStatus: ComputedRef<string>
@@ -108,6 +114,10 @@ export function useQueueRunner(options: {
   const runTitle = ref('')
   const startError = ref<string | null>(null)
   const starting = ref(false)
+  /** 队列终态后到下一项创建之间的衔接窗口：仍算「运行中」，UI 不解锁。 */
+  const advancing = ref(false)
+  /** 运行已创建、但该 run 的实时/REST 状态尚未到达：仍算「运行中」，避免误判完成。 */
+  const awaitingState = ref(false)
   const stopRequested = ref(false)
   /** 已经处理过终态的 runId，避免 WS/轮询/主动停止三路重复推进队列。 */
   let terminalHandledFor: number | null = null
@@ -127,14 +137,31 @@ export function useQueueRunner(options: {
   const monitorVisible = computed(() => runId.value !== null)
   const active = computed(() => runId.value !== null && live.active.value)
   const paused = computed(() => active.value && live.isPaused.value)
-  const terminal = computed(() => runId.value !== null && !live.active.value && !starting.value)
+  // 终态只认明确的终态状态：runId 已创建但 WS/REST 状态还没到时不能当成「已结束」，
+  // 否则队列衔接/启动窗口会短暂露出重新运行、关闭等可操作按钮。
+  const terminal = computed(
+    () => runId.value !== null && isTerminalRunStatus(live.liveStatus.value),
+  )
+  /**
+   * 从「准备启动」到「运行真正进入活跃/终态」之间的所有窗口：
+   * 启动请求中、队列衔接中、运行已创建但状态未到、以及活跃运行本身。
+   */
+  const inFlight = computed(
+    () =>
+      starting.value ||
+      advancing.value ||
+      awaitingState.value ||
+      (runId.value !== null && !terminal.value),
+  )
+  /** 运行中且未暂停（含启动/衔接/等待状态）：镜像、手动控制、设备切换应锁定。 */
+  const locked = computed(() => !paused.value && inFlight.value)
   const runStatus = computed(() => live.liveStatus.value)
   const runStatusMeta = computed(() => live.statusMeta.value)
   const currentQueueItem = computed<QueueItem | null>(() => (mode.value === 'queue' ? queue.currentItem : null))
   const displayTitle = computed(
     () => runTitle.value || currentQueueItem.value?.scriptName || live.run.value?.script_name || '运行监控',
   )
-  const canStart = computed(() => !active.value && !starting.value && Boolean(serial.value))
+  const canStart = computed(() => !inFlight.value && Boolean(serial.value))
 
   /** 进入运行监控：清掉上一次的终态处理标记。 */
   function beginRun(runMode: ConsoleRunMode, scriptId: string, scriptName: string): void {
@@ -152,6 +179,8 @@ export function useQueueRunner(options: {
     runTitle.value = ''
     startError.value = null
     stopRequested.value = false
+    advancing.value = false
+    awaitingState.value = false
     live.ws.clear()
   }
 
@@ -161,7 +190,7 @@ export function useQueueRunner(options: {
       ElMessage.warning('先添加脚本到运行队列')
       return
     }
-    if (active.value || starting.value) {
+    if (inFlight.value) {
       ElMessage.warning('已有运行进行中，请先停止或等待结束')
       return
     }
@@ -176,12 +205,15 @@ export function useQueueRunner(options: {
     queue.resetStatuses()
     queue.setStatus('running')
     mode.value = 'queue'
+    advancing.value = false
+    awaitingState.value = false
     await runNextQueueItem()
   }
 
   async function runNextQueueItem(): Promise<void> {
     const item = nextPendingItem(queue.items)
     if (!item) {
+      advancing.value = false
       queue.setStatus('done')
       queue.setCurrent(null)
       if (runId.value === null) ElMessage.success('运行队列已完成')
@@ -202,7 +234,10 @@ export function useQueueRunner(options: {
           variables,
         })
         runId.value = run.id
+        // 运行已创建，但实时状态可能还没到：保持锁定，直到 liveStatus 给出明确状态。
+        awaitingState.value = true
         starting.value = false
+        advancing.value = false
         return
       } catch (error) {
         const apiError = toApiError(error)
@@ -213,6 +248,7 @@ export function useQueueRunner(options: {
           continue
         }
         starting.value = false
+        advancing.value = false
         startError.value = describeApiError(error)
         queue.setItem(item.uid, 'failed')
         queue.setStatus('failed')
@@ -229,7 +265,7 @@ export function useQueueRunner(options: {
       ElMessage.warning('请先在控制台选择一台设备')
       return
     }
-    if (active.value || starting.value) {
+    if (inFlight.value) {
       ElMessage.warning('已有运行进行中，请先停止或等待结束')
       return
     }
@@ -237,6 +273,8 @@ export function useQueueRunner(options: {
     lastSingle = { script, variables }
     beginRun('single', script.id, script.name || script.id)
     starting.value = true
+    advancing.value = false
+    awaitingState.value = false
     startError.value = null
     try {
       const run = await startMutation.mutateAsync({
@@ -245,6 +283,8 @@ export function useQueueRunner(options: {
         variables: overridesOf(variables),
       })
       runId.value = run.id
+      // 与队列一致：run 已创建后先保持锁定，等 liveStatus 到达再决定完成/运行中。
+      awaitingState.value = true
     } catch (error) {
       startError.value = describeApiError(error)
       mode.value = null
@@ -259,7 +299,9 @@ export function useQueueRunner(options: {
     const id = runId.value
     if (id === null || terminalHandledFor === id) return
     terminalHandledFor = id
+    awaitingState.value = false
     if (mode.value === 'single') {
+      advancing.value = false
       if (status === 'succeeded') ElMessage.success(`运行 #${id} 已完成`)
       else ElMessage.warning(`运行 #${id} 已结束`)
       return
@@ -272,10 +314,17 @@ export function useQueueRunner(options: {
     const advance = decideQueueAdvance(queue.items, itemStatus)
     if (advance.continueNext) {
       queue.setStatus('running')
+      // 下一项创建前仍保持「运行中」锁定，避免 600ms 衔接窗口露出可操作状态。
+      advancing.value = true
       await delay(600)
-      if (mode.value === 'queue' && !stopRequested.value) await runNextQueueItem()
+      if (mode.value === 'queue' && !stopRequested.value) {
+        await runNextQueueItem()
+      } else {
+        advancing.value = false
+      }
       return
     }
+    advancing.value = false
     if (advance.queueState === 'done') {
       queue.setStatus('done')
       ElMessage.success(`运行队列已完成（${queue.items.length} 个脚本）`)
@@ -294,6 +343,8 @@ export function useQueueRunner(options: {
   watch(
     () => live.liveStatus.value,
     (status) => {
+      // 任何明确状态都说明「运行已创建但状态未到」的等待结束了。
+      if (status) awaitingState.value = false
       if (!status) return
       const id = runId.value
       // 停止已生效 / 这个 run 的终态已经处理过：迟到的 run_state（stopping、断线重连回放）
@@ -322,6 +373,8 @@ export function useQueueRunner(options: {
     runScriptId.value = active.script_id ?? null
     runTitle.value = active.script_name || ''
     starting.value = false
+    advancing.value = false
+    awaitingState.value = false
     stopRequested.value = false
     terminalHandledFor = null
     if (mode.value === 'queue') {
@@ -330,6 +383,8 @@ export function useQueueRunner(options: {
   }
 
   function retireStaleQueue(): void {
+    advancing.value = false
+    awaitingState.value = false
     const currentUid = queue.currentUid
     if (currentUid) {
       const item = queue.items.find((entry) => entry.uid === currentUid)
@@ -397,17 +452,37 @@ export function useQueueRunner(options: {
   }
 
   async function stop(): Promise<void> {
-    const id = runId.value
-    if (id === null || !active.value) return
+    if (runId.value === null || (!active.value && !advancing.value)) return
     try {
       await ElMessageBox.confirm(
-        mode.value === 'queue' ? '停止当前运行并终止整个队列？' : '停止当前运行？',
+        advancing.value
+          ? '停止队列？下一项尚未开始。'
+          : mode.value === 'queue'
+            ? '停止当前运行并终止整个队列？'
+            : '停止当前运行？',
         '停止运行',
         { type: 'warning', confirmButtonText: '停止', cancelButtonText: '取消' },
       )
     } catch {
       return
     }
+    // 确认期间衔接窗口可能已经结束；重新按当前状态决定是取消队列还是停止下一项。
+    if (advancing.value) {
+      stopRequested.value = true
+      advancing.value = false
+      awaitingState.value = false
+      queue.skipPending()
+      queue.setStatus('stopped')
+      queue.setCurrent(null)
+      resetMonitor()
+      // resetMonitor 会清 stopRequested；600ms 延迟里的 handleTerminal 还需要它来阻止下一项。
+      stopRequested.value = true
+      mode.value = null
+      ElMessage.success('已停止队列')
+      return
+    }
+    const id = runId.value
+    if (id === null || !active.value) return
     stopRequested.value = true
     try {
       await stopMutation.mutateAsync()
@@ -440,7 +515,7 @@ export function useQueueRunner(options: {
   }
 
   function closeMonitor(): void {
-    if (active.value) return
+    if (inFlight.value) return
     resetMonitor()
     mode.value = null
     queue.setCurrent(null)
@@ -458,6 +533,8 @@ export function useQueueRunner(options: {
     paused,
     terminal,
     starting: computed(() => starting.value),
+    advancing: computed(() => advancing.value),
+    locked,
     startError,
     runTitle: displayTitle,
     runStatus,

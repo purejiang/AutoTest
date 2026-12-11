@@ -1,5 +1,5 @@
-// 控制台运行编排器的注入入口：ConsolePage 只创建一份 runner，
-// 左列运行监控 / 镜像传输条 / 自动面板通过 inject 共享同一份运行状态（避免各自再起 WS）。
+// 控制台运行编排器的注入入口：AppLayout 只创建一份 runner（跨路由不卸载），
+// ConsolePage 及其子组件通过 inject 共享同一份运行状态（避免各自再起 WS）。
 import { inject, provide, type InjectionKey } from 'vue'
 
 import type { ConsoleRunner } from '../composables/useQueueRunner'

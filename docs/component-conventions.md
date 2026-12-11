@@ -66,6 +66,7 @@
   （标题/返回/计数/副标题/操作/标题下说明）。
 - Tab 统一用 `AppTabs`（受控）：状态由父级持有（路由 query / Pinia / 本地 ref），组件只发
   `update:modelValue`；variant 按场景选 `segmented`/`dock`/`sidebar`/`scroll`/`plain`，不要新增第 6 套。
+  `AppTabItem.disabled` 只用于「仍展示但不可点」的锁定态（如运行中禁用「手动控制」），禁用项不 emit。
 - 空态统一用 `EmptyState`：页面/卡片级用带图标/标题/说明/操作（可 `compact`）；行内提示保持轻量。
 - 不要在 `<style scoped>` 里写 `:global(html.dark) .x` 这种前缀式补丁（会被编译成错误选择器），
   深色差异一律通过新增 token 解决。

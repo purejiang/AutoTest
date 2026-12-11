@@ -31,8 +31,7 @@ import DeviceNetworkDrawer from '@/features/devices/DeviceNetworkDrawer.vue'
 import ScreenshotDialog from '@/features/devices/ScreenshotDialog.vue'
 import type { MirrorUiStatus } from '@/features/mirror/types'
 import { scriptNeedsRunParams } from './lib/runParams'
-import { provideConsoleRunner } from './lib/consoleContext'
-import { useQueueRunner } from './composables/useQueueRunner'
+import { useConsoleRunner } from './lib/consoleContext'
 import ManualPanel from './ManualPanel.vue'
 import MirrorStage from './MirrorStage.vue'
 import RunParamsDialog from './RunParamsDialog.vue'
@@ -108,22 +107,21 @@ let drawerTrigger: HTMLElement | null = null
 // 手动面板里的录制抽屉（深链 ?manual=video|record 也会打开）。
 const manualDrawer = ref<'video' | 'record' | null>(null)
 
-// ---- 运行编排（唯一一份：队列 + 单脚本 + 监控 + 控制） ----
-const runner = useQueueRunner({ serial: selectedSerial })
-provideConsoleRunner(runner)
-const { active: runActive, paused: runPaused, starting: runStarting, monitorVisible } = runner
+// ---- 运行编排（runner 由 AppLayout 持有，切页面不中断；这里只消费状态） ----
+const runner = useConsoleRunner()
+const { paused: runPaused, locked: runLocked, starting: runStarting, monitorVisible } = runner
 
-const runLocked = computed(() => runActive.value && !runPaused.value)
-// 运行中（启动/执行，不含暂停）隐藏镜像动作条：暂停后要允许手动干预。
-const runBusy = computed(() => (runActive.value && !runPaused.value) || runStarting.value)
+// 运行仍被跟踪（含暂停）时锁设备切换 / 快捷脚本；暂停只解锁镜像手动干预，不解锁换设备。
+const runOngoing = computed(() => runLocked.value || runPaused.value)
 
 // 开始运行（队列或单脚本）时把右栏切到自动控制，和 mockup / 原型一致；
-// 暂停后用户可自由切回手动干扰，不再强制切回。
+// 暂停后用户可自由切回手动干扰，不再强制切回。从别的页面带着活跃运行回来时也回到自动控制。
 watch(
-  () => runActive.value || runStarting.value,
-  (running) => {
-    if (running) ui.setConsoleTab('auto')
+  () => [runOngoing.value, runPaused.value] as const,
+  ([ongoing, paused]) => {
+    if (ongoing && !paused) ui.setConsoleTab('auto')
   },
+  { immediate: true },
 )
 
 // 右栏切换图标沿用 Signal 精灵（mockup：键盘 / 闪电）；AppTabs 的 icon 只接收组件。
@@ -137,19 +135,26 @@ const BoltTabIcon = defineComponent({
 })
 
 const consoleTabs = computed<AppTabItem[]>(() => [
-  { key: 'manual', label: '手动控制', icon: KeyboardTabIcon },
+  {
+    key: 'manual',
+    label: '手动控制',
+    icon: KeyboardTabIcon,
+    // 运行中（未暂停）锁手动控制：契约规定运行中手动操作会被 409 拒绝，
+    // 队列衔接窗口设备实际空闲，更不能让 UI 露出可点状态。
+    disabled: runLocked.value,
+  },
   {
     key: 'auto',
     label: '自动控制',
     icon: BoltTabIcon,
-    badge:
-      runActive.value || runStarting.value
-        ? { text: runPaused.value ? '已暂停' : '运行中', tone: runPaused.value ? 'amber' : 'green' }
-        : undefined,
+    badge: runOngoing.value
+      ? { text: runPaused.value ? '已暂停' : '运行中', tone: runPaused.value ? 'amber' : 'green' }
+      : undefined,
   },
 ])
 
 function setConsoleTab(key: string): void {
+  if (key === 'manual' && runLocked.value) return
   if (key === 'manual' || key === 'auto') ui.setConsoleTab(key)
 }
 
@@ -242,19 +247,22 @@ function applyQueryState(query: LocationQuery): boolean {
   let consumed = false
   const tab = query.tab
   if (tab === 'manual' || tab === 'auto') {
-    ui.setConsoleTab(tab)
+    // 运行中锁定时 setConsoleTab 会忽略 manual，query 仍算消费掉，避免地址栏反复回填。
+    setConsoleTab(tab)
     consumed = true
   }
   const manual = query.manual
   if (manual === 'video' || manual === 'record') {
-    ui.setConsoleTab('manual')
-    manualDrawer.value = manual
+    if (!runLocked.value) {
+      setConsoleTab('manual')
+      manualDrawer.value = manual
+    }
     consumed = true
   }
   const script = query.script
   if (typeof script === 'string' && script.trim()) {
     ui.setPendingRunScriptId(script)
-    if (tab !== 'manual') ui.setConsoleTab('auto')
+    if (tab !== 'manual') setConsoleTab('auto')
     consumed = true
   }
   return consumed
@@ -280,7 +288,7 @@ watch(selectedDevice, (device) => {
 
 async function selectDevice(serial: string): Promise<void> {
   if (serial === ui.selectedSerial || switchingDevice.value) return
-  if (runLocked.value || runActive.value) {
+  if (runOngoing.value) {
     ElMessage.warning('运行中不能切换设备，请先停止运行')
     return
   }
@@ -404,7 +412,7 @@ function openMirrorSettings(): void {
           :devices="devices"
           :selected-serial="selectedSerial"
           :loading="devicesQuery.isFetching.value"
-          :locked="runActive || runStarting"
+          :locked="runOngoing"
           @select="selectDevice"
           @connect="openConnect"
           @refresh="refreshDevices"
@@ -425,7 +433,7 @@ function openMirrorSettings(): void {
           :selected-device="selectedDevice"
           :run-locked="runLocked"
           :run-paused="runPaused"
-          :run-busy="runBusy"
+          :run-busy="runLocked"
           @refresh-devices="refreshDevices"
           @status="handleMirrorStatus"
           @screenshot="openScreenshot"
@@ -512,7 +520,7 @@ function openMirrorSettings(): void {
       :devices="devices"
       :selected-serial="selectedSerial"
       :loading="devicesQuery.isFetching.value"
-      :locked="runActive || runStarting"
+      :locked="runOngoing"
       @close="deviceDrawerOpen = false"
       @closed="onDeviceDrawerClosed"
       @select="selectDevice"

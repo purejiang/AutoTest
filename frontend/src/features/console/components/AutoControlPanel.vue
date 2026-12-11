@@ -41,6 +41,7 @@ const {
   queue,
   startQueue,
   starting,
+  advancing,
   canStart,
   startError,
   paused,
@@ -151,6 +152,7 @@ const queueStopping = computed(() => runStatus.value === 'stopping')
 
 const queueButtonLabel = computed(() => {
   if (starting.value) return '启动中…'
+  if (advancing.value) return '运行中 · 准备下一个脚本…'
   if (queue.isActive) {
     const state = paused.value ? '已暂停' : queueStopping.value ? '停止中' : '运行中'
     return `${state} · ${currentStepLabel.value}`
@@ -159,6 +161,7 @@ const queueButtonLabel = computed(() => {
 })
 
 const queueHint = computed(() => {
+  if (advancing.value) return '正在衔接下一个脚本…'
   if (queue.isActive) {
     if (paused.value) return '已暂停：在镜像左下继续，或停止。'
     if (queueStopping.value) return '正在停止：等当前节点收尾，随后结束队列。'
