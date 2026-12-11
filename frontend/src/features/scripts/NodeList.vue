@@ -367,7 +367,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .editor-col-head {
-  min-height: 42px;
+  min-height: 50px;
   gap: 8px;
   padding: 0 8px 0 14px;
   background: var(--panel);

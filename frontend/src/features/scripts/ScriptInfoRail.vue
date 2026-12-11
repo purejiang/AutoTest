@@ -10,6 +10,7 @@ import { useRuns } from '@/api/runs'
 import { useUpdateScript } from '@/api/scripts'
 import { formatDateTime, formatRelative, runStatusMeta, sourceMeta } from '@/lib/format'
 import type { Project, Script, ScriptData } from '@/types/api'
+import InlineNoteField from './InlineNoteField.vue'
 import ProjectChip from '@/components/ProjectChip.vue'
 import SignalIcon from '@/components/SignalIcon.vue'
 import StatusTag from '@/components/StatusTag.vue'
@@ -25,6 +26,8 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  /** 备注（= 脚本 data.notes）改动：由编辑器页写回草稿。 */
+  change: [data: ScriptData]
   'open-settings': []
   'open-runs': []
   'open-run': [runId: number]
@@ -185,9 +188,16 @@ async function copyScriptId(): Promise<void> {
             <span v-else class="rail-muted">可在控制台运行</span>
           </dd>
         </div>
-        <div>
+        <div class="rail-note-row">
           <dt>备注</dt>
-          <dd class="rail-ellipsis" :title="draft.notes || ''">{{ draft.notes || '—' }}</dd>
+          <dd class="rail-note">
+            <InlineNoteField
+              :model-value="draft.notes"
+              placeholder="暂无～"
+              aria-label="脚本备注"
+              @update:model-value="emit('change', { ...draft, notes: $event })"
+            />
+          </dd>
         </div>
         <div>
           <dt>节点 / 变量</dt>
@@ -385,6 +395,18 @@ async function copyScriptId(): Promise<void> {
   flex: none;
   width: 18px;
   height: 18px;
+}
+
+.rail-note-row {
+  align-items: flex-start;
+}
+
+/* 备注行：一行式编辑字段要占满右侧剩余宽度，不参与右侧省略。 */
+.rail-note {
+  flex: 1;
+  overflow: visible;
+  text-align: left;
+  white-space: normal;
 }
 
 /* 卡片底注：Schema · 更新时间 */

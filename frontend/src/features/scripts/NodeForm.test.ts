@@ -181,8 +181,10 @@ describe('NodeForm 排版：分区与去重', () => {
     const wrapper = mountForm({}, {}, 'click', { 'el-form-item': labelStub })
     const labels = wrapper.findAll('.fi').map((node) => node.attributes('data-label'))
     expect(labels).toContain('节点名称')
-    expect(labels).toContain('启用节点')
-    expect(labels).toContain('描述')
+    expect(labels).toContain('备注')
+    // 启用开关挪到节点卡片头（NodePaneHead），节点 ID 挪到标题栏第二行
+    expect(labels).not.toContain('启用节点')
+    expect(labels).not.toContain('节点 ID')
     expect(labels).not.toContain('节点类型')
   })
 

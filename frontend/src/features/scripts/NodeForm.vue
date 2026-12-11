@@ -10,6 +10,7 @@ import { collectUsedVariables, missingVariables } from '@/lib/scriptVars'
 import { RERUN_SAFETY_OPTIONS } from './nodeDefaults'
 import NodeFailureSection from './NodeFailureSection.vue'
 import NodeTimingSection from './NodeTimingSection.vue'
+import InlineNoteField from './InlineNoteField.vue'
 import ParamsEditor from './ParamsEditor.vue'
 import WhenEditor from './WhenEditor.vue'
 import HelpTip from '@/components/HelpTip.vue'
@@ -93,7 +94,7 @@ function setWhen(value: StepNode['when']): void {
       <section class="editor-section">
         <div class="editor-section-title">基本信息</div>
         <div class="form-grid">
-          <el-form-item label="节点名称">
+          <el-form-item label="节点名称" class="full">
             <el-input
               class="node-name-input"
               :model-value="node.name"
@@ -103,24 +104,11 @@ function setWhen(value: StepNode['when']): void {
               @update:model-value="patch({ name: $event })"
             />
           </el-form-item>
-          <el-form-item label="启用节点">
-            <div class="row wrap node-enable-row">
-              <el-switch
-                :model-value="node.enabled"
-                size="small"
-                aria-label="启用/禁用节点"
-                @update:model-value="patch({ enabled: Boolean($event) })"
-              />
-              <span class="hint">关闭后跳过，不计入失败。</span>
-            </div>
-          </el-form-item>
-          <el-form-item label="描述" class="full">
-            <el-input
+          <el-form-item label="备注" class="full">
+            <InlineNoteField
               :model-value="node.description"
-              type="textarea"
-              :rows="1"
-              autosize
-              placeholder="可选"
+              placeholder="暂无～"
+              aria-label="节点备注"
               @update:model-value="patch({ description: $event })"
             />
           </el-form-item>
@@ -187,9 +175,6 @@ function setWhen(value: StepNode['when']): void {
               <span class="hint" style="margin-left: 6px">重跑安全性、标签</span>
             </template>
             <div class="form-grid">
-              <el-form-item label="节点 ID" class="full">
-                <code class="code-text">{{ node.id }}</code>
-              </el-form-item>
               <el-form-item>
                 <template #label>
                   重跑安全性
@@ -241,10 +226,6 @@ function setWhen(value: StepNode['when']): void {
   color: var(--muted);
   font-size: 11px;
   line-height: 1.3;
-}
-
-.node-enable-row {
-  min-height: 30px;
 }
 
 .node-var-warning {

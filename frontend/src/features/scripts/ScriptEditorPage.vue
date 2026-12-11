@@ -27,6 +27,7 @@ import StatusTag from '@/components/StatusTag.vue'
 import JsonSourcePanel from './JsonSourcePanel.vue'
 import NodeForm from './NodeForm.vue'
 import NodeList from './NodeList.vue'
+import NodePaneHead from './NodePaneHead.vue'
 import ScriptInfoRail from './ScriptInfoRail.vue'
 import ScriptSettingsForm from './ScriptSettingsForm.vue'
 import {
@@ -36,7 +37,6 @@ import {
   defaultParams,
   duplicateStep,
   nextNodeName,
-  NODE_TYPE_META,
   normalizeDraft,
   normalizeScriptData,
 } from './nodeDefaults'
@@ -147,13 +147,6 @@ const selectedNode = computed(() => {
 
 const stepCount = computed(() => draft.value?.steps.length ?? 0)
 const variableCount = computed(() => Object.keys(draft.value?.variables ?? {}).length)
-const selectedMeta = computed(() =>
-  selectedNode.value ? NODE_TYPE_META[selectedNode.value.type] : null,
-)
-/** 中栏 pane-head 的序号：02 / 24（与 mockup 一致）。 */
-const paneIndex = computed(() =>
-  selectedIndex.value >= 0 ? String(selectedIndex.value + 1).padStart(2, '0') : '—',
-)
 const lastEditedClock = computed(() => {
   const time = formatTime(script.value?.updated_at)
   return time === '—' ? '—' : time.slice(0, 5)
@@ -828,14 +821,14 @@ function jumpToPath(path: string): void {
       />
 
       <section class="editor-pane editor-main">
-        <div class="pane-head">
-          <span class="pane-index">{{ paneIndex }}</span>
-          <span class="pane-title">{{ selectedNode?.name || '节点' }}</span>
-          <StatusTag v-if="selectedNode && selectedMeta" mono :tone="selectedMeta.tone">
-            {{ selectedMeta.subtitle }}
-          </StatusTag>
-          <span class="spacer" />
-          <StatusTag v-if="selectedNode?.when" tone="cyan">条件</StatusTag>
+        <NodePaneHead
+          v-if="selectedNode"
+          :index="Math.max(0, selectedIndex)"
+          :node="selectedNode"
+          @update:enabled="patchNode({ ...selectedNode, enabled: $event })"
+        />
+        <div v-else class="pane-head">
+          <span class="pane-title">节点</span>
         </div>
         <div ref="nodeScrollRef" class="node-form-scroll">
           <NodeForm
@@ -880,6 +873,7 @@ function jumpToPath(path: string): void {
         class="editor-pane editor-rail"
         :script="script"
         :draft="draft"
+        @change="applyDraft"
         @open-settings="settingsDrawerOpen = true"
         @open-run="openRun"
         @open-origin="openOriginRecording"
@@ -907,6 +901,7 @@ function jumpToPath(path: string): void {
         v-if="script"
         :script="script"
         :draft="draft"
+        @change="applyDraft"
         @open-settings="settingsDrawerOpen = true"
         @open-run="openRun"
         @open-origin="openOriginRecording"
@@ -1067,13 +1062,6 @@ function jumpToPath(path: string): void {
   padding: 0 16px;
   border-bottom: 1px solid var(--line);
   background: var(--panel);
-}
-
-.pane-index {
-  color: var(--muted-2);
-  font-family: var(--mono);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
 }
 
 .pane-title {
