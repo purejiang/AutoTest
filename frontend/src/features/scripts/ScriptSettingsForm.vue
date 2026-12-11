@@ -10,11 +10,12 @@ import {
   findVariableCycle,
 } from '@/lib/scriptVars'
 
+import EditorSection from './EditorSection.vue'
 import { describeFailureFlow } from './lib/failure'
+import { FAILURE_ACTION_OPTIONS } from './lib/options'
 import { editRetry, normalizeScriptRetry, scriptRetryOn } from './lib/retry'
 import HelpTip from '@/components/HelpTip.vue'
 import Notice from '@/components/Notice.vue'
-import SignalIcon from '@/components/SignalIcon.vue'
 import KeyValueEditor from './KeyValueEditor.vue'
 import { RERUN_SAFETY_OPTIONS } from './nodeDefaults'
 
@@ -38,10 +39,6 @@ const open = ref<Record<SectionKey, boolean>>({
   defaults: false,
   notes: false,
 })
-
-function toggle(key: SectionKey): void {
-  open.value[key] = !open.value[key]
-}
 
 const variableCount = computed(() => Object.keys(props.data.variables ?? {}).length)
 
@@ -132,360 +129,335 @@ function setRetryInterval(value: number | null | undefined): void {
 <template>
   <el-form class="script-settings-form" label-position="top" size="small" @submit.prevent>
     <!-- 变量：抽屉里最主要的一组，默认展开 -->
-    <section class="editor-section">
-      <div class="editor-section-title">
-        <button type="button" class="section-toggle" :aria-expanded="open.vars" @click="toggle('vars')">
-          <SignalIcon :name="open.vars ? 'chev-down' : 'chev-right'" :size="12" />
-          <span>变量</span>
-        </button>
-        <HelpTip :text="varsHelp" />
-        <span class="spacer" />
-        <span class="hint">{{ variableCount }} 个</span>
-      </div>
-      <div v-show="open.vars">
-        <el-form-item label="脚本变量" class="full">
-          <div class="script-vars-field">
-            <KeyValueEditor
-              :value="data.variables"
-              :required-keys="data.required_variables ?? []"
-              variable-picker
-              :variable-sources="variableSources"
-              source-label="根变量 / 脚本变量"
-              empty-hint="暂无变量"
-              @change="applyVariables"
-            />
-            <Notice
-              v-if="variableIssues.cycle"
-              severity="danger"
-              variant="compact"
-              title="变量循环引用"
-            >
-              {{ variableIssues.cycle.join(' → ') }}：变量值不能引用自己。
-              <div v-if="variableIssues.cycleHint" class="hint">{{ variableIssues.cycleHint }}</div>
-            </Notice>
-            <Notice
-              v-else-if="variableIssues.unresolved.length > 0"
-              severity="warning"
-              variant="compact"
-              title="引用了不存在的变量"
-            >
-              <span v-for="item in variableIssues.unresolved" :key="`${item.name}-${item.ref}`">
-                {{ item.name }} → {{ item.ref }}
-              </span>
-              。请先在控制台「根变量」里补充，或修正变量值。
-            </Notice>
-          </div>
-        </el-form-item>
-      </div>
-    </section>
+    <EditorSection
+      title="变量"
+      :help="varsHelp"
+      :count="`${variableCount} 个`"
+      collapsible
+      :open="open.vars"
+      @update:open="open.vars = $event"
+    >
+      <el-form-item label="脚本变量" class="full">
+        <div class="script-vars-field">
+          <KeyValueEditor
+            :value="data.variables"
+            :required-keys="data.required_variables ?? []"
+            variable-picker
+            :variable-sources="variableSources"
+            source-label="根变量 / 脚本变量"
+            empty-hint="暂无变量"
+            @change="applyVariables"
+          />
+          <Notice
+            v-if="variableIssues.cycle"
+            severity="danger"
+            variant="compact"
+            title="变量循环引用"
+          >
+            {{ variableIssues.cycle.join(' → ') }}：变量值不能引用自己。
+            <div v-if="variableIssues.cycleHint" class="hint">{{ variableIssues.cycleHint }}</div>
+          </Notice>
+          <Notice
+            v-else-if="variableIssues.unresolved.length > 0"
+            severity="warning"
+            variant="compact"
+            title="引用了不存在的变量"
+          >
+            <span v-for="item in variableIssues.unresolved" :key="`${item.name}-${item.ref}`">
+              {{ item.name }} → {{ item.ref }}
+            </span>
+            。请先在控制台「根变量」里补充，或修正变量值。
+          </Notice>
+        </div>
+      </el-form-item>
+
+    </EditorSection>
 
     <!-- 执行默认值：三个数字，窄抽屉也保持两列 -->
-    <section class="editor-section">
-      <div class="editor-section-title">
-        <button type="button" class="section-toggle" :aria-expanded="open.exec" @click="toggle('exec')">
-          <SignalIcon :name="open.exec ? 'chev-down' : 'chev-right'" :size="12" />
-          <span>执行默认值</span>
-        </button>
-        <HelpTip :text="scopeHelp" />
-      </div>
-      <div v-show="open.exec">
-        <div class="form-grid form-grid--dense">
-          <el-form-item label="默认节点超时 (ms)">
-            <el-input-number
-              :model-value="settings.default_timeout_ms"
-              :min="100"
-              :max="600000"
-              controls-position="right"
-              style="width: 100%"
-              @update:model-value="patchSettings({ default_timeout_ms: numberOrNull($event) ?? 8000 })"
-            />
-          </el-form-item>
-          <el-form-item label="默认执行前停顿 (ms)">
-            <el-input-number
-              :model-value="settings.default_delay_before_ms"
-              :min="0"
-              :max="600000"
-              :step="100"
-              controls-position="right"
-              style="width: 100%"
-              @update:model-value="patchSettings({ default_delay_before_ms: numberOrNull($event) ?? 0 })"
-            />
-          </el-form-item>
-          <el-form-item label="默认执行后停顿 (ms)">
-            <el-input-number
-              :model-value="settings.default_delay_after_ms"
-              :min="0"
-              :max="600000"
-              :step="100"
-              controls-position="right"
-              style="width: 100%"
-              @update:model-value="patchSettings({ default_delay_after_ms: numberOrNull($event) ?? 0 })"
-            />
-          </el-form-item>
-        </div>
-      </div>
-    </section>
-
-    <!-- 失败处理默认值 -->
-    <section class="editor-section">
-      <div class="editor-section-title">
-        <button type="button" class="section-toggle" :aria-expanded="open.fail" @click="toggle('fail')">
-          <SignalIcon :name="open.fail ? 'chev-down' : 'chev-right'" :size="12" />
-          <span>失败处理默认值</span>
-        </button>
-      </div>
-      <div v-show="open.fail">
-        <div class="failure-flow" role="note" :title="flow.summary">
-          <span class="failure-flow-arrow" aria-hidden="true">↳</span>
-          <span>{{ flow.summary }}</span>
-        </div>
-        <div class="form-grid">
-          <el-form-item label="默认重试" class="full">
-            <div class="retry-row">
-              <el-switch
-                data-test="script-retry"
-                :model-value="retryOn"
-                size="small"
-                aria-label="启用/关闭脚本默认重试"
-                @update:model-value="toggleScriptRetry(Boolean($event))"
-              />
-              <template v-if="retryOn && settings.retry">
-                <el-input-number
-                  :model-value="settings.retry.count"
-                  :min="0"
-                  :max="20"
-                  size="small"
-                  controls-position="right"
-                  style="width: 108px"
-                  @update:model-value="setRetryCount"
-                >
-                  <template #prefix>次数</template>
-                </el-input-number>
-                <el-input-number
-                  :model-value="settings.retry.interval_ms"
-                  :min="0"
-                  :max="60000"
-                  size="small"
-                  controls-position="right"
-                  style="width: 136px"
-                  @update:model-value="setRetryInterval"
-                >
-                  <template #prefix>间隔</template>
-                </el-input-number>
-                <span class="hint">节点未单独配置时继承此值</span>
-              </template>
-              <span v-else class="hint">不重试</span>
-            </div>
-          </el-form-item>
-          <el-form-item class="full">
-            <template #label>
-              默认失败策略（重试用尽后）
-              <HelpTip text="跳转是节点级高级动作（需要目标节点）；脚本默认只提供中止/继续。" />
-            </template>
-            <el-select
-              :model-value="settings.on_fail"
-              style="width: 100%"
-              @update:model-value="patchSettings({ on_fail: $event as 'abort' | 'continue' })"
-            >
-              <el-option value="abort" label="abort（中止整个运行）" />
-              <el-option value="continue" label="continue（继续下一步）" />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="失败时自动截图" class="full">
-            <div class="row wrap">
-              <el-switch
-                data-test="script-screenshot"
-                :model-value="settings.screenshot_on_fail"
-                size="small"
-                aria-label="失败时是否自动截图"
-                @update:model-value="patchSettings({ screenshot_on_fail: Boolean($event) })"
-              />
-              <span class="hint">节点里单独开启才生效。</span>
-            </div>
-          </el-form-item>
-          <el-form-item class="full">
-            <template #label>
-              每个节点执行后截图
-              <HelpTip :text="eachStepHelp" />
-            </template>
-            <div class="row wrap">
-              <el-switch
-                data-test="script-screenshot-each-step"
-                :model-value="settings.screenshot_each_step"
-                size="small"
-                aria-label="是否每个节点执行后截图"
-                @update:model-value="patchSettings({ screenshot_each_step: Boolean($event) })"
-              />
-            </div>
-          </el-form-item>
-        </div>
-      </div>
-    </section>
-
-    <!-- 采集：低频，默认收起 -->
-    <section class="editor-section">
-      <div class="editor-section-title">
-        <button type="button" class="section-toggle" :aria-expanded="open.capture" @click="toggle('capture')">
-          <SignalIcon :name="open.capture ? 'chev-down' : 'chev-right'" :size="12" />
-          <span>采集</span>
-        </button>
-        <span class="spacer" />
-        <span class="hint">logcat / 抓包</span>
-      </div>
-      <div v-show="open.capture">
-        <div class="form-grid">
-          <el-form-item label="运行采集 logcat">
-            <div class="capture-field">
-              <el-switch
-                data-test="capture-logcat"
-                :model-value="logcatAvailable && settings.logcat"
-                :disabled="!logcatAvailable"
-                size="small"
-                @update:model-value="patchSettings({ logcat: Boolean($event) })"
-              />
-              <span v-if="!logcatAvailable" class="hint">
-                全局未开启：先到
-                <RouterLink to="/settings?tab=execution">设置 → 执行 → 采集</RouterLink>
-                打开「允许采集 logcat」
-              </span>
-              <span v-else class="hint">本次运行把 logcat 收进产物</span>
-            </div>
-          </el-form-item>
-          <el-form-item>
-            <template #label>
-              Logcat 范围
-              <HelpTip
-                text="app 范围按运行时 PID 过滤；App 重启或 PID 变化会自动重新解析；日志行按 PID 保留，堆栈续行跟随上一条。"
-              />
-            </template>
-            <div class="capture-field">
-              <el-select
-                :model-value="settings.logcat_scope"
-                :disabled="!logcatAvailable || !settings.logcat"
-                size="small"
-                style="width: 100%"
-                @update:model-value="patchSettings({ logcat_scope: $event as 'device' | 'app' })"
-              >
-                <el-option value="device" label="整台设备（默认）" />
-                <el-option value="app" label="仅脚本涉及的应用（按 PID 过滤）" />
-              </el-select>
-            </div>
-          </el-form-item>
-          <el-form-item v-if="settings.logcat_scope === 'app'" label="应用包名（可选）">
-            <div class="capture-field">
-              <el-input
-                :model-value="settings.logcat_package"
-                :disabled="!logcatAvailable || !settings.logcat"
-                size="small"
-                placeholder="例如 com.example.app"
-                @update:model-value="patchSettings({ logcat_package: $event })"
-              />
-              <span class="hint">留空从 app 节点推断；多个 app 节点会合并监听，没有包名时回退整机。</span>
-            </div>
-          </el-form-item>
-          <el-form-item label="抓取域名（本次运行）">
-            <div class="capture-field">
-              <el-switch
-                data-test="capture-network"
-                :model-value="networkAvailable && settings.network_capture"
-                :disabled="!networkAvailable"
-                size="small"
-                @update:model-value="patchSettings({ network_capture: Boolean($event) })"
-              />
-              <span v-if="!networkAvailable" class="hint">
-                全局未开启：先到
-                <RouterLink to="/settings?tab=execution">设置 → 执行 → 采集</RouterLink>
-                打开「允许网络域名抓包」
-              </span>
-              <span v-else class="hint">只记录 host/port，不含 Header 与正文</span>
-            </div>
-          </el-form-item>
-        </div>
-      </div>
-    </section>
-
-    <!-- 新建节点默认：低频，默认收起 -->
-    <section class="editor-section">
-      <div class="editor-section-title">
-        <button type="button" class="section-toggle" :aria-expanded="open.defaults" @click="toggle('defaults')">
-          <SignalIcon :name="open.defaults ? 'chev-down' : 'chev-right'" :size="12" />
-          <span>新建节点默认</span>
-        </button>
-        <HelpTip text="只影响之后新增的节点；已有节点保持自己的值。" />
-      </div>
-      <div v-show="open.defaults">
-        <div class="form-grid">
-          <el-form-item class="full">
-            <template #label>
-              新建节点默认重跑安全性
-              <HelpTip text="safe 可安全重跑；stateful 依赖运行状态；destructive 会清数据，恢复时必须确认。" />
-            </template>
-            <el-select
-              :model-value="settings.default_rerun_safety"
-              style="width: 100%"
-              @update:model-value="
-                patchSettings({ default_rerun_safety: $event as 'safe' | 'stateful' | 'destructive' })
-              "
-            >
-              <el-option
-                v-for="option in RERUN_SAFETY_OPTIONS"
-                :key="option.value"
-                :value="option.value"
-                :label="option.label"
-              />
-            </el-select>
-          </el-form-item>
-        </div>
-      </div>
-    </section>
-
-    <!-- 备注：低频，默认收起 -->
-    <section class="editor-section">
-      <div class="editor-section-title">
-        <button type="button" class="section-toggle" :aria-expanded="open.notes" @click="toggle('notes')">
-          <SignalIcon :name="open.notes ? 'chev-down' : 'chev-right'" :size="12" />
-          <span>备注</span>
-        </button>
-        <span class="spacer" />
-        <span v-if="!open.notes" class="hint notes-preview">{{ data.notes || '无备注' }}</span>
-      </div>
-      <div v-show="open.notes">
-        <el-form-item class="full">
-          <el-input
-            :model-value="data.notes"
-            type="textarea"
-            :rows="3"
-            autosize
-            placeholder="可选"
-            @update:model-value="patchData({ notes: $event })"
+    <EditorSection
+      title="执行默认值"
+      :help="scopeHelp"
+      collapsible
+      :open="open.exec"
+      @update:open="open.exec = $event"
+    >
+      <div class="form-grid form-grid--dense">
+        <el-form-item label="默认节点超时 (ms)">
+          <el-input-number
+            :model-value="settings.default_timeout_ms"
+            :min="100"
+            :max="600000"
+            controls-position="right"
+            style="width: 100%"
+            @update:model-value="patchSettings({ default_timeout_ms: numberOrNull($event) ?? 8000 })"
+          />
+        </el-form-item>
+        <el-form-item label="默认执行前停顿 (ms)">
+          <el-input-number
+            :model-value="settings.default_delay_before_ms"
+            :min="0"
+            :max="600000"
+            :step="100"
+            controls-position="right"
+            style="width: 100%"
+            @update:model-value="patchSettings({ default_delay_before_ms: numberOrNull($event) ?? 0 })"
+          />
+        </el-form-item>
+        <el-form-item label="默认执行后停顿 (ms)">
+          <el-input-number
+            :model-value="settings.default_delay_after_ms"
+            :min="0"
+            :max="600000"
+            :step="100"
+            controls-position="right"
+            style="width: 100%"
+            @update:model-value="patchSettings({ default_delay_after_ms: numberOrNull($event) ?? 0 })"
           />
         </el-form-item>
       </div>
-    </section>
+
+    </EditorSection>
+
+    <!-- 失败处理默认值 -->
+    <EditorSection
+      title="失败处理默认值"
+      collapsible
+      :open="open.fail"
+      @update:open="open.fail = $event"
+    >
+      <div class="failure-flow" role="note" :title="flow.summary">
+        <span class="failure-flow-arrow" aria-hidden="true">↳</span>
+        <span>{{ flow.summary }}</span>
+      </div>
+      <div class="form-grid">
+        <el-form-item label="默认重试" class="full">
+          <div class="retry-row">
+            <el-switch
+              data-test="script-retry"
+              :model-value="retryOn"
+              size="small"
+              aria-label="启用/关闭脚本默认重试"
+              @update:model-value="toggleScriptRetry(Boolean($event))"
+            />
+            <template v-if="retryOn && settings.retry">
+              <el-input-number
+                :model-value="settings.retry.count"
+                :min="0"
+                :max="20"
+                size="small"
+                controls-position="right"
+                style="width: 108px"
+                @update:model-value="setRetryCount"
+              >
+                <template #prefix>次数</template>
+              </el-input-number>
+              <el-input-number
+                :model-value="settings.retry.interval_ms"
+                :min="0"
+                :max="60000"
+                size="small"
+                controls-position="right"
+                style="width: 136px"
+                @update:model-value="setRetryInterval"
+              >
+                <template #prefix>间隔</template>
+              </el-input-number>
+              <span class="hint">节点未单独配置时继承此值</span>
+            </template>
+            <span v-else class="hint">不重试</span>
+          </div>
+        </el-form-item>
+        <el-form-item class="full">
+          <template #label>
+            默认失败策略（重试用尽后）
+            <HelpTip text="跳转是节点级高级动作（需要目标节点）；脚本默认只提供中止/继续。" />
+          </template>
+          <el-select
+            :model-value="settings.on_fail"
+            style="width: 100%"
+            @update:model-value="patchSettings({ on_fail: $event as 'abort' | 'continue' })"
+          >
+            <el-option
+              v-for="option in FAILURE_ACTION_OPTIONS.filter((item) => item.value !== 'goto')"
+              :key="option.value"
+              :value="option.value"
+              :label="option.label"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="失败时自动截图" class="full">
+          <div class="row wrap">
+            <el-switch
+              data-test="script-screenshot"
+              :model-value="settings.screenshot_on_fail"
+              size="small"
+              aria-label="失败时是否自动截图"
+              @update:model-value="patchSettings({ screenshot_on_fail: Boolean($event) })"
+            />
+            <span class="hint">节点里单独开启才生效。</span>
+          </div>
+        </el-form-item>
+        <el-form-item class="full">
+          <template #label>
+            每个节点执行后截图
+            <HelpTip :text="eachStepHelp" />
+          </template>
+          <div class="row wrap">
+            <el-switch
+              data-test="script-screenshot-each-step"
+              :model-value="settings.screenshot_each_step"
+              size="small"
+              aria-label="是否每个节点执行后截图"
+              @update:model-value="patchSettings({ screenshot_each_step: Boolean($event) })"
+            />
+          </div>
+        </el-form-item>
+      </div>
+
+    </EditorSection>
+
+    <!-- 采集：低频，默认收起 -->
+    <EditorSection
+      title="采集"
+      collapsible
+      :open="open.capture"
+      @update:open="open.capture = $event"
+    >
+      <template #actions>
+        <span class="hint">logcat / 抓包</span>
+      </template>
+      <div class="form-grid">
+        <el-form-item label="运行采集 logcat">
+          <div class="capture-field">
+            <el-switch
+              data-test="capture-logcat"
+              :model-value="logcatAvailable && settings.logcat"
+              :disabled="!logcatAvailable"
+              size="small"
+              @update:model-value="patchSettings({ logcat: Boolean($event) })"
+            />
+            <span v-if="!logcatAvailable" class="hint">
+              全局未开启：先到
+              <RouterLink to="/settings?tab=execution">设置 → 执行 → 采集</RouterLink>
+              打开「允许采集 logcat」
+            </span>
+            <span v-else class="hint">本次运行把 logcat 收进产物</span>
+          </div>
+        </el-form-item>
+        <el-form-item>
+          <template #label>
+            Logcat 范围
+            <HelpTip
+              text="app 范围按运行时 PID 过滤；App 重启或 PID 变化会自动重新解析；日志行按 PID 保留，堆栈续行跟随上一条。"
+            />
+          </template>
+          <div class="capture-field">
+            <el-select
+              :model-value="settings.logcat_scope"
+              :disabled="!logcatAvailable || !settings.logcat"
+              size="small"
+              style="width: 100%"
+              @update:model-value="patchSettings({ logcat_scope: $event as 'device' | 'app' })"
+            >
+              <el-option value="device" label="整台设备（默认）" />
+              <el-option value="app" label="仅脚本涉及的应用（按 PID 过滤）" />
+            </el-select>
+          </div>
+        </el-form-item>
+        <el-form-item v-if="settings.logcat_scope === 'app'" label="应用包名（可选）">
+          <div class="capture-field">
+            <el-input
+              :model-value="settings.logcat_package"
+              :disabled="!logcatAvailable || !settings.logcat"
+              size="small"
+              placeholder="例如 com.example.app"
+              @update:model-value="patchSettings({ logcat_package: $event })"
+            />
+            <span class="hint">留空从 app 节点推断；多个 app 节点会合并监听，没有包名时回退整机。</span>
+          </div>
+        </el-form-item>
+        <el-form-item label="抓取域名（本次运行）">
+          <div class="capture-field">
+            <el-switch
+              data-test="capture-network"
+              :model-value="networkAvailable && settings.network_capture"
+              :disabled="!networkAvailable"
+              size="small"
+              @update:model-value="patchSettings({ network_capture: Boolean($event) })"
+            />
+            <span v-if="!networkAvailable" class="hint">
+              全局未开启：先到
+              <RouterLink to="/settings?tab=execution">设置 → 执行 → 采集</RouterLink>
+              打开「允许网络域名抓包」
+            </span>
+            <span v-else class="hint">只记录 host/port，不含 Header 与正文</span>
+          </div>
+        </el-form-item>
+      </div>
+
+    </EditorSection>
+
+    <!-- 新建节点默认：低频，默认收起 -->
+    <EditorSection
+      title="新建节点默认"
+      help="只影响之后新增的节点；已有节点保持自己的值。"
+      collapsible
+      :open="open.defaults"
+      @update:open="open.defaults = $event"
+    >
+      <div class="form-grid">
+        <el-form-item class="full">
+          <template #label>
+            新建节点默认重跑安全性
+            <HelpTip text="safe 可安全重跑；stateful 依赖运行状态；destructive 会清数据，恢复时必须确认。" />
+          </template>
+          <el-select
+            :model-value="settings.default_rerun_safety"
+            style="width: 100%"
+            @update:model-value="
+              patchSettings({ default_rerun_safety: $event as 'safe' | 'stateful' | 'destructive' })
+            "
+          >
+            <el-option
+              v-for="option in RERUN_SAFETY_OPTIONS"
+              :key="option.value"
+              :value="option.value"
+              :label="option.label"
+            />
+          </el-select>
+        </el-form-item>
+      </div>
+
+    </EditorSection>
+
+    <!-- 备注：低频，默认收起 -->
+    <EditorSection
+      title="备注"
+      collapsible
+      :open="open.notes"
+      @update:open="open.notes = $event"
+    >
+      <template #actions>
+        <span v-if="!open.notes" class="hint notes-preview">{{ data.notes || '无备注' }}</span>
+      </template>
+      <el-form-item class="full">
+        <el-input
+          :model-value="data.notes"
+          type="textarea"
+          :rows="3"
+          autosize
+          placeholder="可选"
+          @update:model-value="patchData({ notes: $event })"
+        />
+      </el-form-item>
+
+    </EditorSection>
   </el-form>
 </template>
 
 <style scoped>
 .script-settings-form {
   container-type: inline-size;
-}
-
-/* 分区标题里的折叠按钮：外观与节点表单的 .editor-section-title 一致 */
-.section-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  letter-spacing: inherit;
-  cursor: pointer;
-}
-
-.section-toggle:hover {
-  color: var(--ink);
 }
 
 /* 抽屉窄（桌面 520px）时字段单列；数字类紧凑组仍保持两列。 */

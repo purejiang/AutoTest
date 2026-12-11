@@ -19,11 +19,7 @@ export const WEEKDAY_OPTIONS: Array<{ value: number; label: string }> = [
   { value: 7, label: '日' },
 ]
 
-export const CONDITION_TYPE_OPTIONS = [
-  { value: 'target', label: 'target（目标）' },
-  { value: 'app', label: 'app（应用）' },
-  { value: 'time', label: 'time（时间）' },
-]
+export { CONDITION_TYPE_OPTIONS } from './options'
 
 export function createTargetCondition(): ConditionTarget {
   return { type: 'target', target: { by: 'text', value: '', index: 0 }, state: 'visible' }

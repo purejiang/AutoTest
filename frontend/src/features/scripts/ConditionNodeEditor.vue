@@ -11,6 +11,7 @@ import {
   createNot,
   createTargetCondition,
 } from './lib/condition'
+import { APP_STATE_OPTIONS, CONDITION_OP_OPTIONS, WAIT_STATE_OPTIONS } from './lib/options'
 import type {
   AppConditionState,
   ConditionGroup,
@@ -151,8 +152,13 @@ function toggleDay(day: number): void {
         size="small"
         @update:model-value="toggleGroupOp($event as 'and' | 'or')"
       >
-        <el-radio-button value="and">AND（且）</el-radio-button>
-        <el-radio-button value="or">OR（或）</el-radio-button>
+        <el-radio-button
+          v-for="option in CONDITION_OP_OPTIONS"
+          :key="option.value"
+          :value="option.value"
+        >
+          {{ option.label }}
+        </el-radio-button>
       </el-radio-group>
 
       <span v-if="isNot" class="hint">对下方条件取反</span>
@@ -219,8 +225,12 @@ function toggleDay(day: number): void {
             style="width: 120px"
             @update:model-value="setTargetState($event as ConditionState)"
           >
-            <el-option value="visible" label="visible（可见）" />
-            <el-option value="gone" label="gone（消失）" />
+            <el-option
+              v-for="option in WAIT_STATE_OPTIONS"
+              :key="option.value"
+              :value="option.value"
+              :label="option.label"
+            />
           </el-select>
         </div>
       </template>
@@ -248,8 +258,12 @@ function toggleDay(day: number): void {
             style="width: 138px"
             @update:model-value="setAppState($event as AppConditionState)"
           >
-            <el-option value="foreground" label="foreground（前台）" />
-            <el-option value="background" label="background（后台）" />
+            <el-option
+              v-for="option in APP_STATE_OPTIONS"
+              :key="option.value"
+              :value="option.value"
+              :label="option.label"
+            />
           </el-select>
         </div>
       </template>

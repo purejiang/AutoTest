@@ -16,11 +16,7 @@ export { NODE_TYPE_GROUPS, NODE_TYPE_META, NODE_TYPES }
 export type { NodeTypeMeta }
 
 /** 节点「重跑安全性」选项：NodeForm 与脚本默认（新建节点初值）共用。 */
-export const RERUN_SAFETY_OPTIONS: Array<{ value: RerunSafety; label: string }> = [
-  { value: 'safe', label: 'safe（可安全重跑）' },
-  { value: 'stateful', label: 'stateful（依赖状态）' },
-  { value: 'destructive', label: 'destructive（破坏性，禁止重跑）' },
-]
+export { RERUN_SAFETY_OPTIONS } from './lib/options'
 
 const RERUN_SAFETY_VALUES = new Set<RerunSafety>(['safe', 'stateful', 'destructive'])
 

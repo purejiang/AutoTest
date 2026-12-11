@@ -5,7 +5,6 @@ import { useProjects } from '@/api/projects'
 import { useScript, useScripts } from '@/api/scripts'
 import type { NodeType, Target } from '@/types/api'
 import { numberOrNull } from '@/lib/format'
-import { bilingual } from '@/lib/labels'
 import { collectUsedVariables, parseVariableNames } from '@/lib/scriptVars'
 
 import HelpTip from '@/components/HelpTip.vue'
@@ -13,6 +12,7 @@ import Notice from '@/components/Notice.vue'
 import VariableField from '@/components/VariableField.vue'
 
 import { groupByProject, type ScriptProjectGroup } from './lib/projects'
+import { APP_ACTIONS, ASSERT_KINDS, KEY_OPTIONS, WAIT_STATE_OPTIONS } from './lib/options'
 import KeyValueEditor from './KeyValueEditor.vue'
 import TargetEditor from './TargetEditor.vue'
 
@@ -37,34 +37,6 @@ const childScriptQuery = useScript(
   computed(() => (props.type === 'sub_script' ? String(p.value.script_id || '') : '')),
 )
 
-// 中英文共存统一 `英文（中文）` 格式（lib/labels.ts 的 bilingual）。
-const KEY_OPTIONS = [
-  ['back', '返回'],
-  ['home', '主页'],
-  ['recents', '最近任务'],
-  ['enter', '回车'],
-  ['delete', '删除'],
-  ['volume_up', '音量 +'],
-  ['volume_down', '音量 -'],
-  ['power', '电源'],
-  ['menu', '菜单'],
-  ['notification', '通知栏'],
-].map(([key, zh]) => ({ value: key, label: bilingual(key, zh) }))
-
-const APP_ACTIONS = [
-  { value: 'launch', label: bilingual('launch', '启动') },
-  { value: 'stop', label: bilingual('stop', '停止') },
-  { value: 'clear', label: bilingual('clear', '清除数据') },
-  { value: 'restart', label: bilingual('restart', '重启') },
-  { value: 'grant', label: bilingual('grant', '授权') },
-]
-
-const ASSERT_KINDS = [
-  { value: 'exists', label: bilingual('exists', '存在') },
-  { value: 'not_exists', label: bilingual('not_exists', '不存在') },
-  { value: 'text_contains', label: bilingual('text_contains', '文本包含') },
-  { value: 'foreground', label: bilingual('foreground', '前台应用') },
-]
 
 const scriptOptions = computed(() =>
   scriptGroups.value.map((group) => ({
@@ -296,8 +268,12 @@ const needsAssertValue = computed(() => p.value.kind === 'text_contains' || p.va
             style="width: 150px"
             @update:model-value="patch({ state: $event })"
           >
-            <el-option value="visible" :label="bilingual('visible', '可见')" />
-            <el-option value="gone" :label="bilingual('gone', '消失')" />
+            <el-option
+              v-for="option in WAIT_STATE_OPTIONS"
+              :key="option.value"
+              :value="option.value"
+              :label="option.label"
+            />
           </el-select>
         </el-form-item>
         <el-form-item>

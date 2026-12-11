@@ -8,6 +8,8 @@ import type { Retry, StepNode } from '@/types/api'
 import HelpTip from '@/components/HelpTip.vue'
 import Notice from '@/components/Notice.vue'
 
+import EditorSection from './EditorSection.vue'
+
 import { resolveRetry } from './lib/retry'
 import {
   autoNodeTimeoutMs,
@@ -59,11 +61,7 @@ function delayPlaceholder(defaultValue: number): string {
 </script>
 
 <template>
-  <section class="editor-section">
-    <div class="editor-section-title">
-      超时与停顿
-      <HelpTip :text="timingHelp" />
-    </div>
+  <EditorSection title="超时与停顿" :help="timingHelp">
     <div class="form-grid">
       <el-form-item>
         <template #label>
@@ -116,7 +114,7 @@ function delayPlaceholder(defaultValue: number): string {
       </template>
       超时只计单次动作，停顿/条件/重试间隔另计；本节点最坏约 {{ worstText }}（估算）。
     </div>
-  </section>
+  </EditorSection>
 </template>
 
 <style scoped>

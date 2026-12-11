@@ -8,6 +8,7 @@ import type { OnFail, Retry, StepNode } from '@/types/api'
 import HelpTip from '@/components/HelpTip.vue'
 import StatusTag from '@/components/StatusTag.vue'
 
+import EditorSection from './EditorSection.vue'
 import { describeFailureFlow } from './lib/failure'
 import { editRetry, resolveRetry, toggleRetry } from './lib/retry'
 
@@ -114,8 +115,7 @@ function setOnFail(value: string): void {
 </script>
 
 <template>
-  <section class="editor-section">
-    <div class="editor-section-title">失败处理</div>
+  <EditorSection title="失败处理">
     <div class="failure-flow" role="note" :title="flow.summary">
       <span class="failure-flow-arrow" aria-hidden="true">↳</span>
       <span>{{ flow.summary }}</span>
@@ -239,5 +239,5 @@ function setOnFail(value: string): void {
         </div>
       </el-form-item>
     </div>
-  </section>
+  </EditorSection>
 </template>

@@ -10,6 +10,7 @@ import { collectUsedVariables, missingVariables } from '@/lib/scriptVars'
 import { RERUN_SAFETY_OPTIONS } from './nodeDefaults'
 import NodeFailureSection from './NodeFailureSection.vue'
 import NodeTimingSection from './NodeTimingSection.vue'
+import EditorSection from './EditorSection.vue'
 import InlineNoteField from './InlineNoteField.vue'
 import ParamsEditor from './ParamsEditor.vue'
 import WhenEditor from './WhenEditor.vue'
@@ -35,7 +36,7 @@ const emit = defineEmits<{
   change: [node: StepNode]
 }>()
 
-const advancedOpen = ref<string[]>([])
+const advancedOpen = ref(false)
 
 // 当前节点 params/when 里用到、但脚本 variables 没声明的变量：运行时会原样保留，提前提示。
 const scriptVariables = useScriptVariables()
@@ -91,8 +92,7 @@ function setWhen(value: StepNode['when']): void {
 <template>
   <div class="node-editor">
     <el-form class="node-editor-form" label-position="top" size="small" @submit.prevent>
-      <section class="editor-section">
-        <div class="editor-section-title">基本信息</div>
+      <EditorSection title="基本信息">
         <div class="form-grid">
           <el-form-item label="节点名称" class="full">
             <el-input
@@ -113,17 +113,16 @@ function setWhen(value: StepNode['when']): void {
             />
           </el-form-item>
         </div>
-      </section>
+      </EditorSection>
 
       <section class="editor-section form-sect--cond">
         <WhenEditor :model-value="node.when" @update:model-value="setWhen" />
       </section>
 
-      <section class="editor-section">
-        <div class="editor-section-title">
-          {{ paramsSectionTitle }}
-          <HelpTip v-if="node.type === 'sub_script'" :text="subScriptHelp" />
-        </div>
+      <EditorSection
+        :title="paramsSectionTitle"
+        :help="node.type === 'sub_script' ? subScriptHelp : ''"
+      >
         <ParamsEditor :type="node.type" :params="node.params" @change="patch({ params: $event })" />
         <Notice
           v-if="nodeMissingVariables.length > 0"
@@ -147,7 +146,7 @@ function setWhen(value: StepNode['when']): void {
             </el-button>
           </div>
         </Notice>
-      </section>
+      </EditorSection>
 
       <NodeTimingSection
         :node="node"
@@ -167,14 +166,16 @@ function setWhen(value: StepNode['when']): void {
         @change="patch"
       />
 
-      <section class="editor-section form-sect--advanced">
-        <el-collapse v-model="advancedOpen">
-          <el-collapse-item name="advanced">
-            <template #title>
-              高级 / 元数据
-              <span class="hint" style="margin-left: 6px">重跑安全性、标签</span>
-            </template>
-            <div class="form-grid">
+      <EditorSection
+        title="高级 / 元数据"
+        collapsible
+        :open="advancedOpen"
+        @update:open="advancedOpen = $event"
+      >
+        <template #actions>
+          <span class="hint">重跑安全性、标签</span>
+        </template>
+        <div class="form-grid">
               <el-form-item>
                 <template #label>
                   重跑安全性
@@ -208,10 +209,8 @@ function setWhen(value: StepNode['when']): void {
                   @update:model-value="patch({ tags: $event as string[] })"
                 />
               </el-form-item>
-            </div>
-          </el-collapse-item>
-        </el-collapse>
-      </section>
+        </div>
+      </EditorSection>
     </el-form>
   </div>
 </template>
