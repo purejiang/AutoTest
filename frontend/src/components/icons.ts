@@ -17,6 +17,7 @@ export const SIGNAL_ICON_NAMES = [
   'cpu',
   'dot',
   'download',
+  'edit',
   'external',
   'eye',
   'filter',

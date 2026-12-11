@@ -143,10 +143,10 @@ async function confirmDelete(): Promise<void> {
         <span class="project-count">{{ row.count }} 个脚本</span>
         <span class="spacer" />
         <button type="button" class="icon-btn" title="重命名" aria-label="重命名" @click="rename(row.project)">
-          改名
+          <SignalIcon name="edit" :size="13" />
         </button>
         <button type="button" class="icon-btn danger" title="删除项目" aria-label="删除项目" @click="askDelete(row.project)">
-          删除
+          <SignalIcon name="trash" :size="13" />
         </button>
       </div>
       <div class="project-row is-virtual">
