@@ -50,9 +50,9 @@ const popoverStub = {
   template: '<div><slot name="reference" /><slot /></div>',
 }
 
-function mountPanel(selectedKey: string | null = '0-0-0') {
+function mountPanel(selectedKey: string | null = '0-0-0', extraProps: Record<string, unknown> = {}) {
   return mount(DeviceHierarchyPanel, {
-    props: { tree, selectedKey, rawXml: '<hierarchy />', elapsedMs: 420 },
+    props: { tree, selectedKey, rawXml: '<hierarchy />', elapsedMs: 420, ...extraProps },
     global: {
       stubs: {
         'el-popover': popoverStub,
@@ -176,5 +176,31 @@ describe('DeviceHierarchyPanel embedded 变体', () => {
     const wrapper = mountEmbedded()
     await wrapper.find('button[title="刷新层级"]').trigger('click')
     expect(wrapper.emitted('refresh')).toHaveLength(1)
+  })
+})
+
+describe('DeviceHierarchyPanel 顶部截图预览', () => {
+  it('drawer 顶部展示真实截图 + 层级画框（镜像上不再叠框）', () => {
+    const wrapper = mountPanel('0-0-0', { imageUrl: 'blob:device-shot' })
+    const preview = wrapper.find('.hierarchy-preview')
+    expect(preview.exists()).toBe(true)
+    expect(preview.find('.hierarchy-preview-img').attributes('src')).toBe('blob:device-shot')
+    // 前两层 + 可点击节点都画框：测试树 root / container / button 共 3 个
+    expect(preview.findAll('.overlay-box')).toHaveLength(3)
+    expect(preview.findAll('.overlay-box.selected')).toHaveLength(1)
+  })
+
+  it('没有截图时显示占位说明，不渲染画框', () => {
+    const wrapper = mountPanel()
+    expect(wrapper.find('.hierarchy-preview-placeholder').text()).toContain('暂无截图')
+    expect(wrapper.find('.overlay-box').exists()).toBe(false)
+  })
+
+  it('embedded 变体不渲染预览（截图舞台在弹窗外）', () => {
+    const wrapper = mount(DeviceHierarchyPanel, {
+      props: { tree, variant: 'embedded', imageUrl: 'blob:device-shot' },
+      global: { stubs: { 'el-popover': popoverStub } },
+    })
+    expect(wrapper.find('.hierarchy-preview').exists()).toBe(false)
   })
 })

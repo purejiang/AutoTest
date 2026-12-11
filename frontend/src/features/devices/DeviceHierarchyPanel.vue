@@ -1,7 +1,7 @@
 <script setup lang="ts">
-// 设备层级面板：标题/刷新耗时 + 搜索筛选 + SVG 缩略图 + 可折叠树 + 节点信息卡 + 复制选择器 / 原始 XML。
-// - drawer（默认）：控制台右侧抽屉，行为与 v0.3 一致（缩略图 + 底部动作 + 关闭按钮）；
-// - embedded：嵌进「从截图选择」弹窗，去掉缩略图 / 底部动作 / 关闭按钮，搜索 / 筛选 / 树 / 信息卡不变。
+// 设备层级面板：标题/刷新耗时 + 顶部「当前截图 + 画框」+ 搜索筛选 + 可折叠树 + 节点信息卡 + 复制选择器 / 原始 XML。
+// - drawer（默认）：控制台右侧抽屉。顶部展示真实截图与层级框，镜像本身不再叠框，操作镜像不受干扰；
+// - embedded：嵌进「从截图选择」弹窗（截图舞台在弹窗外），这里不渲染预览。
 // 画框/悬停信息由 devices/HierarchyOverlay 与 HierarchyNodeTooltip 渲染（控制台与拾取共用）。
 import { computed, nextTick, ref, watch } from 'vue'
 
@@ -17,14 +17,17 @@ import {
   shortClass,
 } from './lib/hierarchy'
 import CopyButton from '@/components/CopyButton.vue'
+import HierarchyOverlay, { type HierarchyOverlayBox } from './HierarchyOverlay.vue'
 import SignalIcon from '@/components/SignalIcon.vue'
 import TreeGuides from '@/components/TreeGuides.vue'
 
 const props = withDefaults(
   defineProps<{
     tree: InspectorTree
-    /** drawer = 控制台抽屉（默认）；embedded = 拾取弹窗内嵌（无缩略图/底部动作/关闭按钮）。 */
+    /** drawer = 控制台抽屉（默认）；embedded = 拾取弹窗内嵌（无预览/底部动作/关闭按钮）。 */
     variant?: 'drawer' | 'embedded'
+    /** 当前屏幕截图 objectURL（drawer 顶部预览用；embedded 忽略）。 */
+    imageUrl?: string | null
     selectedKey?: string | null
     hoveredKey?: string | null
     depth?: number
@@ -37,6 +40,7 @@ const props = withDefaults(
   }>(),
   {
     variant: 'drawer',
+    imageUrl: null,
     selectedKey: null,
     hoveredKey: null,
     depth: Number.POSITIVE_INFINITY,
@@ -59,7 +63,6 @@ const emit = defineEmits<{
 }>()
 
 const SEARCH_PLACEHOLDER = '搜索 text / resource-id / class'
-const MINI_BOX_LIMIT = 300
 const TREE_INDENT = 18
 const TREE_BASE_PADDING = 8
 const TREE_CHEVRON_WIDTH = 14
@@ -180,20 +183,23 @@ function collapseAll(): void {
 }
 
 
-// ---------------------------------------------------------------- SVG 缩略图
+// ---------------------------------------------------------------- 顶部截图预览（真实截图 + 画框）
 
-const miniViewBox = computed(() => {
+const previewRef = ref<HTMLImageElement | null>(null)
+
+const previewViewBox = computed(() => {
   const root = props.tree.roots[0]?.node
-  if (!root) return null
+  if (!root) return '0 0 1 1'
   const [x1, y1, x2, y2] = boundsOf(root)
   const width = x2 - x1
   const height = y2 - y1
-  if (width <= 0 || height <= 0) return null
+  if (width <= 0 || height <= 0) return '0 0 1 1'
   return `${x1} ${y1} ${width} ${height}`
 })
 
-const miniBoxes = computed(() => {
-  if (!miniViewBox.value) return []
+/** 预览画框只画「有意义的框」：前两层 + 可点击 + 选中/悬停，避免整张图被线框铺满。 */
+const previewBoxes = computed<HierarchyOverlayBox[]>(() => {
+  if (props.tree.nodeCount === 0) return []
   return nodesWithinDepth(props.tree, currentDepth.value)
     .filter((item) => item.node.visible !== false)
     .filter((item) => !props.onlyClickable || item.node.clickable)
@@ -204,7 +210,7 @@ const miniBoxes = computed(() => {
         item.key === props.selectedKey ||
         item.key === props.hoveredKey,
     )
-    .slice(0, MINI_BOX_LIMIT)
+    .slice(0, 3000)
     .flatMap((item) => {
       const [x1, y1, x2, y2] = boundsOf(item.node)
       const width = x2 - x1
@@ -213,13 +219,14 @@ const miniBoxes = computed(() => {
       return [
         {
           key: item.key,
+          label: labelOf(item.node, 40),
           x: x1,
           y: y1,
           width,
           height,
+          depth: item.depth,
           clickable: item.node.clickable,
-          selected: item.key === props.selectedKey,
-          hovered: item.key === props.hoveredKey,
+          visible: item.node.visible,
         },
       ]
     })
@@ -308,22 +315,29 @@ function rowTitle(item: InspectorNode): string {
       </button>
     </header>
 
-    <div v-if="variant === 'drawer' && miniViewBox" class="hierarchy-mini" aria-hidden="true">
-      <svg :viewBox="miniViewBox" preserveAspectRatio="xMidYMid meet">
-        <rect
-          v-for="box in miniBoxes"
-          :key="box.key"
-          class="mini-box"
-          :class="{ 'is-clickable': box.clickable, 'is-selected': box.selected, 'is-hovered': box.hovered }"
-          :x="box.x"
-          :y="box.y"
-          :width="box.width"
-          :height="box.height"
-          @click.stop="selectKey(box.key)"
-          @pointerenter="hoverKey(box.key)"
-          @pointerleave="hoverKey(null)"
+    <div v-if="variant === 'drawer'" class="hierarchy-preview">
+      <div v-if="props.imageUrl" class="hierarchy-preview-frame">
+        <img
+          ref="previewRef"
+          class="hierarchy-preview-img"
+          :src="props.imageUrl"
+          alt="设备当前屏幕截图"
+          draggable="false"
         />
-      </svg>
+        <HierarchyOverlay
+          :target="previewRef"
+          :boxes="previewBoxes"
+          :view-box="previewViewBox"
+          :selected-key="props.selectedKey"
+          :hovered-key="props.hoveredKey"
+          label-mode="selected"
+          @hover="hoverKey"
+          @select="selectKey"
+        />
+      </div>
+      <div v-else class="hierarchy-preview-placeholder hint">
+        {{ props.loading ? '正在截取当前屏幕…' : '暂无截图，点刷新重试' }}
+      </div>
     </div>
 
     <div class="hierarchy-search-row">
@@ -547,43 +561,33 @@ function rowTitle(item: InspectorNode): string {
   }
 }
 
-.hierarchy-mini {
+.hierarchy-preview {
   display: grid;
   place-items: center;
   flex: none;
-  height: clamp(130px, 20vh, 190px);
-  padding: 12px;
-  overflow: hidden;
+  padding: 10px 12px;
   border-bottom: 1px solid var(--line);
   background: var(--stage);
 }
 
-.hierarchy-mini svg {
-  width: 100%;
-  height: 100%;
+.hierarchy-preview-frame {
+  position: relative;
+  display: inline-flex;
+  max-width: 100%;
 }
 
-.mini-box {
-  fill: transparent;
-  stroke: rgba(148, 163, 184, 0.42);
-  stroke-width: 1;
-  vector-effect: non-scaling-stroke;
-  cursor: pointer;
+.hierarchy-preview-img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: clamp(180px, 30vh, 320px);
+  border-radius: var(--r-sm);
+  background: var(--stage);
 }
 
-.mini-box.is-clickable {
-  stroke: var(--pass);
-}
-
-.mini-box.is-hovered {
-  fill: rgba(146, 131, 247, 0.12);
-  stroke: var(--accent);
-}
-
-.mini-box.is-selected {
-  fill: rgba(146, 131, 247, 0.2);
-  stroke: var(--accent);
-  stroke-width: 1.5;
+.hierarchy-preview-placeholder {
+  padding: 20px 0;
 }
 
 .hierarchy-search-row {

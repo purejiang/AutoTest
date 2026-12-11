@@ -2,21 +2,13 @@
 import { ElMessage } from 'element-plus'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
-import { useDeviceHierarchy, useDevices, useDeviceKey } from '@/api/devices'
+import { useDeviceSnapshot, useDevices, useDeviceKey } from '@/api/devices'
 import { useSettings } from '@/api/settings'
 import SignalIcon from '@/components/SignalIcon.vue'
 import { usePersistentFlag } from '@/composables/usePersistentFlag'
 import type { Device } from '@/types/api'
 import DeviceHierarchyPanel from '@/features/devices/DeviceHierarchyPanel.vue'
-import HierarchyNodeTooltip from '@/features/devices/HierarchyNodeTooltip.vue'
-import HierarchyOverlay, { type HierarchyOverlayBox } from '@/features/devices/HierarchyOverlay.vue'
-import {
-  buildInspectorTree,
-  labelOf,
-  nodesWithinDepth,
-  shortClass,
-  tipRows,
-} from '@/features/devices/lib/hierarchy'
+import { buildInspectorTree } from '@/features/devices/lib/hierarchy'
 
 import { useKeyboardInput } from '../mirror/composables/useKeyboardInput'
 import { useMirrorSession } from '../mirror/composables/useMirrorSession'
@@ -30,7 +22,7 @@ import {
   SCRIPT_EFFECT_PREF_KEY,
   type DisplayPrefName,
 } from '../mirror/lib/displayPrefs'
-import { boundsToBox, cropViewBox, geometryFromHello, normalizedToDevice } from '../mirror/lib/geometry'
+import { cropViewBox, geometryFromHello, normalizedToDevice } from '../mirror/lib/geometry'
 import { formatLatencyMs } from '../mirror/lib/metrics'
 import { useLiveMarkersStore } from '@/stores/liveMarkers'
 import type { MirrorUiStatus } from '../mirror/types'
@@ -116,19 +108,19 @@ const onlyClickable = ref(false)
 const selectedHierarchyKey = ref<string | null>(null)
 const hoveredHierarchyKey = ref<string | null>(null)
 const pointerReadout = ref<{ x: number; y: number } | null>(null)
-/** 画框层最近一次指针屏幕坐标：悬停信息卡据此定位（离开画框时清空）。 */
-const overlayPointer = ref<{ clientX: number; clientY: number } | null>(null)
 
 const liveMarkers = useLiveMarkersStore()
 const liveMarkerItems = computed(() => liveMarkers.markersFor(props.serial))
 
-const liveHierarchy = useDeviceHierarchy(computed(() => props.serial), {
+// 层级 + 当前屏幕截图一起取：截图放抽屉顶部，镜像本身不再叠框（否则会挡住镜像操作）。
+const hierarchySnapshot = useDeviceSnapshot(computed(() => props.serial), {
   raw: true,
   enabled: computed(() => hierarchyOpen.value),
-  suppressError: true,
 })
+const hierarchyData = hierarchySnapshot.hierarchy
+const hierarchyImageUrl = hierarchySnapshot.imageUrl
 
-const liveTree = computed(() => buildInspectorTree(liveHierarchy.data.value?.node))
+const liveTree = computed(() => buildInspectorTree(hierarchyData.value?.node))
 const hierarchyTree = computed(() => liveTree.value)
 const hierarchyGeometry = computed(() => geometryFromHello(session.hello.value))
 const hierarchyViewBox = computed(() =>
@@ -147,63 +139,14 @@ function updatePointerReadout(event: { clientX: number; clientY: number }): void
   pointerReadout.value = normalizedToDevice(nx, ny, geometry)
 }
 
-function onOverlayPointer(payload: { clientX: number; clientY: number; type: 'move' | 'click' }): void {
-  updatePointerReadout(payload)
-  overlayPointer.value = { clientX: payload.clientX, clientY: payload.clientY }
-}
-
-/** 画框悬停 / 离开：离开时同时清掉信息卡的指针坐标，避免从层级面板悬停时用到过期位置。 */
-function onOverlayHover(key: string | null): void {
-  hoveredHierarchyKey.value = key
-  if (!key) overlayPointer.value = null
-}
-
-function onCanvasPointer(event: PointerEvent): void {
-  if (hierarchyOpen.value || touchPositionEnabled.value) updatePointerReadout(event)
-}
-const overlayBoxes = computed<HierarchyOverlayBox[]>(() => {
-  if (!hierarchyOpen.value || !hierarchyGeometry.value) return []
-  return nodesWithinDepth(hierarchyTree.value, hierarchyDepth.value)
-    .filter((item) => item.node.visible !== false)
-    .filter((item) => !onlyClickable.value || item.node.clickable)
-    .slice(0, 3000)
-    .flatMap((item) => {
-      const box = boundsToBox(item.node.bounds)
-      if (!box) return []
-      return [
-        {
-          key: item.key,
-          label: labelOf(item.node, 48),
-          x: box.x,
-          y: box.y,
-          width: box.width,
-          height: box.height,
-          depth: item.depth,
-          clickable: item.node.clickable,
-          visible: item.node.visible,
-        },
-      ]
-    })
-})
-/** 悬停信息卡：只在画框悬停到节点时显示（层级面板悬停不弹卡，避免位置和指针错位）。 */
-const hierarchyTipNode = computed(() => {
-  if (!hierarchyOpen.value || !hoveredHierarchyKey.value) return null
-  return hierarchyTree.value.flat.find((item) => item.key === hoveredHierarchyKey.value) ?? null
-})
-const hierarchyTipRows = computed(() =>
-  hierarchyTipNode.value ? tipRows(hierarchyTipNode.value.node, hierarchyTipNode.value.order) : [],
-)
-const hierarchyTipTitle = computed(() =>
-  hierarchyTipNode.value ? shortClass(hierarchyTipNode.value.node.class_name) : '',
-)
-const hierarchyLoading = computed(() => liveHierarchy.isFetching.value)
+const hierarchyLoading = computed(() => hierarchySnapshot.isFetching.value)
 const hierarchyError = computed(() => {
-  const error = liveHierarchy.error.value
+  const error = hierarchySnapshot.error.value
   if (!error) return null
   return error instanceof Error ? error.message : String(error)
 })
-const hierarchyRaw = computed(() => liveHierarchy.data.value?.raw ?? null)
-const hierarchyElapsed = computed(() => liveHierarchy.data.value?.elapsedMs ?? null)
+const hierarchyRaw = computed(() => hierarchyData.value?.raw ?? null)
+const hierarchyElapsed = computed(() => hierarchyData.value?.elapsedMs ?? null)
 
 function openHierarchy(): void {
   hierarchyOpen.value = true
@@ -213,19 +156,17 @@ function closeHierarchy(): void {
   hierarchyOpen.value = false
   selectedHierarchyKey.value = null
   hoveredHierarchyKey.value = null
-  overlayPointer.value = null
   clearPointerReadout()
 }
 
 function onHierarchyDrawerClosed(): void {
   selectedHierarchyKey.value = null
   hoveredHierarchyKey.value = null
-  overlayPointer.value = null
   clearPointerReadout()
 }
 
 function refreshHierarchy(): void {
-  void liveHierarchy.refetch()
+  void hierarchySnapshot.refetch()
 }
 
 function selectHierarchy(key: string): void {
@@ -458,6 +399,10 @@ function getOverlayCanvas(): HTMLCanvasElement | null {
 
 function getCanvas(): HTMLCanvasElement | null {
   return canvasRef.value
+}
+
+function onCanvasPointer(event: PointerEvent): void {
+  if (hierarchyOpen.value || touchPositionEnabled.value) updatePointerReadout(event)
 }
 
 function handlePointerDown(event: PointerEvent): void {
@@ -698,28 +643,6 @@ defineExpose({
           :view-box="hierarchyViewBox"
           :target="canvasRef"
         />
-        <HierarchyOverlay
-          v-if="hierarchyOpen"
-          :boxes="overlayBoxes"
-          :view-box="hierarchyViewBox"
-          :selected-key="selectedHierarchyKey"
-          :hovered-key="hoveredHierarchyKey"
-          :target="canvasRef"
-          label-mode="selected"
-          :depth-colors="true"
-          @hover="onOverlayHover"
-          @select="selectHierarchy"
-          @pointer="onOverlayPointer"
-        />
-        <HierarchyNodeTooltip
-          v-if="hierarchyOpen && hierarchyTipNode && overlayPointer"
-          :rows="hierarchyTipRows"
-          :title="hierarchyTipTitle"
-          :depth="hierarchyTipNode.depth"
-          :pointer="overlayPointer"
-          :container="stageRef"
-          :max-width="360"
-        />
         <el-drawer
           v-model="hierarchyOpen"
           :with-header="false"
@@ -732,6 +655,7 @@ defineExpose({
         >
           <DeviceHierarchyPanel
             :tree="hierarchyTree"
+            :image-url="hierarchyImageUrl"
             :selected-key="selectedHierarchyKey"
             :hovered-key="hoveredHierarchyKey"
             :depth="hierarchyDepth"
