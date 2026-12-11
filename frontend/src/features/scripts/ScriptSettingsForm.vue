@@ -287,8 +287,8 @@ function setRetryInterval(value: number | null | undefined): void {
               style="width: 100%"
               @update:model-value="patchSettings({ on_fail: $event as 'abort' | 'continue' })"
             >
-              <el-option value="abort" label="中止整个运行（abort）" />
-              <el-option value="continue" label="继续下一步（continue）" />
+              <el-option value="abort" label="abort（中止整个运行）" />
+              <el-option value="continue" label="continue（继续下一步）" />
             </el-select>
           </el-form-item>
           <el-form-item label="失败时自动截图" class="full">

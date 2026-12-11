@@ -68,8 +68,8 @@ function patch(partial: Partial<When>): void {
             style="width: 176px"
             @update:model-value="patch({ mode: $event as 'require' | 'optional' })"
           >
-            <el-option value="require" label="require 不满足则失败" />
-            <el-option value="optional" label="optional 不满足则跳过" />
+            <el-option value="require" label="require（不满足则失败）" />
+            <el-option value="optional" label="optional（不满足则跳过）" />
           </el-select>
           <el-input-number
             :model-value="modelValue.timeout_ms"
@@ -105,7 +105,7 @@ function patch(partial: Partial<When>): void {
         />
       </template>
       <div v-else class="hint">
-        启用后按条件决定跳过或失败；条件超时复用节点超时与重试，不重复开字段。
+        启用后按条件决定跳过或失败；条件是独立的等待超时，不计入节点超时，不满足时不重试。
       </div>
     </div>
   </div>

@@ -7,7 +7,11 @@ import type { Retry, StepNode } from '@/types/api'
 import { useScriptVariables } from '@/composables/useScriptVariables'
 import { collectUsedVariables, missingVariables } from '@/lib/scriptVars'
 
+import { locatorModeOf, withLocatorMode, type LocatorMode } from '@/lib/target'
+
+import { hasPrimaryTarget, primaryTargetOf } from './lib/nodeTarget'
 import { RERUN_SAFETY_OPTIONS } from './nodeDefaults'
+import LocatorModeSwitch from './LocatorModeSwitch.vue'
 import NodeFailureSection from './NodeFailureSection.vue'
 import NodeTimingSection from './NodeTimingSection.vue'
 import InlineNoteField from './InlineNoteField.vue'
@@ -36,6 +40,17 @@ const emit = defineEmits<{
 }>()
 
 const advancedOpen = ref<string[]>([])
+
+// 单主目标节点（点击 / 长按 / 目标类断言 / 等待元素）的定位方式切换放在卡片头右侧，
+// 与 mockup 一致；手势起点终点、输入的可选目标仍在字段行内切换（见 ParamsEditor）。
+const showTargetModeSwitch = computed(() => hasPrimaryTarget(props.node))
+const targetMode = computed<LocatorMode>(() => locatorModeOf(primaryTargetOf(props.node)))
+
+function setTargetMode(mode: LocatorMode): void {
+  const target = primaryTargetOf(props.node)
+  if (!target) return
+  patch({ params: { ...props.node.params, target: withLocatorMode(target, mode) } })
+}
 
 // 当前节点 params/when 里用到、但脚本 variables 没声明的变量：运行时会原样保留，提前提示。
 const scriptVariables = useScriptVariables()
@@ -122,6 +137,12 @@ function setWhen(value: StepNode['when']): void {
       <section class="editor-section">
         <div class="editor-section-title">
           {{ paramsSectionTitle }}
+          <LocatorModeSwitch
+            v-if="showTargetModeSwitch"
+            class="section-mode-switch"
+            :model-value="targetMode"
+            @update:model-value="setTargetMode"
+          />
           <HelpTip v-if="node.type === 'sub_script'" :text="subScriptHelp" />
         </div>
         <ParamsEditor :type="node.type" :params="node.params" @change="patch({ params: $event })" />
@@ -226,6 +247,10 @@ function setWhen(value: StepNode['when']): void {
   color: var(--muted);
   font-size: 11px;
   line-height: 1.3;
+}
+
+.section-mode-switch {
+  margin-left: auto;
 }
 
 .node-var-warning {

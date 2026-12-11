@@ -20,9 +20,9 @@ export const WEEKDAY_OPTIONS: Array<{ value: number; label: string }> = [
 ]
 
 export const CONDITION_TYPE_OPTIONS = [
-  { value: 'target', label: '目标 target' },
-  { value: 'app', label: '应用 app' },
-  { value: 'time', label: '时间 time' },
+  { value: 'target', label: 'target（目标）' },
+  { value: 'app', label: 'app（应用）' },
+  { value: 'time', label: 'time（时间）' },
 ]
 
 export function createTargetCondition(): ConditionTarget {
@@ -122,7 +122,8 @@ function wrapChild(node: ConditionNode, parentOp: 'and' | 'or'): string {
 /** when 的完整摘要（含模式与超时）。 */
 export function describeWhen(when: When | null | undefined): string {
   if (!when) return '未启用执行条件'
-  const mode = when.mode === 'require' ? '条件不满足则失败' : '条件不满足则跳过'
+  const mode =
+    when.mode === 'require' ? 'require（条件不满足则失败）' : 'optional（条件不满足则跳过）'
   const timeout = when.timeout_ms > 0 ? `${when.timeout_ms}ms 超时` : '只检查一次'
   return `${describeCondition(when.condition)} · ${mode} · ${timeout}`
 }
@@ -130,15 +131,15 @@ export function describeWhen(when: When | null | undefined): string {
 export function conditionTypeLabel(node: ConditionNode): string {
   switch (node.type) {
     case 'group':
-      return node.op === 'and' ? 'AND 分组' : 'OR 分组'
+      return node.op === 'and' ? 'AND（且）分组' : 'OR（或）分组'
     case 'not':
-      return '取反 NOT'
+      return 'not（取反）'
     case 'target':
-      return '目标 target'
+      return 'target（目标）'
     case 'app':
-      return '应用 app'
+      return 'app（应用）'
     case 'time':
-      return '时间 time'
+      return 'time（时间）'
   }
 }
 

@@ -203,3 +203,53 @@ describe('NodeForm 排版：分区与去重', () => {
     expect(help).toContain('重试会从子脚本第一步重跑')
   })
 })
+
+describe('NodeForm 卡片头的定位方式切换', () => {
+  it('点击节点在分区标题右侧渲染切换，并写回 params.target', async () => {
+    const wrapper = mountForm({ params: { target: { by: 'text', value: '登录', index: 0 } } })
+    const switchTabs = wrapper.findAll('.section-mode-switch .app-tabs__tab')
+    expect(switchTabs).toHaveLength(2)
+    expect(switchTabs[1]!.text()).toBe('坐标定位')
+
+    await switchTabs[1]!.trigger('click')
+    const changed = wrapper.emitted('change')?.at(-1)?.[0] as StepNode
+    expect(changed.params.target).toMatchObject({ by: 'point', value: '登录', index: 0, x: 0, y: 0 })
+  })
+
+  it('固定等待节点没有主目标，不渲染切换', () => {
+    const { first, steps } = makeNodes(
+      { type: 'wait', params: { mode: 'sleep', ms: 1000 } },
+      'wait',
+    )
+    const wrapper = mount(NodeForm, {
+      props: {
+        node: first,
+        steps,
+        defaultOnFail: 'abort',
+        defaultTimeoutMs: 8000,
+        defaultDelayBeforeMs: 0,
+        defaultDelayAfterMs: 0,
+        defaultRetry: null,
+        scriptScreenshotOnFail: true,
+      },
+      global: {
+        stubs: {
+          'el-form': passthrough,
+          'el-form-item': passthrough,
+          'el-collapse': passthrough,
+          'el-collapse-item': passthrough,
+          'el-input': true,
+          'el-input-number': numberStub,
+          'el-select': selectStub,
+          'el-option': optionStub,
+          'el-switch': switchStub,
+          'el-button': buttonStub,
+          HelpTip: true,
+          ParamsEditor: true,
+          WhenEditor: true,
+        },
+      },
+    })
+    expect(wrapper.find('.section-mode-switch').exists()).toBe(false)
+  })
+})

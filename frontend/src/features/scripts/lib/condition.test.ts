@@ -116,12 +116,12 @@ describe('describeWhen', () => {
 
 describe('conditionTypeLabel', () => {
   it('labels every node type', () => {
-    expect(conditionTypeLabel(createGroup('and'))).toBe('AND 分组')
-    expect(conditionTypeLabel(createGroup('or'))).toBe('OR 分组')
-    expect(conditionTypeLabel(createNot())).toBe('取反 NOT')
-    expect(conditionTypeLabel(createTargetCondition())).toBe('目标 target')
-    expect(conditionTypeLabel(createAppCondition())).toBe('应用 app')
-    expect(conditionTypeLabel(createTimeCondition())).toBe('时间 time')
+    expect(conditionTypeLabel(createGroup('and'))).toBe('AND（且）分组')
+    expect(conditionTypeLabel(createGroup('or'))).toBe('OR（或）分组')
+    expect(conditionTypeLabel(createNot())).toBe('not（取反）')
+    expect(conditionTypeLabel(createTargetCondition())).toBe('target（目标）')
+    expect(conditionTypeLabel(createAppCondition())).toBe('app（应用）')
+    expect(conditionTypeLabel(createTimeCondition())).toBe('time（时间）')
   })
 })
 
@@ -139,13 +139,13 @@ describe('collapsedConditionSummary', () => {
     const when = createDefaultWhen()
     expect(collapsedConditionSummary(when)).toMatchObject({
       enabled: true,
-      typeLabel: 'AND 分组',
+      typeLabel: 'AND（且）分组',
       hint: '不满足则失败',
       tone: 'blue',
     })
     const optional = { ...when, mode: 'optional' as const, condition: createAppCondition() }
     expect(collapsedConditionSummary(optional)).toMatchObject({
-      typeLabel: '应用 app',
+      typeLabel: 'app（应用）',
       hint: '不满足则跳过',
       tone: 'violet',
     })

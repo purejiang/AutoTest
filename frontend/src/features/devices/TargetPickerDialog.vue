@@ -14,11 +14,11 @@ import ScreenInspector from './ScreenInspector.vue'
 const props = withDefaults(
   defineProps<{
     open: boolean
-    /** 执行条件等只允许元素定位的场景传 false。 */
-    allowPoint?: boolean
+    /** 当前编辑的是元素定位还是坐标定位：决定拾取面板可回填的结果。 */
+    pickMode?: 'element' | 'point'
     title?: string
   }>(),
-  { allowPoint: true, title: '从截图选择坐标 / 元素' },
+  { pickMode: 'element', title: '从截图选择坐标 / 元素' },
 )
 
 const emit = defineEmits<{ close: []; pick: [target: Target] }>()
@@ -139,7 +139,7 @@ function goConsole(): void {
     <ScreenInspector
       v-else
       mode="pick"
-      :allow-point="allowPoint"
+      :allow-point="pickMode === 'point'"
       :root="treeRoot"
       :image-url="imageUrl"
       :loading="isFetching"

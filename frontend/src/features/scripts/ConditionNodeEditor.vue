@@ -151,8 +151,8 @@ function toggleDay(day: number): void {
         size="small"
         @update:model-value="toggleGroupOp($event as 'and' | 'or')"
       >
-        <el-radio-button value="and">AND</el-radio-button>
-        <el-radio-button value="or">OR</el-radio-button>
+        <el-radio-button value="and">AND（且）</el-radio-button>
+        <el-radio-button value="or">OR（或）</el-radio-button>
       </el-radio-group>
 
       <span v-if="isNot" class="hint">对下方条件取反</span>
@@ -162,11 +162,11 @@ function toggleDay(day: number): void {
           <el-button size="small" :icon="Plus">条件</el-button>
           <template #dropdown>
             <el-dropdown-menu>
-              <el-dropdown-item command="target">目标 target</el-dropdown-item>
-              <el-dropdown-item command="app">应用 app</el-dropdown-item>
-              <el-dropdown-item command="time">时间 time</el-dropdown-item>
-              <el-dropdown-item command="group" divided>逻辑分组 group</el-dropdown-item>
-              <el-dropdown-item command="not">取反 not</el-dropdown-item>
+              <el-dropdown-item command="target">target（目标）</el-dropdown-item>
+              <el-dropdown-item command="app">app（应用）</el-dropdown-item>
+              <el-dropdown-item command="time">time（时间）</el-dropdown-item>
+              <el-dropdown-item command="group" divided>group（逻辑分组）</el-dropdown-item>
+              <el-dropdown-item command="not">not（取反）</el-dropdown-item>
             </el-dropdown-menu>
           </template>
         </el-dropdown>
@@ -219,8 +219,8 @@ function toggleDay(day: number): void {
             style="width: 120px"
             @update:model-value="setTargetState($event as ConditionState)"
           >
-            <el-option value="visible" label="可见 visible" />
-            <el-option value="gone" label="消失 gone" />
+            <el-option value="visible" label="visible（可见）" />
+            <el-option value="gone" label="gone（消失）" />
           </el-select>
         </div>
       </template>
@@ -248,8 +248,8 @@ function toggleDay(day: number): void {
             style="width: 138px"
             @update:model-value="setAppState($event as AppConditionState)"
           >
-            <el-option value="foreground" label="前台 foreground" />
-            <el-option value="background" label="后台 background" />
+            <el-option value="foreground" label="foreground（前台）" />
+            <el-option value="background" label="background（后台）" />
           </el-select>
         </div>
       </template>
