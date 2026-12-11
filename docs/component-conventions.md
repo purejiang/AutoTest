@@ -54,8 +54,10 @@
   可复制节点 ID）；一行式备注用 `InlineNoteField`（空显示「暂无～」，悬停出编辑按钮，Enter 提交 / Esc 还原）；
   分区壳用 `EditorSection`（标题 / HelpTip / 计数 / 折叠 / actions），节点表单与脚本设置抽屉共用。
 - **目标编辑只有一个组件**：`TargetEditor` 自包含「元素定位 / 坐标定位」切换（允许两种时在目标块右上角，
-  只有一种时（执行条件）不渲染切换）+ 具体定位字段 + 从截图选择。禁止在卡片头或外层再渲染一份切换；
+  只有一种时不渲染切换）+ 具体定位字段 + 从截图选择。禁止在卡片头或外层再渲染一份切换；
   手势起点/终点、输入可选目标也都用它，标签/必填由 `label` / `required` 传入。
+  只允许元素定位的场景用 `:allow-point="false"`（执行条件、等待元素、目标类断言——坐标无法判断可见性/
+  元素文本，后端对 point 的 exists/visible 是恒真、gone 恒假）；此时传 `label` 仍会渲染标签行。
 - **失败处理字段**：`RetryField` / `FailurePolicyField` / `ScreenshotOnFailField` / `FailureFlowNote` 在
   节点表单与脚本设置里共用；节点用 `mode="node"`（继承/恢复），脚本默认用 `mode="script"`。
 - **层级只有一套实现**：`DeviceHierarchyPanel`（`variant="drawer"` 控制台抽屉 / `"embedded"` 拾取右栏）

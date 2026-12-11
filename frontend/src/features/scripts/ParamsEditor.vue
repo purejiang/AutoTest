@@ -251,7 +251,13 @@ const needsAssertValue = computed(() => p.value.kind === 'text_contains' || p.va
     </el-form-item>
     <template v-if="p.mode === 'until'">
       <el-form-item>
-        <TargetEditor label="等待目标" required :value="p.target as Target" @update:value="setTarget('target', $event)" />
+        <TargetEditor
+          label="等待目标"
+          required
+          :allow-point="false"
+          :value="p.target as Target"
+          @update:value="setTarget('target', $event)"
+        />
       </el-form-item>
       <div class="row wrap" style="gap: 12px">
         <el-form-item label="状态">
@@ -400,7 +406,13 @@ const needsAssertValue = computed(() => p.value.kind === 'text_contains' || p.va
       </el-select>
     </el-form-item>
     <el-form-item v-if="needsTarget">
-      <TargetEditor label="断言目标" required :value="p.target as Target" @update:value="setTarget('target', $event)" />
+      <TargetEditor
+        label="断言目标"
+        required
+        :allow-point="false"
+        :value="p.target as Target"
+        @update:value="setTarget('target', $event)"
+      />
     </el-form-item>
     <el-form-item v-if="needsAssertValue" :label="p.kind === 'foreground' ? '前台包名' : '包含文本'" required>
       <VariableField

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 目标编辑组件（唯一实现）：允许两种定位方式时，右上角显示「元素定位 / 坐标定位」切换；
-// 只允许一种时（执行条件）不渲染头部、只显示元素定位。点击 / 长按 / 手势起终点 /
+// 只允许一种时（执行条件 / 等待元素 / 目标类断言）不显示切换，传 label 可保留字段标签行。点击 / 长按 / 手势起终点 /
 // 输入可选目标 / 等待元素 / 断言 / 执行条件全部复用它。
 // 具体字段见 ElementLocator / CoordLocator；定位方式纯逻辑在 lib/target.ts。
 import { Aim } from '@element-plus/icons-vue'
@@ -21,25 +21,21 @@ const props = withDefaults(
     /** 执行条件等只允许元素定位的场景传 false（不渲染切换头部）。 */
     allowPoint?: boolean
     disabled?: boolean
-    /** 头部左侧文案；默认「定位方式」。 */
+    /** 头部左侧文案；允许两种定位方式且未传时默认「定位方式」。 */
     label?: string
     /** 头部显示必填星号。 */
     required?: boolean
   }>(),
-  {
-    value: null,
-    allowNull: false,
-    allowPoint: true,
-    disabled: false,
-    label: '定位方式',
-    required: false,
-  },
+  { value: null, allowNull: false, allowPoint: true, disabled: false, required: false },
 )
 
 const emit = defineEmits<{ 'update:value': [target: Target | null] }>()
 
 const enabled = computed(() => !props.allowNull || (props.value !== null && props.value !== undefined))
 const target = computed<Target>(() => props.value ?? { by: 'text', value: '', index: 0 })
+const headerLabel = computed(
+  () => props.label ?? (props.allowPoint ? '定位方式' : ''),
+)
 const mode = computed<LocatorMode>(() => (props.allowPoint ? locatorModeOf(props.value) : 'element'))
 const isPoint = computed(() => mode.value === 'point')
 
@@ -88,12 +84,13 @@ function toggleEnabled(checked: boolean): void {
 
 <template>
   <div class="target-editor">
-    <div v-if="allowPoint" class="target-head">
+    <div v-if="headerLabel" class="target-head">
       <span class="target-head-label">
-        {{ label }}<em v-if="required" class="target-required" aria-hidden="true">*</em>
+        {{ headerLabel }}<em v-if="required" class="target-required" aria-hidden="true">*</em>
       </span>
       <span class="spacer" />
       <LocatorModeSwitch
+        v-if="allowPoint"
         :model-value="mode"
         :disabled="disabled"
         @update:model-value="changeMode"
@@ -101,7 +98,6 @@ function toggleEnabled(checked: boolean): void {
     </div>
 
     <div class="target-row target-editor-row">
-      <span v-if="!allowPoint && required" class="target-required" aria-hidden="true">*</span>
       <el-switch
         v-if="allowNull"
         :model-value="enabled"

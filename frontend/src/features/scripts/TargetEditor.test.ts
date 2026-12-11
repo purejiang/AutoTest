@@ -93,6 +93,32 @@ describe('TargetEditor 定位方式切换', () => {
     expect(emitted).toMatchObject({ by: 'point', value: '登录', index: 2, x: 0, y: 0 })
   })
 
+  it('allowPoint=false 且传 label 时保留标签行、但不显示切换（等待元素/断言）', () => {
+    const wrapper = mount(TargetEditor, {
+      props: {
+        value: { by: 'text', value: '首页', index: 0 },
+        allowPoint: false,
+        label: '等待目标',
+        required: true,
+      },
+      global: {
+        stubs: {
+          'el-switch': passthrough,
+          'el-select': passthrough,
+          'el-option': passthrough,
+          'el-input-number': numberStub,
+          'el-button': buttonStub,
+          VariableField: passthrough,
+          TargetPickerDialog: passthrough,
+        },
+      },
+    })
+    expect(wrapper.find('.target-head-label').text()).toContain('等待目标')
+    expect(wrapper.find('.target-head .target-required').exists()).toBe(true)
+    expect(wrapper.find('.app-tabs').exists()).toBe(false)
+    expect(wrapper.find('.target-value').exists()).toBe(true)
+  })
+
   it('allowPoint=false 时只有元素定位、无头部与切换', () => {
     const wrapper = mount(TargetEditor, {
       props: { value: { by: 'text', value: '登录', index: 0 }, allowPoint: false },
