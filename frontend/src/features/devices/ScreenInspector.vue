@@ -1,29 +1,31 @@
 <script setup lang="ts">
 // 截图舞台：当前屏幕截图 + 层级叠加框 + 悬停信息浮层 + 命中十字线 + 选中框。
+// 画框与悬停信息卡由 devices/HierarchyOverlay、HierarchyNodeTooltip 统一渲染
+// （与控制台镜像层级的画框是同一套实现），本组件只负责截图坐标换算与命中测试。
 // 只做「展示 + 命中测试 + 交互事件」；选中 / 深度 / 只看可点击 / 拾取结果由编排方持有
 // （控制台的镜像卡片、脚本编辑器的 TargetPickerDialog），本组件不再带层级树。
 //
 // 坐标系：screencap 与 uiautomator 同坐标系，默认 1:1；仅当层级范围超出截图尺寸时按比例缩放。
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
 import Notice from '@/components/Notice.vue'
 import SignalIcon from '@/components/SignalIcon.vue'
 import type { HierarchyNode } from '@/types/api'
 
+import HierarchyNodeTooltip from './HierarchyNodeTooltip.vue'
+import HierarchyOverlay, { type HierarchyOverlayBox } from './HierarchyOverlay.vue'
 import {
-  boundsText,
   buildInspectorTree,
   chainAt,
   computeScale,
-  depthColor,
+  labelOf,
   nodesWithinDepth,
   recommendNode,
   scaledBox,
-  selectorText,
   shortClass,
+  tipRows,
   type InspectorNode,
 } from './lib/hierarchy'
-import { canonicalResourceId } from './lib/resourceId'
 
 const props = withDefaults(
   defineProps<{
@@ -83,42 +85,11 @@ const truncated = computed(() => filteredNodes.value.length > MAX_OVERLAY_BOXES)
 // ---------------------------------------------------------------- 截图尺寸 / 比例
 
 const canvasRef = ref<HTMLDivElement | null>(null)
+const imageRef = ref<HTMLImageElement | null>(null)
 const pngWidth = ref(0)
 const pngHeight = ref(0)
-const displayWidth = ref(0)
-const displayHeight = ref(0)
 
 const scale = computed(() => computeScale(tree.value, pngWidth.value, pngHeight.value))
-
-function syncDisplaySize(): void {
-  const el = canvasRef.value
-  if (!el) return
-  displayWidth.value = el.clientWidth
-  displayHeight.value = el.clientHeight
-}
-
-let resizeObserver: ResizeObserver | null = null
-onMounted(() => {
-  if (typeof ResizeObserver === 'undefined') return
-  resizeObserver = new ResizeObserver(() => syncDisplaySize())
-  if (canvasRef.value) resizeObserver.observe(canvasRef.value)
-  syncDisplaySize()
-})
-onBeforeUnmount(() => {
-  resizeObserver?.disconnect()
-  resizeObserver = null
-  if (rafId) cancelAnimationFrame(rafId)
-})
-
-watch(
-  () => canvasRef.value,
-  (el) => {
-    if (!resizeObserver) return
-    resizeObserver.disconnect()
-    if (el) resizeObserver.observe(el)
-  },
-  { flush: 'post' },
-)
 
 function resetInteraction(): void {
   pointer.value = null
@@ -131,7 +102,6 @@ function onImageLoad(event: Event): void {
   pngWidth.value = image.naturalWidth || 0
   pngHeight.value = image.naturalHeight || 0
   resetInteraction()
-  requestAnimationFrame(syncDisplaySize)
 }
 
 watch(
@@ -150,25 +120,15 @@ watch(tree, () => {
 
 // ---------------------------------------------------------------- 叠加框
 
-interface OverlayBox {
-  key: string
-  x: number
-  y: number
-  width: number
-  height: number
-  depth: number
-  clickable: boolean
-  visible: boolean
-}
-
-const overlayBoxes = computed<OverlayBox[]>(() => {
-  const out: OverlayBox[] = []
+const overlayBoxes = computed<HierarchyOverlayBox[]>(() => {
+  const out: HierarchyOverlayBox[] = []
   const current = scale.value
   for (const item of filteredNodes.value) {
     const box = scaledBox(item.node, current)
     if (box.width <= 0 || box.height <= 0) continue
     out.push({
       key: item.key,
+      label: labelOf(item.node, 48),
       x: box.x,
       y: box.y,
       width: box.width,
@@ -184,7 +144,19 @@ const overlayBoxes = computed<OverlayBox[]>(() => {
 
 // ---------------------------------------------------------------- 悬停 / 选中
 
-const pointer = ref<{ x: number; y: number; px: number; py: number } | null>(null)
+interface InspectorPointer {
+  /** 截图坐标（已按缩放比例换算）。 */
+  x: number
+  y: number
+  /** 相对截图舞台左上角的像素坐标。 */
+  px: number
+  py: number
+  /** 指针屏幕坐标（悬停信息卡定位用）。 */
+  clientX: number
+  clientY: number
+}
+
+const pointer = ref<InspectorPointer | null>(null)
 const imageHover = ref<InspectorNode | null>(null)
 /** 最近一次点击的位置（截图坐标），画命中十字线用。 */
 const crosshair = ref<{ x: number; y: number } | null>(null)
@@ -192,53 +164,20 @@ const crosshair = ref<{ x: number; y: number } | null>(null)
 // 图内悬停优先；没有时用外部悬停（从层级面板悬停某一行时图上高亮对应的框）。
 const activeHoverKey = computed<string | null>(() => imageHover.value?.key ?? props.hoverKey ?? null)
 
-const hoveredBox = computed(
-  () => overlayBoxes.value.find((box) => box.key === activeHoverKey.value) ?? null,
-)
-const selectedBox = computed(() =>
-  props.selectedKey
-    ? (overlayBoxes.value.find((box) => box.key === props.selectedKey) ?? null)
-    : null,
-)
-
-function flagsOf(node: HierarchyNode | undefined): string {
-  if (!node) return ''
-  const flags: string[] = []
-  if (node.clickable) flags.push('可点击')
-  if (!node.enabled) flags.push('禁用')
-  if (!node.visible) flags.push('不可见')
-  return flags.length > 0 ? flags.join(' · ') : '静态节点'
-}
-
 const tipNode = computed<InspectorNode | null>(() => imageHover.value)
-const tipFlags = computed(() => flagsOf(tipNode.value?.node))
-
-const tipStyle = computed<Record<string, string>>(() => {
-  const point = pointer.value
-  if (!point) return {} as Record<string, string>
-  const width = displayWidth.value || 0
-  const height = displayHeight.value || 0
-  const maxLeft = Math.max(6, width - 340)
-  const left = Math.min(Math.max(6, point.px + 14), maxLeft)
-  let top = point.py + 14
-  let transform = 'none'
-  if (height > 0 && point.py > height * 0.55) {
-    top = point.py - 14
-    transform = 'translateY(-100%)'
-  }
-  return { left: `${left}px`, top: `${Math.max(6, top)}px`, transform }
-})
+const tipPointer = computed<{ clientX: number; clientY: number } | null>(() =>
+  pointer.value ? { clientX: pointer.value.clientX, clientY: pointer.value.clientY } : null,
+)
+const tipNodeTitle = computed(() => (tipNode.value ? shortClass(tipNode.value.node.class_name) : ''))
+const tipNodeRows = computed(() =>
+  tipNode.value ? tipRows(tipNode.value.node, tipNode.value.order) : [],
+)
 
 // rAF 节流：pointermove 高频，命中测试放在下一帧只算一次。
 let rafId = 0
-let pendingPoint: { x: number; y: number; px: number; py: number } | null = null
+let pendingPoint: InspectorPointer | null = null
 
-function imagePointFromEvent(event: MouseEvent | PointerEvent): {
-  x: number
-  y: number
-  px: number
-  py: number
-} | null {
+function imagePointFromEvent(event: MouseEvent | PointerEvent): InspectorPointer | null {
   const el = canvasRef.value
   if (!el || pngWidth.value <= 0 || pngHeight.value <= 0) return null
   const rect = el.getBoundingClientRect()
@@ -250,6 +189,8 @@ function imagePointFromEvent(event: MouseEvent | PointerEvent): {
     y: (py / rect.height) * pngHeight.value,
     px,
     py,
+    clientX: event.clientX,
+    clientY: event.clientY,
   }
 }
 
@@ -281,6 +222,10 @@ function onPointerLeave(): void {
   imageHover.value = null
   emit('hover', null)
 }
+
+onBeforeUnmount(() => {
+  if (rafId) cancelAnimationFrame(rafId)
+})
 
 /** 设备坐标 = 截图坐标 / 缩放比例（与后端回放时的换算一致）。 */
 function devicePointOf(point: { x: number; y: number }): { x: number; y: number } {
@@ -335,108 +280,41 @@ const modeHint = computed(() =>
       </Notice>
       <el-skeleton v-else-if="!imageUrl && loading" :rows="6" animated />
       <el-empty v-else-if="!imageUrl" description="暂无截图" :image-size="64" />
-      <div v-else ref="canvasRef" class="inspector-canvas">
-        <img :src="imageUrl" alt="当前设备屏幕截图" @load="onImageLoad" />
-        <svg
+      <div
+        v-else
+        ref="canvasRef"
+        class="inspector-canvas"
+        @pointermove="onPointerMove"
+        @pointerleave="onPointerLeave"
+        @click="onOverlayClick"
+      >
+        <img
+          ref="imageRef"
+          :src="imageUrl"
+          alt="当前设备屏幕截图"
+          draggable="false"
+          @load="onImageLoad"
+        />
+        <HierarchyOverlay
           v-if="pngWidth > 0 && pngHeight > 0"
-          class="inspector-overlay"
-          :viewBox="`0 0 ${pngWidth} ${pngHeight}`"
-          preserveAspectRatio="none"
-          aria-hidden="true"
-          @pointermove="onPointerMove"
-          @pointerleave="onPointerLeave"
-          @click="onOverlayClick"
-        >
-          <rect
-            v-for="box in overlayBoxes"
-            :key="box.key"
-            v-memo="[box.x, box.y, box.width, box.height, box.depth, box.visible, box.clickable]"
-            :x="box.x"
-            :y="box.y"
-            :width="box.width"
-            :height="box.height"
-            :stroke="depthColor(box.depth)"
-            :stroke-opacity="!box.visible ? 0.2 : box.clickable ? 0.9 : 0.42"
-            :fill="box.clickable ? depthColor(box.depth) : 'none'"
-            :fill-opacity="0.07"
-            stroke-width="1"
-            vector-effect="non-scaling-stroke"
-          />
-          <rect
-            v-if="hoveredBox"
-            :x="hoveredBox.x"
-            :y="hoveredBox.y"
-            :width="hoveredBox.width"
-            :height="hoveredBox.height"
-            stroke="var(--accent)"
-            fill="var(--accent)"
-            fill-opacity="0.1"
-            stroke-width="2"
-            vector-effect="non-scaling-stroke"
-          />
-          <rect
-            v-if="selectedBox"
-            :x="selectedBox.x"
-            :y="selectedBox.y"
-            :width="selectedBox.width"
-            :height="selectedBox.height"
-            stroke="var(--accent)"
-            fill="none"
-            stroke-width="2.5"
-            stroke-dasharray="6 3"
-            vector-effect="non-scaling-stroke"
-          />
-          <template v-if="crosshair">
-            <line
-              :x1="crosshair.x"
-              :y1="0"
-              :x2="crosshair.x"
-              :y2="pngHeight"
-              stroke="var(--accent)"
-              stroke-opacity="0.55"
-              stroke-width="1"
-              stroke-dasharray="4 4"
-              vector-effect="non-scaling-stroke"
-            />
-            <line
-              :x1="0"
-              :y1="crosshair.y"
-              :x2="pngWidth"
-              :y2="crosshair.y"
-              stroke="var(--accent)"
-              stroke-opacity="0.55"
-              stroke-width="1"
-              stroke-dasharray="4 4"
-              vector-effect="non-scaling-stroke"
-            />
-          </template>
-        </svg>
-        <div v-if="tipNode && pointer" class="inspector-tip" :style="tipStyle">
-          <div class="tip-head">
-            <span class="tip-class">{{ shortClass(tipNode.node.class_name) }}</span>
-            <span class="tip-depth">L{{ tipNode.depth }}</span>
-          </div>
-          <div class="tip-grid">
-            <template v-if="tipNode.node.text">
-              <span>text</span><b>{{ tipNode.node.text }}</b>
-            </template>
-            <template v-if="tipNode.node.resource_id">
-              <span>id</span><b>{{ canonicalResourceId(tipNode.node.resource_id) }}</b>
-              <template v-if="canonicalResourceId(tipNode.node.resource_id) !== tipNode.node.resource_id">
-                <span>完整 id</span><b>{{ tipNode.node.resource_id }}</b>
-              </template>
-            </template>
-            <template v-if="tipNode.node.content_desc">
-              <span>desc</span><b>{{ tipNode.node.content_desc }}</b>
-            </template>
-            <template v-if="tipNode.node.package">
-              <span>pkg</span><b>{{ tipNode.node.package }}</b>
-            </template>
-            <span>bounds</span><b>{{ boundsText(tipNode.node) }}</b> <span>序号</span
-            ><b>#{{ tipNode.order }}</b> <span>状态</span><b>{{ tipFlags }}</b> <span>选择器</span
-            ><b>{{ selectorText(tipNode.node) }}</b>
-          </div>
-        </div>
+          :boxes="overlayBoxes"
+          :view-box="`0 0 ${pngWidth} ${pngHeight}`"
+          :target="imageRef"
+          :selected-key="props.selectedKey"
+          :hovered-key="activeHoverKey"
+          :crosshair="crosshair"
+          :interactive="false"
+          label-mode="selected"
+          :depth-colors="true"
+        />
+        <HierarchyNodeTooltip
+          v-if="tipNode && tipPointer"
+          :rows="tipNodeRows"
+          :title="tipNodeTitle"
+          :depth="tipNode?.depth ?? null"
+          :pointer="tipPointer"
+          :container="canvasRef"
+        />
       </div>
     </section>
 
@@ -493,6 +371,8 @@ const modeHint = computed(() =>
   border-radius: 4px;
   background: #000;
   box-shadow: 0 1px 3px rgb(0 0 0 / 18%);
+  cursor: crosshair;
+  touch-action: none;
 }
 
 .inspector-canvas img {
@@ -501,72 +381,6 @@ const modeHint = computed(() =>
   /* 弹窗内舞台高度约 64vh（扣掉状态行），留出余量避免出现滚动条。 */
   max-height: 56vh;
   user-select: none;
-}
-
-.inspector-overlay {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  cursor: crosshair;
-  touch-action: none;
-}
-
-.inspector-tip {
-  position: absolute;
-  z-index: 3;
-  width: max-content;
-  max-width: 340px;
-  padding: 7px 9px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background: var(--surface);
-  box-shadow: 0 6px 20px rgb(15 23 42 / 22%);
-  pointer-events: none;
-  font-size: 10.5px;
-  line-height: 1.45;
-}
-
-.tip-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 4px;
-}
-
-.tip-class {
-  color: var(--ink);
-  font-family: var(--mono);
-  font-size: 11px;
-  font-weight: 650;
-}
-
-.tip-depth {
-  padding: 0 4px;
-  border-radius: 4px;
-  background: var(--surface-3);
-  color: var(--muted);
-  font-family: var(--mono);
-  font-size: 9.5px;
-}
-
-.tip-grid {
-  display: grid;
-  grid-template-columns: 46px minmax(0, 1fr);
-  gap: 1px 6px;
-}
-
-.tip-grid > span {
-  color: var(--muted-2);
-}
-
-.tip-grid > b {
-  max-width: 260px;
-  overflow: hidden;
-  color: var(--ink);
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .inspector-status {

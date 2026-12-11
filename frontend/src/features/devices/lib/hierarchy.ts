@@ -363,3 +363,88 @@ export function depthColor(depth: number): string {
   const hue = DEPTH_HUES[((depth % DEPTH_HUES.length) + DEPTH_HUES.length) % DEPTH_HUES.length]
   return `hsl(${hue} 68% 55%)`
 }
+
+// ---------------------------------------------------------------- 悬停信息 / 浮层定位
+
+/** 悬停信息卡的一行（label 在左、value 在右）。 */
+export interface TipRow {
+  label: string
+  value: string
+}
+
+/** 节点能力标记：可点击 · 禁用 · 不可见；都没有时是「静态节点」。 */
+export function flagsOf(node: HierarchyNode): string {
+  const flags: string[] = []
+  if (node.clickable) flags.push('可点击')
+  if (!node.enabled) flags.push('禁用')
+  if (!node.visible) flags.push('不可见')
+  return flags.length > 0 ? flags.join(' · ') : '静态节点'
+}
+
+/**
+ * 悬停信息卡的内容：text / id（本地 id + 完整 id）/ desc / pkg / bounds / 序号 / 状态 / 选择器。
+ * 顺序与层级面板信息卡一致；`order` 缺省时省略「序号」。
+ */
+export function tipRows(node: HierarchyNode, order?: number): TipRow[] {
+  const rows: TipRow[] = []
+  const text = String(node.text ?? '').trim()
+  if (text) rows.push({ label: 'text', value: text })
+  const resourceId = String(node.resource_id ?? '').trim()
+  const canonicalId = canonicalResourceId(resourceId)
+  if (canonicalId) {
+    rows.push({ label: 'id', value: canonicalId })
+    if (canonicalId !== resourceId) rows.push({ label: '完整 id', value: resourceId })
+  }
+  const desc = String(node.content_desc ?? '').trim()
+  if (desc) rows.push({ label: 'desc', value: desc })
+  const pkg = String(node.package ?? '').trim()
+  if (pkg) rows.push({ label: 'pkg', value: pkg })
+  rows.push({ label: 'bounds', value: boundsText(node) })
+  if (order !== undefined && Number.isFinite(order)) rows.push({ label: '序号', value: `#${order}` })
+  rows.push({ label: '状态', value: flagsOf(node) })
+  rows.push({ label: '选择器', value: selectorText(node) })
+  return rows
+}
+
+/** 悬停信息卡的像素尺寸（由组件渲染后测量）。 */
+export interface TooltipSize {
+  width: number
+  height: number
+}
+
+/** 悬停信息卡相对容器左上角的绝对坐标。 */
+export interface TooltipPosition {
+  left: number
+  top: number
+}
+
+/** 信息卡与指针的偏移、与容器边缘的最小留白（px）。 */
+const TIP_OFFSET = 14
+const TIP_MARGIN = 6
+
+/**
+ * 悬停信息卡的定位：默认在指针右下方 14px；右侧 / 下方放不下时翻转到另一侧，
+ * 最后整体夹取在容器内（容器比信息卡还小时贴左上留白）。返回相对容器左上角的坐标。
+ */
+export function tooltipPosition(
+  pointer: { clientX: number; clientY: number },
+  containerRect: { left: number; top: number; width: number; height: number },
+  size: TooltipSize,
+): TooltipPosition {
+  const width = Math.max(0, Number(size?.width) || 0)
+  const height = Math.max(0, Number(size?.height) || 0)
+  const pointerX = pointer.clientX - containerRect.left
+  const pointerY = pointer.clientY - containerRect.top
+  const maxLeft = Math.max(TIP_MARGIN, containerRect.width - width - TIP_MARGIN)
+  const maxTop = Math.max(TIP_MARGIN, containerRect.height - height - TIP_MARGIN)
+
+  let left = pointerX + TIP_OFFSET
+  if (left > maxLeft) left = pointerX - width - TIP_OFFSET
+  let top = pointerY + TIP_OFFSET
+  if (top > maxTop) top = pointerY - height - TIP_OFFSET
+
+  return {
+    left: Math.round(Math.min(Math.max(TIP_MARGIN, left), maxLeft)),
+    top: Math.round(Math.min(Math.max(TIP_MARGIN, top), maxTop)),
+  }
+}
