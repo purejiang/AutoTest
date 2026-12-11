@@ -10,10 +10,14 @@ import {
   findVariableCycle,
 } from '@/lib/scriptVars'
 
+import ParamField from '@/components/ParamField.vue'
 import EditorSection from './EditorSection.vue'
+import FailureFlowNote from './FailureFlowNote.vue'
+import FailurePolicyField from './FailurePolicyField.vue'
+import RetryField, { type RetryTestIds } from './RetryField.vue'
+import ScreenshotOnFailField from './ScreenshotOnFailField.vue'
 import { describeFailureFlow } from './lib/failure'
 import { FAILURE_ACTION_OPTIONS } from './lib/options'
-import { editRetry, normalizeScriptRetry, scriptRetryOn } from './lib/retry'
 import HelpTip from '@/components/HelpTip.vue'
 import Notice from '@/components/Notice.vue'
 import KeyValueEditor from './KeyValueEditor.vue'
@@ -57,7 +61,8 @@ const eachStepHelp =
   '调试用：每次动作后拍一张并自动圈出点击位置，挂到该节点证据里。每步多一次 screencap（真机约 0.2~0.4s），长脚本会明显变慢。'
 
 const settings = computed(() => props.data.settings)
-const retryOn = computed(() => scriptRetryOn(settings.value.retry))
+
+const SCRIPT_RETRY_TEST_IDS: RetryTestIds = { switch: 'script-retry' }
 
 const scriptVariables = computed<Record<string, string>>(() =>
   declaredVariables(props.data.variables),
@@ -111,19 +116,6 @@ function applyVariables(value: Record<string, string>, requiredKeys: string[]): 
   patchData({ variables: value, required_variables: requiredKeys })
 }
 
-function toggleScriptRetry(checked: boolean): void {
-  patchSettings({ retry: checked ? { count: 1, interval_ms: 1000 } : null })
-}
-
-function setRetryCount(value: number | null | undefined): void {
-  const next = editRetry('count', numberOrNull(value) ?? 0, settings.value.retry, null)
-  patchSettings({ retry: normalizeScriptRetry(next) })
-}
-
-function setRetryInterval(value: number | null | undefined): void {
-  const next = editRetry('interval_ms', numberOrNull(value) ?? 0, settings.value.retry, null)
-  patchSettings({ retry: normalizeScriptRetry(next) })
-}
 </script>
 
 <template>
@@ -225,83 +217,32 @@ function setRetryInterval(value: number | null | undefined): void {
       :open="open.fail"
       @update:open="open.fail = $event"
     >
-      <div class="failure-flow" role="note" :title="flow.summary">
-        <span class="failure-flow-arrow" aria-hidden="true">↳</span>
-        <span>{{ flow.summary }}</span>
-      </div>
+      <FailureFlowNote :summary="flow.summary" />
       <div class="form-grid">
-        <el-form-item label="默认重试" class="full">
-          <div class="retry-row">
-            <el-switch
-              data-test="script-retry"
-              :model-value="retryOn"
-              size="small"
-              aria-label="启用/关闭脚本默认重试"
-              @update:model-value="toggleScriptRetry(Boolean($event))"
-            />
-            <template v-if="retryOn && settings.retry">
-              <el-input-number
-                :model-value="settings.retry.count"
-                :min="0"
-                :max="20"
-                size="small"
-                controls-position="right"
-                style="width: 108px"
-                @update:model-value="setRetryCount"
-              >
-                <template #prefix>次数</template>
-              </el-input-number>
-              <el-input-number
-                :model-value="settings.retry.interval_ms"
-                :min="0"
-                :max="60000"
-                size="small"
-                controls-position="right"
-                style="width: 136px"
-                @update:model-value="setRetryInterval"
-              >
-                <template #prefix>间隔</template>
-              </el-input-number>
-              <span class="hint">节点未单独配置时继承此值</span>
-            </template>
-            <span v-else class="hint">不重试</span>
-          </div>
-        </el-form-item>
-        <el-form-item class="full">
-          <template #label>
-            默认失败策略（重试用尽后）
-            <HelpTip text="跳转是节点级高级动作（需要目标节点）；脚本默认只提供中止/继续。" />
-          </template>
-          <el-select
-            :model-value="settings.on_fail"
-            style="width: 100%"
-            @update:model-value="patchSettings({ on_fail: $event as 'abort' | 'continue' })"
-          >
-            <el-option
-              v-for="option in FAILURE_ACTION_OPTIONS.filter((item) => item.value !== 'goto')"
-              :key="option.value"
-              :value="option.value"
-              :label="option.label"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="失败时自动截图" class="full">
-          <div class="row wrap">
-            <el-switch
-              data-test="script-screenshot"
-              :model-value="settings.screenshot_on_fail"
-              size="small"
-              aria-label="失败时是否自动截图"
-              @update:model-value="patchSettings({ screenshot_on_fail: Boolean($event) })"
-            />
-            <span class="hint">节点里单独开启才生效。</span>
-          </div>
-        </el-form-item>
-        <el-form-item class="full">
-          <template #label>
-            每个节点执行后截图
-            <HelpTip :text="eachStepHelp" />
-          </template>
+        <RetryField
+          class="full"
+          mode="script"
+          :value="settings.retry"
+          :test-ids="SCRIPT_RETRY_TEST_IDS"
+          @update:value="patchSettings({ retry: $event })"
+        />
+        <FailurePolicyField
+          class="full"
+          :value="{ action: settings.on_fail }"
+          :default-action="settings.on_fail"
+          @update:value="
+            patchSettings({ on_fail: ($event?.action ?? 'abort') as 'abort' | 'continue' })
+          "
+        />
+        <ScreenshotOnFailField
+          class="full"
+          label="失败时自动截图"
+          hint="节点里单独开启才生效。"
+          test-id="script-screenshot"
+          :value="settings.screenshot_on_fail"
+          @update:value="patchSettings({ screenshot_on_fail: Boolean($event) })"
+        />
+        <ParamField label="每个节点执行后截图" :help="eachStepHelp" full>
           <div class="row wrap">
             <el-switch
               data-test="script-screenshot-each-step"
@@ -311,9 +252,8 @@ function setRetryInterval(value: number | null | undefined): void {
               @update:model-value="patchSettings({ screenshot_each_step: Boolean($event) })"
             />
           </div>
-        </el-form-item>
+        </ParamField>
       </div>
-
     </EditorSection>
 
     <!-- 采集：低频，默认收起 -->
