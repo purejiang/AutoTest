@@ -154,22 +154,14 @@ const needsAssertValue = computed(() => p.value.kind === 'text_contains' || p.va
   <!-- click -->
   <template v-if="type === 'click'">
     <el-form-item>
-      <TargetEditor
-        mode-switch="hidden"
-        :value="p.target as Target"
-        @update:value="setTarget('target', $event)"
-      />
+      <TargetEditor label="目标" required :value="p.target as Target" @update:value="setTarget('target', $event)" />
     </el-form-item>
   </template>
 
   <!-- long_click -->
   <template v-else-if="type === 'long_click'">
     <el-form-item>
-      <TargetEditor
-        mode-switch="hidden"
-        :value="p.target as Target"
-        @update:value="setTarget('target', $event)"
-      />
+      <TargetEditor label="目标" required :value="p.target as Target" @update:value="setTarget('target', $event)" />
     </el-form-item>
     <el-form-item label="长按时长 (ms)">
       <el-input-number
@@ -185,11 +177,11 @@ const needsAssertValue = computed(() => p.value.kind === 'text_contains' || p.va
 
   <!-- swipe / drag -->
   <template v-else-if="type === 'swipe' || type === 'drag'">
-    <el-form-item label="起点（from）" required>
-      <TargetEditor :value="p.from as Target" @update:value="setTarget('from', $event)" />
+    <el-form-item>
+      <TargetEditor label="起点（from）" required :value="p.from as Target" @update:value="setTarget('from', $event)" />
     </el-form-item>
-    <el-form-item label="终点（to）" required>
-      <TargetEditor :value="p.to as Target" @update:value="setTarget('to', $event)" />
+    <el-form-item>
+      <TargetEditor label="终点（to）" required :value="p.to as Target" @update:value="setTarget('to', $event)" />
     </el-form-item>
     <el-form-item label="持续时间 (ms)">
       <el-input-number
@@ -214,9 +206,10 @@ const needsAssertValue = computed(() => p.value.kind === 'text_contains' || p.va
         @update:model-value="patch({ text: $event })"
       />
     </el-form-item>
-    <el-form-item label="定位输入框（可选）">
+    <el-form-item>
       <TargetEditor
         allow-null
+        label="定位输入框（可选）"
         :value="(p.target as Target | null) ?? null"
         @update:value="patch({ target: $event })"
       />
@@ -293,11 +286,7 @@ const needsAssertValue = computed(() => p.value.kind === 'text_contains' || p.va
     </el-form-item>
     <template v-if="p.mode === 'until'">
       <el-form-item>
-        <TargetEditor
-          mode-switch="hidden"
-          :value="p.target as Target"
-          @update:value="setTarget('target', $event)"
-        />
+        <TargetEditor label="等待目标" required :value="p.target as Target" @update:value="setTarget('target', $event)" />
       </el-form-item>
       <div class="row wrap" style="gap: 12px">
         <el-form-item label="状态">
@@ -451,11 +440,7 @@ const needsAssertValue = computed(() => p.value.kind === 'text_contains' || p.va
       </el-select>
     </el-form-item>
     <el-form-item v-if="needsTarget">
-      <TargetEditor
-        mode-switch="hidden"
-        :value="p.target as Target"
-        @update:value="setTarget('target', $event)"
-      />
+      <TargetEditor label="断言目标" required :value="p.target as Target" @update:value="setTarget('target', $event)" />
     </el-form-item>
     <el-form-item v-if="needsAssertValue" :label="p.kind === 'foreground' ? '前台包名' : '包含文本'" required>
       <VariableField

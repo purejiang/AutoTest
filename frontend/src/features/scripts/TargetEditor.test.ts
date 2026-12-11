@@ -57,16 +57,19 @@ describe('TargetEditor source screen', () => {
 })
 
 describe('TargetEditor 定位方式切换', () => {
-  it('默认在行内渲染「元素定位 / 坐标定位」切换', () => {
+  it('允许两种定位方式时，头部右上角渲染「元素定位 / 坐标定位」切换', () => {
     const wrapper = mountEditor({ by: 'text', value: '登录', index: 0 })
-    const tabs = wrapper.findAll('.app-tabs__tab')
+    const head = wrapper.find('.target-head')
+    expect(head.exists()).toBe(true)
+    expect(head.find('.target-head-label').text()).toBe('定位方式')
+    const tabs = head.findAll('.app-tabs__tab')
     expect(tabs.map((tab) => tab.text())).toEqual(['元素定位', '坐标定位'])
     expect(tabs[0]!.classes()).toContain('active')
   })
 
-  it('modeSwitch="hidden" 时不渲染切换（由卡片头负责）', () => {
+  it('自定义 label 与必填星号显示在头部', () => {
     const wrapper = mount(TargetEditor, {
-      props: { value: { by: 'text', value: '登录', index: 0 }, modeSwitch: 'hidden' },
+      props: { value: { by: 'text', value: '登录', index: 0 }, label: '起点（from）', required: true },
       global: {
         stubs: {
           'el-switch': passthrough,
@@ -79,8 +82,8 @@ describe('TargetEditor 定位方式切换', () => {
         },
       },
     })
-    expect(wrapper.find('.app-tabs').exists()).toBe(false)
-    expect(wrapper.find('.app-tabs__tab').exists()).toBe(false)
+    expect(wrapper.find('.target-head-label').text()).toContain('起点（from）')
+    expect(wrapper.find('.target-head .target-required').exists()).toBe(true)
   })
 
   it('切到坐标定位会保留元素定位值并补上坐标', async () => {
@@ -90,7 +93,7 @@ describe('TargetEditor 定位方式切换', () => {
     expect(emitted).toMatchObject({ by: 'point', value: '登录', index: 2, x: 0, y: 0 })
   })
 
-  it('allowPoint=false 时只有元素定位、无切换', () => {
+  it('allowPoint=false 时只有元素定位、无头部与切换', () => {
     const wrapper = mount(TargetEditor, {
       props: { value: { by: 'text', value: '登录', index: 0 }, allowPoint: false },
       global: {
@@ -105,6 +108,8 @@ describe('TargetEditor 定位方式切换', () => {
         },
       },
     })
+    expect(wrapper.find('.target-head').exists()).toBe(false)
     expect(wrapper.find('.app-tabs').exists()).toBe(false)
+    expect(wrapper.find('.target-value').exists()).toBe(true)
   })
 })

@@ -1,12 +1,12 @@
 <script setup lang="ts">
-// 定位编辑器外壳：指定/空 + 定位方式切换（元素 / 坐标）+ 具体定位字段 + 从截图选择。
+// 目标编辑组件（唯一实现）：允许两种定位方式时，右上角显示「元素定位 / 坐标定位」切换；
+// 只允许一种时（执行条件）不渲染头部、只显示元素定位。点击 / 长按 / 手势起终点 /
+// 输入可选目标 / 等待元素 / 断言 / 执行条件全部复用它。
 // 具体字段见 ElementLocator / CoordLocator；定位方式纯逻辑在 lib/target.ts。
-// 单目标卡片的切换按钮由卡片头（NodeForm）渲染时传 mode-switch="hidden"。
 import { Aim } from '@element-plus/icons-vue'
 import { computed, ref } from 'vue'
 
 import TargetPickerDialog from '@/features/devices/TargetPickerDialog.vue'
-import { numberOrNull } from '@/lib/format'
 import { locatorModeOf, withLocatorMode, type LocatorMode } from '@/lib/target'
 import type { Target } from '@/types/api'
 
@@ -18,13 +18,22 @@ const props = withDefaults(
   defineProps<{
     value?: Target | null
     allowNull?: boolean
-    /** 执行条件等只允许元素定位的场景传 false。 */
+    /** 执行条件等只允许元素定位的场景传 false（不渲染切换头部）。 */
     allowPoint?: boolean
     disabled?: boolean
-    /** inline = 本组件行内渲染切换；hidden = 由卡片头渲染（避免重复）。 */
-    modeSwitch?: 'inline' | 'hidden'
+    /** 头部左侧文案；默认「定位方式」。 */
+    label?: string
+    /** 头部显示必填星号。 */
+    required?: boolean
   }>(),
-  { value: null, allowNull: false, allowPoint: true, disabled: false, modeSwitch: 'inline' },
+  {
+    value: null,
+    allowNull: false,
+    allowPoint: true,
+    disabled: false,
+    label: '定位方式',
+    required: false,
+  },
 )
 
 const emit = defineEmits<{ 'update:value': [target: Target | null] }>()
@@ -33,9 +42,6 @@ const enabled = computed(() => !props.allowNull || (props.value !== null && prop
 const target = computed<Target>(() => props.value ?? { by: 'text', value: '', index: 0 })
 const mode = computed<LocatorMode>(() => (props.allowPoint ? locatorModeOf(props.value) : 'element'))
 const isPoint = computed(() => mode.value === 'point')
-const showSwitch = computed(
-  () => props.allowPoint && props.modeSwitch === 'inline' && !props.disabled,
-)
 
 // 非坐标定位必须填值（后端 Target 校验：by=text/resource_id/... requires value），
 // 提前在表单里提示，避免点保存才被拦。
@@ -82,7 +88,20 @@ function toggleEnabled(checked: boolean): void {
 
 <template>
   <div class="target-editor">
+    <div v-if="allowPoint" class="target-head">
+      <span class="target-head-label">
+        {{ label }}<em v-if="required" class="target-required" aria-hidden="true">*</em>
+      </span>
+      <span class="spacer" />
+      <LocatorModeSwitch
+        :model-value="mode"
+        :disabled="disabled"
+        @update:model-value="changeMode"
+      />
+    </div>
+
     <div class="target-row target-editor-row">
+      <span v-if="!allowPoint && required" class="target-required" aria-hidden="true">*</span>
       <el-switch
         v-if="allowNull"
         :model-value="enabled"
@@ -92,12 +111,6 @@ function toggleEnabled(checked: boolean): void {
         active-text="指定"
         inactive-text="空"
         @update:model-value="toggleEnabled(Boolean($event))"
-      />
-      <LocatorModeSwitch
-        v-if="showSwitch"
-        :model-value="mode"
-        :disabled="disabled"
-        @update:model-value="changeMode"
       />
       <template v-if="enabled">
         <CoordLocator v-if="isPoint" :value="target" :disabled="disabled" @update:value="emitTarget" />
@@ -115,6 +128,7 @@ function toggleEnabled(checked: boolean): void {
       </template>
       <span v-else class="hint">未指定目标（可为空）</span>
     </div>
+
     <div v-if="sourceHint" class="hint target-source-hint">{{ sourceHint }}</div>
     <div v-if="emptyValue" class="hint target-empty">
       定位值不能为空：保存会被校验拦截（填上目标值，或把定位方式改成坐标定位）
@@ -141,11 +155,32 @@ function toggleEnabled(checked: boolean): void {
   min-width: 0;
 }
 
+/* 头部：左侧标签（弱化），右侧定位方式切换（主操作）。 */
+.target-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  margin-bottom: 4px;
+}
+
+.target-head-label {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.target-required {
+  margin-left: 2px;
+  color: var(--amber);
+  font-style: normal;
+}
+
 .target-editor-row {
   align-items: center;
 }
 
-/* 行内切换 + 具体定位字段：定位字段占满剩余宽度。 */
+/* 具体定位字段占满剩余宽度（字段自身是 .target-row）。 */
 .target-editor-row > .target-row {
   flex: 1;
   min-width: 0;
@@ -157,11 +192,16 @@ function toggleEnabled(checked: boolean): void {
 
 .target-empty {
   margin-top: 4px;
-  color: var(--el-color-warning);
+  color: var(--amber);
 }
 
 .target-source-hint {
   margin-top: 4px;
-  color: var(--muted);
+  color: var(--muted-2);
+}
+
+.target-rid-hint {
+  margin-top: 4px;
+  color: var(--muted-2);
 }
 </style>
