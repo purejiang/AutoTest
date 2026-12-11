@@ -137,7 +137,7 @@ describe('NodeForm 失败处理', () => {
       { defaultOnFail: 'abort' },
     )
 
-    expect(wrapper.text()).toContain('跳转到节点（高级）')
+    expect(wrapper.text()).toContain('goto（跳转到节点，高级）')
     expect(wrapper.find('[data-test="goto-target"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('重入会重置后续重试计数')
   })
