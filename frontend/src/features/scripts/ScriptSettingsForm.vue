@@ -3,13 +3,13 @@ import { computed, ref } from 'vue'
 
 import { useSettings } from '@/api/settings'
 import type { ScriptData, ScriptSettings } from '@/types/api'
-import { numberOrNull } from '@/lib/format'
 import {
   declaredVariables,
   findUnresolvedReferences,
   findVariableCycle,
 } from '@/lib/scriptVars'
 
+import NumberField from '@/components/NumberField.vue'
 import ParamField from '@/components/ParamField.vue'
 import EditorSection from './EditorSection.vue'
 import FailureFlowNote from './FailureFlowNote.vue'
@@ -174,38 +174,32 @@ function applyVariables(value: Record<string, string>, requiredKeys: string[]): 
       @update:open="open.exec = $event"
     >
       <div class="form-grid form-grid--dense">
-        <el-form-item label="默认节点超时 (ms)">
-          <el-input-number
-            :model-value="settings.default_timeout_ms"
-            :min="100"
-            :max="600000"
-            controls-position="right"
-            style="width: 100%"
-            @update:model-value="patchSettings({ default_timeout_ms: numberOrNull($event) ?? 8000 })"
-          />
-        </el-form-item>
-        <el-form-item label="默认执行前停顿 (ms)">
-          <el-input-number
-            :model-value="settings.default_delay_before_ms"
-            :min="0"
-            :max="600000"
-            :step="100"
-            controls-position="right"
-            style="width: 100%"
-            @update:model-value="patchSettings({ default_delay_before_ms: numberOrNull($event) ?? 0 })"
-          />
-        </el-form-item>
-        <el-form-item label="默认执行后停顿 (ms)">
-          <el-input-number
-            :model-value="settings.default_delay_after_ms"
-            :min="0"
-            :max="600000"
-            :step="100"
-            controls-position="right"
-            style="width: 100%"
-            @update:model-value="patchSettings({ default_delay_after_ms: numberOrNull($event) ?? 0 })"
-          />
-        </el-form-item>
+        <NumberField
+          label="默认节点超时 (ms)"
+          :model-value="settings.default_timeout_ms"
+          :min="100"
+          :max="600000"
+          :empty-value="8000"
+          @update:model-value="patchSettings({ default_timeout_ms: $event ?? 8000 })"
+        />
+        <NumberField
+          label="默认执行前停顿 (ms)"
+          :model-value="settings.default_delay_before_ms"
+          :min="0"
+          :max="600000"
+          :step="100"
+          :empty-value="0"
+          @update:model-value="patchSettings({ default_delay_before_ms: $event ?? 0 })"
+        />
+        <NumberField
+          label="默认执行后停顿 (ms)"
+          :model-value="settings.default_delay_after_ms"
+          :min="0"
+          :max="600000"
+          :step="100"
+          :empty-value="0"
+          @update:model-value="patchSettings({ default_delay_after_ms: $event ?? 0 })"
+        />
       </div>
 
     </EditorSection>

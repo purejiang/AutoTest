@@ -9,6 +9,7 @@ import { describeApiError, validationErrorsOf } from '@/api/client'
 import { useStartRun } from '@/api/runs'
 import { exportScript, useScript, useScripts, useUpdateScript, useValidateScriptData } from '@/api/scripts'
 import { useRootVariables } from '@/api/variables'
+import { useCopy } from '@/composables/useCopy'
 import { provideScriptVariables } from '@/composables/useScriptVariables'
 import {
   collectUsedVariables,
@@ -42,6 +43,7 @@ import {
 } from './nodeDefaults'
 import './scripts.css'
 
+const { copy } = useCopy()
 const route = useRoute()
 const router = useRouter()
 const id = computed(() => String(route.params.id ?? ''))
@@ -485,12 +487,7 @@ function handleEditorCommand(command: string): void {
 }
 
 async function copyScriptId(): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(id.value)
-    ElMessage.success('脚本 ID 已复制')
-  } catch {
-    ElMessage.error('复制失败，请检查浏览器剪贴板权限')
-  }
+  await copy(id.value, '脚本 ID 已复制')
 }
 
 function openRunsTab(): void {

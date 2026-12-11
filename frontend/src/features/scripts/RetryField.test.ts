@@ -34,7 +34,7 @@ const NODE_TEST_IDS = {
 
 function mountField(props: Record<string, unknown>) {
   return mount(RetryField, {
-    props: { testIds: NODE_TEST_IDS, ...props },
+    props: { value: null, testIds: NODE_TEST_IDS, ...props },
     global: {
       stubs: {
         'el-form-item': passthrough,

@@ -260,14 +260,6 @@
   font-weight: 400;
 }
 
-.form-sect--advanced {
-  padding: 0 14px;
-}
-
-.form-sect--advanced .el-collapse {
-  border: 0;
-}
-
 .editor-validation {
   flex: none;
   overflow: hidden;

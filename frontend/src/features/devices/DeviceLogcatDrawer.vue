@@ -9,6 +9,7 @@ import { useSettings } from '@/api/settings'
 import { useLogcatCaptureStatus, useStartLogcatCapture, useStopLogcatCapture, type LogcatStopResult } from '@/api/logcat'
 import { useUiStore } from '@/stores/ui'
 import Notice from '@/components/Notice.vue'
+import { useCopy } from '@/composables/useCopy'
 
 const props = defineProps<{
   serial: string | null
@@ -16,6 +17,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{ close: [] }>()
+const { copy } = useCopy()
 const ui = useUiStore()
 
 const query = useDeviceLogcat(computed(() => props.serial), 200, {
@@ -65,21 +67,11 @@ const savedSize = computed(() => {
 })
 
 async function copyLogs(): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(lines.value.join('\n'))
-    ElMessage.success('logcat 已复制到剪贴板')
-  } catch {
-    ElMessage.error('复制失败（浏览器不允许剪贴板）')
-  }
+  await copy(lines.value.join('\n'), 'logcat 已复制到剪贴板', '复制失败（浏览器不允许剪贴板）')
 }
 
 async function copySavedPath(): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(savedPath.value)
-    ElMessage.success('保存路径已复制')
-  } catch {
-    ElMessage.error('复制失败（浏览器不允许剪贴板）')
-  }
+  await copy(savedPath.value, '保存路径已复制', '复制失败（浏览器不允许剪贴板）')
 }
 
 async function refreshAll(): Promise<void> {

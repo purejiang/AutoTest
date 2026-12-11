@@ -220,13 +220,6 @@ function setWhen(value: StepNode['when']): void {
   width: 100%;
 }
 
-.node-editor-form :deep(.el-form-item__label) {
-  margin-bottom: 4px;
-  color: var(--muted);
-  font-size: 11px;
-  line-height: 1.3;
-}
-
 .node-var-warning {
   margin: 8px 0 0;
 }

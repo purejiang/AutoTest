@@ -11,6 +11,7 @@ import { useUpdateScript } from '@/api/scripts'
 import { formatDateTime, formatRelative, runStatusMeta, sourceMeta } from '@/lib/format'
 import type { Project, Script, ScriptData } from '@/types/api'
 import InlineNoteField from './InlineNoteField.vue'
+import CopyableCode from '@/components/CopyableCode.vue'
 import ProjectChip from '@/components/ProjectChip.vue'
 import SignalIcon from '@/components/SignalIcon.vue'
 import StatusTag from '@/components/StatusTag.vue'
@@ -102,14 +103,6 @@ function openOrigin(): void {
   if (recordingId) emit('open-origin', recordingId)
 }
 
-async function copyScriptId(): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(props.script.id)
-    ElMessage.success('脚本 ID 已复制')
-  } catch {
-    ElMessage.error('复制失败，请检查浏览器剪贴板权限')
-  }
-}
 </script>
 
 <template>
@@ -127,18 +120,12 @@ async function copyScriptId(): Promise<void> {
           <dt>名称</dt>
           <dd class="rail-stack">
             <span class="rail-strong" :title="draft.name || ''">{{ draft.name || '—' }}</span>
-            <span class="rail-idline">
-              <code class="rail-mono" :title="script.id">{{ displayScriptId(script.id) }}</code>
-              <button
-                class="icon-btn rail-copy"
-                type="button"
-                title="复制脚本 ID"
-                aria-label="复制脚本 ID"
-                @click="copyScriptId"
-              >
-                <SignalIcon name="copy" :size="11" />
-              </button>
-            </span>
+            <CopyableCode
+              class="rail-idline"
+              :value="script.id"
+              :display="displayScriptId(script.id)"
+              always-show-button
+            />
           </dd>
         </div>
         <!-- 来源 + 来源录制：共用一个「来源」标题，标签在上、录制 ID 在下 -->
@@ -389,12 +376,6 @@ async function copyScriptId(): Promise<void> {
   font-size: 9.5px;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.rail-idline .rail-copy {
-  flex: none;
-  width: 18px;
-  height: 18px;
 }
 
 .rail-note-row {

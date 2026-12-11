@@ -21,7 +21,7 @@ const optionStub = {
 
 function mountField(props: Record<string, unknown>) {
   return mount(FailurePolicyField, {
-    props,
+    props: { value: null, ...props },
     global: {
       stubs: {
         'el-form-item': passthrough,

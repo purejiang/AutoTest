@@ -1,12 +1,10 @@
 <script setup lang="ts">
 // 节点信息页（中栏）的标题栏：step N: 名称 + 类型/条件/已禁用标记 + 启用开关 + 节点 ID（可复制）。
 // 独立组件，避免 ScriptEditorPage 继续膨胀；启用开关属于节点卡片头，不再放进基本信息字段区。
-import { ElMessage } from 'element-plus'
 import { computed } from 'vue'
 
-import { copyText } from '@/lib/clipboard'
 import type { StepNode } from '@/types/api'
-import SignalIcon from '@/components/SignalIcon.vue'
+import CopyButton from '@/components/CopyButton.vue'
 import StatusTag from '@/components/StatusTag.vue'
 
 import { describeWhen } from './lib/condition'
@@ -24,11 +22,6 @@ const meta = computed(() => NODE_TYPE_META[props.node.type])
 const title = computed(() => String(props.node.name || '').trim() || meta.value.label)
 const stepLabel = computed(() => `step ${props.index + 1}:`)
 
-async function copyNodeId(): Promise<void> {
-  const ok = await copyText(props.node.id)
-  if (ok) ElMessage.success('已复制节点 ID')
-  else ElMessage.error('复制失败，请检查浏览器剪贴板权限')
-}
 </script>
 
 <template>
@@ -45,16 +38,10 @@ async function copyNodeId(): Promise<void> {
         </StatusTag>
         <StatusTag v-if="!node.enabled" class="node-off-tag" tone="gray">已禁用</StatusTag>
       </div>
-      <button
-        type="button"
-        class="node-id"
-        :title="`点击复制节点 ID：${node.id}`"
-        :aria-label="`复制节点 ID ${node.id}`"
-        @click="copyNodeId"
-      >
+      <span class="node-id" :title="`复制节点 ID：${node.id}`">
         <code>{{ node.id }}</code>
-        <SignalIcon name="copy" :size="10" />
-      </button>
+        <CopyButton :value="node.id" title="复制节点 ID" size="sm" class="node-id-copy" />
+      </span>
     </div>
     <el-switch
       class="node-enable-switch"
@@ -140,11 +127,12 @@ async function copyNodeId(): Promise<void> {
   gap: 4px;
   align-self: flex-start;
   max-width: 100%;
-  padding: 0;
-  border: 0;
-  background: transparent;
   color: var(--muted-2);
-  cursor: pointer;
+}
+
+.node-id-copy {
+  width: 18px;
+  height: 18px;
 }
 
 .node-id code {
@@ -153,10 +141,6 @@ async function copyNodeId(): Promise<void> {
   font-size: 10px;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.node-id:hover {
-  color: var(--ink);
 }
 
 .node-enable-switch {

@@ -4,7 +4,7 @@ import { computed } from 'vue'
 import { useProjects } from '@/api/projects'
 import { useScript, useScripts } from '@/api/scripts'
 import type { NodeType, Target } from '@/types/api'
-import { numberOrNull } from '@/lib/format'
+import NumberField from '@/components/NumberField.vue'
 import { collectUsedVariables, parseVariableNames } from '@/lib/scriptVars'
 
 import HelpTip from '@/components/HelpTip.vue'
@@ -135,16 +135,14 @@ const needsAssertValue = computed(() => p.value.kind === 'text_contains' || p.va
     <el-form-item>
       <TargetEditor label="目标" required :value="p.target as Target" @update:value="setTarget('target', $event)" />
     </el-form-item>
-    <el-form-item label="长按时长 (ms)">
-      <el-input-number
-        :model-value="p.duration_ms ?? 800"
-        size="small"
-        :min="100"
-        :max="10000"
-        controls-position="right"
-        @update:model-value="patch({ duration_ms: numberOrNull($event) ?? 800 })"
-      />
-    </el-form-item>
+    <NumberField
+      label="长按时长 (ms)"
+      :model-value="p.duration_ms ?? 800"
+      :min="100"
+      :max="10000"
+      :empty-value="800"
+      @update:model-value="patch({ duration_ms: $event ?? 800 })"
+    />
   </template>
 
   <!-- swipe / drag -->
@@ -155,16 +153,14 @@ const needsAssertValue = computed(() => p.value.kind === 'text_contains' || p.va
     <el-form-item>
       <TargetEditor label="终点（to）" required :value="p.to as Target" @update:value="setTarget('to', $event)" />
     </el-form-item>
-    <el-form-item label="持续时间 (ms)">
-      <el-input-number
-        :model-value="p.duration_ms ?? (type === 'drag' ? 1000 : 300)"
-        size="small"
-        :min="50"
-        :max="10000"
-        controls-position="right"
-        @update:model-value="patch({ duration_ms: numberOrNull($event) ?? (type === 'drag' ? 1000 : 300) })"
-      />
-    </el-form-item>
+    <NumberField
+      label="持续时间 (ms)"
+      :model-value="p.duration_ms ?? (type === 'drag' ? 1000 : 300)"
+      :min="50"
+      :max="10000"
+      :empty-value="type === 'drag' ? 1000 : 300"
+      @update:model-value="patch({ duration_ms: $event ?? (type === 'drag' ? 1000 : 300) })"
+    />
   </template>
 
   <!-- input -->
@@ -227,17 +223,14 @@ const needsAssertValue = computed(() => p.value.kind === 'text_contains' || p.va
         />
       </el-select>
     </el-form-item>
-    <el-form-item label="或 keycode（按键码）">
-      <el-input-number
-        :model-value="p.keycode ?? undefined"
-        size="small"
-        :min="0"
-        placeholder="例如 4（返回键）"
-        controls-position="right"
-        style="width: 220px"
-        @update:model-value="patch({ keycode: numberOrNull($event) ?? undefined, key: undefined })"
-      />
-    </el-form-item>
+    <NumberField
+      label="或 keycode（按键码）"
+      :model-value="p.keycode ?? null"
+      :min="0"
+      width="220px"
+      placeholder="例如 4（返回键）"
+      @update:model-value="patch({ keycode: $event ?? undefined, key: undefined })"
+    />
     <div class="hint">key 与 keycode 二选一，优先 key。</div>
   </template>
 
@@ -276,42 +269,35 @@ const needsAssertValue = computed(() => p.value.kind === 'text_contains' || p.va
             />
           </el-select>
         </el-form-item>
-        <el-form-item>
-          <template #label>
-            等待超时 (ms)
-            <HelpTip text="元素在此时长内未达到目标状态则失败。" />
-          </template>
-          <el-input-number
-            :model-value="p.timeout_ms ?? 5000"
-            size="small"
-            :min="100"
-            :max="600000"
-            controls-position="right"
-            @update:model-value="patch({ timeout_ms: numberOrNull($event) ?? 5000 })"
-          />
-        </el-form-item>
-        <el-form-item label="轮询间隔 (ms)">
-          <el-input-number
-            :model-value="p.interval_ms ?? 350"
-            size="small"
-            :min="50"
-            :max="5000"
-            controls-position="right"
-            @update:model-value="patch({ interval_ms: numberOrNull($event) ?? 350 })"
-          />
-        </el-form-item>
+        <NumberField
+          label="等待超时 (ms)"
+          help="元素在此时长内未达到目标状态则失败。"
+          :model-value="p.timeout_ms ?? 5000"
+          :min="100"
+          :max="600000"
+          :empty-value="5000"
+          @update:model-value="patch({ timeout_ms: $event ?? 5000 })"
+        />
+        <NumberField
+          label="轮询间隔 (ms)"
+          :model-value="p.interval_ms ?? 350"
+          :min="50"
+          :max="5000"
+          :empty-value="350"
+          @update:model-value="patch({ interval_ms: $event ?? 350 })"
+        />
       </div>
     </template>
-    <el-form-item v-else label="等待时长 (ms)" required>
-      <el-input-number
-        :model-value="p.ms ?? 1000"
-        size="small"
-        :min="0"
-        :max="600000"
-        controls-position="right"
-        @update:model-value="patch({ ms: numberOrNull($event) ?? 1000 })"
-      />
-    </el-form-item>
+    <NumberField
+      v-else
+      label="等待时长 (ms)"
+      required
+      :model-value="p.ms ?? 1000"
+      :min="0"
+      :max="600000"
+      :empty-value="1000"
+      @update:model-value="patch({ ms: $event ?? 1000 })"
+    />
   </template>
 
   <!-- app -->
@@ -378,16 +364,14 @@ const needsAssertValue = computed(() => p.value.kind === 'text_contains' || p.va
       />
     </el-form-item>
     <div class="row wrap" style="gap: 12px">
-      <el-form-item label="超时 (ms)">
-        <el-input-number
-          :model-value="p.timeout_ms ?? 10000"
-          size="small"
-          :min="100"
-          :max="600000"
-          controls-position="right"
-          @update:model-value="patch({ timeout_ms: numberOrNull($event) ?? 10000 })"
-        />
-      </el-form-item>
+      <NumberField
+        label="超时 (ms)"
+        :model-value="p.timeout_ms ?? 10000"
+        :min="100"
+        :max="600000"
+        :empty-value="10000"
+        @update:model-value="patch({ timeout_ms: $event ?? 10000 })"
+      />
       <el-form-item label="检查退出码">
         <el-switch
           :model-value="p.check_exit_code !== false"

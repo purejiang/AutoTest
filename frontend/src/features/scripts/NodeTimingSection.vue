@@ -3,10 +3,10 @@
 // 只负责展示与收集改动；超时口径的推导在 lib/timeout.ts（与引擎保持一致）。
 import { computed } from 'vue'
 
-import { formatDuration, numberOrNull } from '@/lib/format'
+import { formatDuration } from '@/lib/format'
 import type { Retry, StepNode } from '@/types/api'
-import HelpTip from '@/components/HelpTip.vue'
 import Notice from '@/components/Notice.vue'
+import NumberField from '@/components/NumberField.vue'
 
 import EditorSection from './EditorSection.vue'
 
@@ -63,46 +63,33 @@ function delayPlaceholder(defaultValue: number): string {
 <template>
   <EditorSection title="超时与停顿" :help="timingHelp">
     <div class="form-grid">
-      <el-form-item>
-        <template #label>
-          节点超时 (ms)
-          <HelpTip :text="timeoutHelp" />
-        </template>
-        <el-input-number
-          data-test="node-timeout"
-          :model-value="node.timeout_ms ?? undefined"
-          :min="100"
-          :max="600000"
-          :placeholder="timeoutPlaceholder"
-          controls-position="right"
-          style="width: 100%"
-          @update:model-value="emit('change', { timeout_ms: numberOrNull($event) })"
-        />
-      </el-form-item>
-      <el-form-item label="执行前停顿 (ms)">
-        <el-input-number
-          data-test="node-delay-before"
-          :model-value="node.delay_before_ms || undefined"
-          :min="0"
-          :max="600000"
-          :placeholder="delayPlaceholder(defaultDelayBeforeMs)"
-          controls-position="right"
-          style="width: 100%"
-          @update:model-value="emit('change', { delay_before_ms: numberOrNull($event) ?? 0 })"
-        />
-      </el-form-item>
-      <el-form-item label="执行后停顿 (ms)">
-        <el-input-number
-          data-test="node-delay-after"
-          :model-value="node.delay_after_ms || undefined"
-          :min="0"
-          :max="600000"
-          :placeholder="delayPlaceholder(defaultDelayAfterMs)"
-          controls-position="right"
-          style="width: 100%"
-          @update:model-value="emit('change', { delay_after_ms: numberOrNull($event) ?? 0 })"
-        />
-      </el-form-item>
+      <NumberField
+        label="节点超时 (ms)"
+        :help="timeoutHelp"
+        :model-value="node.timeout_ms ?? null"
+        :min="100"
+        :max="600000"
+        :placeholder="timeoutPlaceholder"
+        @update:model-value="emit('change', { timeout_ms: $event })"
+      />
+      <NumberField
+        label="执行前停顿 (ms)"
+        :model-value="node.delay_before_ms || null"
+        :min="0"
+        :max="600000"
+        :empty-value="0"
+        :placeholder="delayPlaceholder(defaultDelayBeforeMs)"
+        @update:model-value="emit('change', { delay_before_ms: $event ?? 0 })"
+      />
+      <NumberField
+        label="执行后停顿 (ms)"
+        :model-value="node.delay_after_ms || null"
+        :min="0"
+        :max="600000"
+        :empty-value="0"
+        :placeholder="delayPlaceholder(defaultDelayAfterMs)"
+        @update:model-value="emit('change', { delay_after_ms: $event ?? 0 })"
+      />
     </div>
     <Notice v-if="cut" severity="warning" variant="compact" style="margin-top: 8px">
       节点超时 {{ cut.node }}ms 小于等待超时 + 2s（{{ cut.needed }}ms），等待可能被提前截断；

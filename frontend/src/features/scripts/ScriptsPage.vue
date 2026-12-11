@@ -25,6 +25,7 @@ import {
 } from '@/api/scripts'
 import { RUN_STATUS_OPTIONS, safeParseJson } from '@/lib/format'
 import { notifyBulkDeleteResult } from '@/lib/bulk'
+import { useCopy } from '@/composables/useCopy'
 import { useRunQueueStore } from '@/stores/runQueue'
 import type { Project, Recording, Script, ScriptSort } from '@/types/api'
 import AppTabs from '@/components/AppTabs.vue'
@@ -70,6 +71,7 @@ import './scripts.css'
 type ScriptTab = 'library' | 'runs'
 
 const router = useRouter()
+const { copy } = useCopy()
 const route = useRoute()
 const PAGE_SIZE = 20
 
@@ -463,12 +465,7 @@ function onRowClick(row: Script): void {
 }
 
 async function copyScriptId(scriptId: string): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(scriptId)
-    ElMessage.success('脚本 ID 已复制')
-  } catch {
-    ElMessage.error('复制失败，请检查浏览器剪贴板权限')
-  }
+  await copy(scriptId, '脚本 ID 已复制')
 }
 
 async function handleRowCommand(command: string, script: Script): Promise<void> {

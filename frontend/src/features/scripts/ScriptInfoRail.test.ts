@@ -90,7 +90,7 @@ describe('ScriptInfoRail 脚本信息行', () => {
     expect(nameRow.text()).toContain('dace279f4982…')
     expect(nameRow.find('code').attributes('title')).toBe('dace279f4982438c83927b21ddecbd89')
 
-    await nameRow.find('.rail-copy').trigger('click')
+    await nameRow.find('.copy-btn').trigger('click')
     expect(writeText).toHaveBeenCalledWith('dace279f4982438c83927b21ddecbd89')
   })
 

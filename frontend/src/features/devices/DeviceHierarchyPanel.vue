@@ -2,8 +2,7 @@
 // 设备层级面板：标题/刷新耗时 + 搜索筛选 + SVG 缩略图 + 可折叠树 + 节点信息卡 + 复制选择器 / 原始 XML。
 // - drawer（默认）：控制台右侧抽屉，行为与 v0.3 一致（缩略图 + 底部动作 + 关闭按钮）；
 // - embedded：嵌进「从截图选择」弹窗，去掉缩略图 / 底部动作 / 关闭按钮，搜索 / 筛选 / 树 / 信息卡不变。
-// 与 MirrorOverlay 共用 InspectorTree / selectedKey；只读，不注入输入。
-import { ElMessage } from 'element-plus'
+// 画框/悬停信息由 devices/HierarchyOverlay 与 HierarchyNodeTooltip 渲染（控制台与拾取共用）。
 import { computed, nextTick, ref, watch } from 'vue'
 
 import type { InspectorNode, InspectorTree } from './lib/hierarchy'
@@ -17,6 +16,7 @@ import {
   selectorText,
   shortClass,
 } from './lib/hierarchy'
+import CopyButton from '@/components/CopyButton.vue'
 import SignalIcon from '@/components/SignalIcon.vue'
 import TreeGuides from '@/components/TreeGuides.vue'
 
@@ -179,19 +179,6 @@ function collapseAll(): void {
   collapsedKeys.value = props.tree.flat.filter((item) => hasChildren(item)).map((item) => item.key)
 }
 
-async function copyText(value: string): Promise<void> {
-  if (!value) return
-  try {
-    await navigator.clipboard.writeText(value)
-    ElMessage.success('已复制选择器')
-  } catch {
-    ElMessage.warning('浏览器不允许写剪贴板，请手动选择复制')
-  }
-}
-
-function copyBest(): void {
-  void copyText(bestSelector.value)
-}
 
 // ---------------------------------------------------------------- SVG 缩略图
 
@@ -474,15 +461,12 @@ function rowTitle(item: InspectorNode): string {
       >
         {{ rawOpen ? '隐藏 XML' : '原始 XML' }}
       </button>
-      <button
-        type="button"
-        class="hierarchy-btn hierarchy-btn-primary"
-        :disabled="!selected"
-        :title="bestSelector ? `复制 ${bestSelector}` : '先选择节点'"
-        @click="copyBest"
-      >
-        复制选择器
-      </button>
+      <CopyButton
+        :value="bestSelector"
+        text="复制选择器"
+        title="复制选择器"
+        class="hierarchy-copy"
+      />
     </footer>
   </aside>
 </template>
