@@ -502,6 +502,10 @@ details.missing_sub_scripts 列出引用节点，不创建 Run。
 - `POST /api/scripts/trash/empty` → `{purged, failed:[{id,code,message}]}`；整批永久删除，
   回收站内部互相引用不阻塞；仍被 active 脚本引用 → 跳过并放入 failed。
 - 回收站 JSON 文件是脚本记录 + `_deleted_at` 附加字段；脚本 active 列表/读取永不返回回收站条目。
+- **脚本 id 生成规则**：新建 / 复制 / 导入由服务端分配 **12 位小写十六进制** id（如 `5eed00000001`），
+  生成时对 active 脚本目录与回收站查重（冲突重试，最多 8 次仍冲突 → 500 INTERNAL）；
+  文件名仍是 `<id>.json`，长度收敛但文件名正则不变。恢复（`restore` / `restore-from-run`）与录制转换
+  （`rec_` 前缀）**沿用原 id**；历史 32 位十六进制 id 永久有效、零迁移，无需改名。
 
 ### 7.3 运行（be-runner）
 POST /api/runs {script_id,serial?,variables?,debug?}（占用/录制中→409；必填参数解析后为空 → 422

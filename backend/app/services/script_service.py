@@ -39,6 +39,11 @@ from ..run_status import RUN_RESULT_FILTERS, run_result_bucket, valid_run_result
 MAX_LIMIT = 500
 _SUFFIX = ".json"
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+# 脚本 id 生成规则（契约 §7.2）：新建 / 复制 / 导入 = 12 位小写十六进制，生成时对
+# active 目录与回收站查重；恢复（restore / restore-from-run）与录制转换沿用原 id。
+# 旧 32 位十六进制 id 永久有效，文件名正则 _ID_RE 不变。
+SCRIPT_ID_HEX_LEN = 12
+_SCRIPT_ID_MAX_ATTEMPTS = 8
 # 脚本来源（契约 §2.1）与列表排序键；请求参数不在其中 → INVALID_ARGUMENT。
 SCRIPT_SOURCES: tuple[str, ...] = ("manual", "mirror", "physical", "imported", "restored")
 SCRIPT_SORTS: tuple[str, ...] = ("updated_desc", "updated_asc", "name", "last_run_desc")
@@ -450,7 +455,15 @@ def _normalize_payload(data: Any, *, name: str, notes: str | None = None) -> dic
 
 
 def _new_id() -> str:
-    return uuid.uuid4().hex
+    """分配一个新的脚本 id：12 位小写十六进制，active + 回收站都不冲突才算成功。
+
+    冲突重试最多 8 次；8 次仍冲突说明目录状态异常（或 id 空间被耗尽），抛 INTERNAL 而不是覆盖文件。
+    """
+    for _ in range(_SCRIPT_ID_MAX_ATTEMPTS):
+        candidate = uuid.uuid4().hex[:SCRIPT_ID_HEX_LEN]
+        if not exists(candidate) and not trash_exists(candidate):
+            return candidate
+    raise ApiError("INTERNAL", "failed to allocate a unique script id")
 
 
 # ---------------------------------------------------------------- 查询

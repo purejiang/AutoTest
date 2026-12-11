@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import json
+import re
 
 import tests.test_core_support as support
 from app import db, models
 
 core_client = support.core_client
+
+# 新建 / 复制 / 导入的脚本 id 规则（契约 §7.2）：12 位小写十六进制。
+_NEW_ID_RE = re.compile(r"^[0-9a-f]{12}$")
 
 THREE_STEPS = {
     "schema_version": 1,
@@ -36,7 +40,7 @@ def _create(client, name: str = "登录流程") -> dict:
 
 def test_create_defaults_to_empty_script(core_client) -> None:
     script = _create(core_client)
-    assert len(script["id"]) >= 32
+    assert _NEW_ID_RE.fullmatch(script["id"])
     assert script["name"] == "登录流程"
     assert script["source"] == "manual"
     assert script["origin_recording_id"] is None
@@ -718,3 +722,150 @@ def test_list_scripts_filters_by_origin_recording(core_client) -> None:
     assert paged["items"][0]["id"] in {first["id"], second["id"]}
     assert core_client.get("/api/scripts", params={"origin_recording_id": "none"}).json()["total"] == 0
     assert other["id"] not in {item["id"] for item in body["items"]}
+
+
+# ---------------------------------------------------------------- 脚本 id 生成（契约 §7.2）
+def _fake_uuid(hex_value: str):
+    """构造假 uuid4 返回值：_new_id() 只用 .hex[:SCRIPT_ID_HEX_LEN]。"""
+    import types
+
+    return types.SimpleNamespace(hex=hex_value)
+
+
+def test_new_duplicate_import_script_ids_are_12_hex(core_client) -> None:
+    """新建 / 复制 / 导入（都走 HTTP 接口）的 id 都是 12 位小写十六进制。"""
+    from app.services.script_service import SCRIPT_ID_HEX_LEN
+
+    assert SCRIPT_ID_HEX_LEN == 12
+
+    created = _create(core_client, name="新 id 脚本")
+    duplicate = core_client.post(f"/api/scripts/{created['id']}/duplicate")
+    assert duplicate.status_code == 200, duplicate.text
+    imported = core_client.post(
+        "/api/scripts/import", json={"data": support.empty_script("导入 id 脚本")}
+    )
+    assert imported.status_code == 200, imported.text
+
+    ids = [created["id"], duplicate.json()["id"], imported.json()["id"]]
+    assert all(_NEW_ID_RE.fullmatch(script_id) for script_id in ids)
+    assert len(set(ids)) == 3
+    # 12 位 id 仍是 <id>.json 文件名：详情能正常读回。
+    assert core_client.get(f"/api/scripts/{ids[1]}").status_code == 200
+
+
+def test_new_id_retries_until_unused(core_client, monkeypatch) -> None:
+    """候选 id 与 active 脚本冲突时重试：前两次命中已有 id，第三次才落盘，且不覆盖原文件。"""
+    from app import config
+    from app.services import script_service
+
+    existing = _create(core_client, name="被撞 id 脚本")
+    existing_path = config.scripts_dir() / f"{existing['id']}.json"
+    original_content = existing_path.read_text(encoding="utf-8")
+
+    fresh_id = "c0ffee123456"
+    calls = {"count": 0}
+
+    def fake_uuid4():
+        calls["count"] += 1
+        if calls["count"] <= 2:
+            return _fake_uuid(existing["id"] + "0" * (32 - len(existing["id"])))
+        return _fake_uuid(fresh_id + "0" * (32 - len(fresh_id)))
+
+    monkeypatch.setattr(script_service.uuid, "uuid4", fake_uuid4)
+    created = _create(core_client, name="重试后新脚本")
+
+    assert calls["count"] == 3
+    assert created["id"] == fresh_id
+    assert _NEW_ID_RE.fullmatch(created["id"])
+    # 原脚本文件未被覆盖：内容逐字节一致、详情仍是原名，新脚本是另一个文件。
+    assert existing_path.read_text(encoding="utf-8") == original_content
+    assert core_client.get(f"/api/scripts/{existing['id']}").json()["name"] == "被撞 id 脚本"
+    assert (config.scripts_dir() / f"{fresh_id}.json").exists()
+
+
+def test_new_id_skips_ids_in_trash(core_client, monkeypatch) -> None:
+    """回收站里的 id 也算冲突：候选与已软删除脚本撞 id 时跳过。"""
+    from app import config
+    from app.services import script_service
+
+    trashed = _create(core_client, name="回收站占用 id")
+    assert core_client.delete(f"/api/scripts/{trashed['id']}").status_code == 200
+    assert (config.scripts_dir() / ".trash" / f"{trashed['id']}.json").exists()
+
+    fresh_id = "5eed00000001"
+    calls = {"count": 0}
+
+    def fake_uuid4():
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return _fake_uuid(trashed["id"] + "0" * (32 - len(trashed["id"])))
+        return _fake_uuid(fresh_id + "0" * (32 - len(fresh_id)))
+
+    monkeypatch.setattr(script_service.uuid, "uuid4", fake_uuid4)
+    created = _create(core_client, name="回收站后新脚本")
+
+    assert calls["count"] == 2
+    assert created["id"] == fresh_id
+    # 回收站文件原样保留，没有被新脚本覆盖。
+    assert (config.scripts_dir() / ".trash" / f"{trashed['id']}.json").exists()
+
+
+def test_legacy_32_hex_script_id_still_works(core_client) -> None:
+    """旧版 32 位十六进制 id 永久有效（零迁移）：列表 / 详情 / PUT / sub_script 引用照常。"""
+    from app import config
+
+    legacy_id = "0123456789abcdef0123456789abcdef"
+    stamp = models.now_iso()
+    record = {
+        "id": legacy_id,
+        "name": "旧 id 脚本",
+        "notes": "",
+        "source": "manual",
+        "origin_recording_id": None,
+        "schema_version": 1,
+        "created_at": stamp,
+        "updated_at": stamp,
+        "project_id": None,
+        "enabled": True,
+        "disabled_reason": "",
+        "data": support.empty_script("旧 id 脚本"),
+    }
+    path = config.scripts_dir() / f"{legacy_id}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+
+    listed = core_client.get("/api/scripts")
+    assert listed.status_code == 200, listed.text
+    assert legacy_id in {item["id"] for item in listed.json()["items"]}
+
+    detail = core_client.get(f"/api/scripts/{legacy_id}")
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["name"] == "旧 id 脚本"
+
+    updated = core_client.put(f"/api/scripts/{legacy_id}", json={"name": "旧 id 改名"})
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["id"] == legacy_id
+    assert (config.scripts_dir() / f"{legacy_id}.json").exists()
+
+    # 新脚本（12 位 id）可以正常引用旧 id 子脚本：校验不报缺失，删除被引用时照常 409。
+    parent_data = support.empty_script("引用旧 id 的父脚本")
+    parent_data["steps"] = [
+        {
+            "id": "s1",
+            "name": "调用旧 id 子脚本",
+            "type": "sub_script",
+            "params": {"script_id": legacy_id},
+        }
+    ]
+    parent = core_client.post(
+        "/api/scripts", json={"name": "引用旧 id 的父脚本", "data": parent_data}
+    )
+    assert parent.status_code == 200, parent.text
+    assert _NEW_ID_RE.fullmatch(parent.json()["id"])
+    validated = core_client.post("/api/scripts/validate", json={"data": parent_data})
+    assert validated.status_code == 200
+    assert all(item["code"] != "sub_script_missing" for item in validated.json()["warnings"])
+
+    blocked = core_client.delete(f"/api/scripts/{legacy_id}")
+    assert blocked.status_code == 409, blocked.text
+    assert blocked.json()["error"]["details"]["references"][0]["script_id"] == parent.json()["id"]
