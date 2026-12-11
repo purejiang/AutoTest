@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 控制台左列（v0.3 mockup）：设备列表 + 快捷脚本 + 今日概览。
+// 控制台左列（v0.3 mockup）：今日概览 + 设备列表 + 快捷脚本。
 // 设备切换/连接/刷新/断开由页面处理；本组件只发事件，不自己调路由。
 import dayjs from 'dayjs'
 import { computed } from 'vue'
@@ -109,6 +109,28 @@ const todayTitle = computed(
 
 <template>
   <div class="console-devcol-body">
+    <!-- 今日概览置顶：先看执行结果，再选设备、跑脚本 -->
+    <div class="console-today" :title="todayTitle">
+      <div class="console-today-head">
+        <span>今日</span>
+        <span class="mono">{{ todayRuns.length }} 次运行</span>
+      </div>
+      <div class="console-today-metrics">
+        <div class="console-today-metric">
+          <b>{{ todayRate }}%</b>
+          <span>通过率</span>
+        </div>
+        <div class="console-today-metric">
+          <b>{{ formatDuration(todayDuration) }}</b>
+          <span>总耗时</span>
+        </div>
+        <div class="console-today-metric" :class="{ danger: todayFailed > 0 }">
+          <b>{{ todayFailed }}</b>
+          <span>失败</span>
+        </div>
+      </div>
+    </div>
+
     <div class="console-pane-head">
       <span class="title">设备</span>
       <span class="spacer" />
@@ -218,27 +240,6 @@ const todayTitle = computed(
         全部脚本
         <SignalIcon name="chev-right" :size="13" />
       </button>
-    </div>
-
-    <div class="console-today" :title="todayTitle">
-      <div class="console-today-head">
-        <span>今日</span>
-        <span class="mono">{{ todayRuns.length }} 次运行</span>
-      </div>
-      <div class="console-today-metrics">
-        <div class="console-today-metric">
-          <b>{{ todayRate }}%</b>
-          <span>通过率</span>
-        </div>
-        <div class="console-today-metric">
-          <b>{{ formatDuration(todayDuration) }}</b>
-          <span>总耗时</span>
-        </div>
-        <div class="console-today-metric" :class="{ danger: todayFailed > 0 }">
-          <b>{{ todayFailed }}</b>
-          <span>失败</span>
-        </div>
-      </div>
     </div>
   </div>
 </template>

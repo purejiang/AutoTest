@@ -109,6 +109,17 @@ describe('DeviceColumn', () => {
     expect(wrapper.text()).toContain('1')
   })
 
+  it('puts today overview above devices and quick scripts', () => {
+    const wrapper = mountColumn()
+    const children = Array.from(wrapper.find('.console-devcol-body').element.children)
+    const classes = children.map((child) => child.className)
+    expect(classes[0]).toContain('console-today')
+    expect(classes[1]).toContain('console-pane-head')
+    expect(classes[2]).toContain('console-devlist')
+    expect(classes[3]).toContain('console-quick-head')
+    expect(classes[4]).toContain('console-quick')
+  })
+
   it('emits select only when the device changes', async () => {
     const wrapper = mountColumn()
     const rows = wrapper.findAll('.console-device')

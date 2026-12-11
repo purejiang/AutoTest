@@ -254,9 +254,12 @@
 /* 快捷脚本 */
 .console-quick {
   display: flex;
+  flex: 0 1 auto;
   flex-direction: column;
   gap: 1px;
+  min-height: 0;
   padding: 6px;
+  overflow-y: auto;
 }
 
 .console-quick-row {
@@ -348,11 +351,11 @@
   margin-left: auto;
 }
 
-/* 今日概览 */
+/* 今日概览（DeviceColumn 顶部） */
 .console-today {
-  margin-top: auto;
+  flex: none;
   padding: 12px 14px;
-  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
 }
 
 .console-today-head {
@@ -1231,7 +1234,7 @@
 }
 
 .console-devcol-body .console-devlist {
-  /* 不靠 flex-grow 抢空间：今日概览用 margin-top:auto 贴底，设备多时列表自己收缩滚动。 */
+  /* 今日概览固定在顶部；设备列表按内容收缩并自己滚动，脚本多时快捷脚本区也能滚。 */
   flex: 0 1 auto;
   min-height: 0;
 }
@@ -1516,7 +1519,7 @@
   opacity: 1;
 }
 
-/* 今日概览（DeviceColumn 底部） */
+/* 今日概览（DeviceColumn 顶部） */
 .console-today .console-today-head .mono {
   font-family: var(--mono);
   font-size: 9.5px;

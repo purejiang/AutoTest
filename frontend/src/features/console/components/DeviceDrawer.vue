@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// ≤1080 窄窗设备抽屉：复用左列 DeviceColumn（设备/快捷脚本/今日），
+// ≤1080 窄窗设备抽屉：复用左列 DeviceColumn（今日/设备/快捷脚本），
 // 由镜像头「设备」按钮打开；el-drawer 自带 Esc 关闭与遮罩，关闭后由父级归还焦点。
 import type { Device, Script } from '@/types/api'
 
