@@ -464,7 +464,8 @@ function rowTitle(item: InspectorNode): string {
       <CopyButton
         :value="bestSelector"
         text="复制选择器"
-        title="复制选择器"
+        :title="bestSelector ? '复制选择器' : '先选择节点'"
+        :disabled="!bestSelector"
         class="hierarchy-copy"
       />
     </footer>

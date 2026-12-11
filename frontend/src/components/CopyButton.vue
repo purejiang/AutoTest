@@ -17,8 +17,10 @@ const props = withDefaults(
     text?: string
     /** 紧凑尺寸（密集列表/表格行内）。 */
     size?: 'sm'
+    /** 没有可复制的值时置灰（如未选中节点）。 */
+    disabled?: boolean
   }>(),
-  { title: '复制', ariaLabel: '', text: '', size: undefined },
+  { title: '复制', ariaLabel: '', text: '', size: undefined, disabled: false },
 )
 
 const { copy } = useCopy()
@@ -27,6 +29,7 @@ const { copy } = useCopy()
 const label = computed(() => props.ariaLabel || props.title)
 
 function onClick(): void {
+  if (props.disabled) return
   void copy(props.value)
 }
 </script>
@@ -38,6 +41,7 @@ function onClick(): void {
     :class="{ 'copy-btn--text': text, 'copy-btn--sm': size === 'sm' }"
     :title="title"
     :aria-label="label"
+    :disabled="disabled"
     @click="onClick"
   >
     <SignalIcon name="copy" :size="11" />
@@ -61,6 +65,11 @@ function onClick(): void {
 .copy-btn:focus-visible {
   outline: none;
   box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.copy-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
 }
 
 .copy-btn--text {

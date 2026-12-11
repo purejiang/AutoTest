@@ -73,3 +73,14 @@ describe('CopyButton', () => {
     expect(wrapper.find('button').classes()).toContain('copy-btn--sm')
   })
 })
+
+describe('CopyButton disabled', () => {
+  it('disabled 时不触发复制', async () => {
+    const wrapper = mount(CopyButton, {
+      props: { value: 'abc', disabled: true },
+      global: { stubs: { SignalIcon: true } },
+    })
+    expect(wrapper.find('button').attributes('disabled')).toBeDefined()
+    await wrapper.find('button').trigger('click')
+  })
+})

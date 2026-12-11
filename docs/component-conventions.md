@@ -6,7 +6,9 @@
 ## 1. 目录与边界
 
 - `components/`：跨 feature 的通用视觉组件。当前：`AppTabs`、`EmptyState`、`PageHead`、`StatusTag`、
-  `Notice`（状态/警告）、`HelpTip`（标题旁长说明）、`VariableField`、`VariablePickerButton`。
+  `Notice`（状态/警告）、`HelpTip`（标题旁长说明）、`VariableField`、`VariablePickerButton`、
+  `ParamField`（标签 + HelpTip + 必填 + 一行 hint 的字段布局原语）、`NumberField`（数字字段，清空回退 `emptyValue`）、
+  `CopyButton` / `CopyableCode`（复制交互，配合 `composables/useCopy`）。
   新增前先确认已有组件是否可扩展，不要复制一份。
 - `composables/`：跨 feature 的通用状态/浏览器能力（`useTheme`、`usePersistentFlag`、
   `useScriptVariables`）。域名相关逻辑放 `features/<域>/composables/`。
@@ -50,11 +52,18 @@
   拆分只搬代码，不改行为，保留对外 props/emits/`defineExpose`。
 - 脚本编辑器「节点信息页」的分工：卡片头用 `NodePaneHead`（`step N: 名称` + 类型/条件标记 + 启停开关 +
   可复制节点 ID）；一行式备注用 `InlineNoteField`（空显示「暂无～」，悬停出编辑按钮，Enter 提交 / Esc 还原）；
-  定位方式用 `LocatorModeSwitch` + `ElementLocator` / `CoordLocator`，纯逻辑在 `lib/target.ts`；
-  单主目标卡片的切换按钮由卡片头渲染，`ParamsEditor` 里的 `TargetEditor` 传 `mode-switch="hidden"`；
-  手势起点终点、输入的可选目标在字段行内切换。
-- 设备层级只有一套实现：`DeviceHierarchyPanel` 的 `variant="drawer"` 用于控制台抽屉，
-  `variant="embedded"` 用于「从截图选择」右栏（隐藏缩略图 / 底部动作 / 关闭按钮），不要再复制第二套层级树。
+  分区壳用 `EditorSection`（标题 / HelpTip / 计数 / 折叠 / actions），节点表单与脚本设置抽屉共用。
+- **目标编辑只有一个组件**：`TargetEditor` 自包含「元素定位 / 坐标定位」切换（允许两种时在目标块右上角，
+  只有一种时（执行条件）不渲染切换）+ 具体定位字段 + 从截图选择。禁止在卡片头或外层再渲染一份切换；
+  手势起点/终点、输入可选目标也都用它，标签/必填由 `label` / `required` 传入。
+- **失败处理字段**：`RetryField` / `FailurePolicyField` / `ScreenshotOnFailField` / `FailureFlowNote` 在
+  节点表单与脚本设置里共用；节点用 `mode="node"`（继承/恢复），脚本默认用 `mode="script"`。
+- **层级只有一套实现**：`DeviceHierarchyPanel`（`variant="drawer"` 控制台抽屉 / `"embedded"` 拾取右栏）
+  + `HierarchyOverlay`（画框 / 标签 / 十字线）+ `HierarchyNodeTooltip`（悬停信息卡）；
+  控制台镜像与「从截图选择」都走这一套，不要再复制第二套画框或层级树。
+- **信息层级**：每行只突出一个主值（12–13px `--ink`）；次值 11.5px `--ink-2`；标签/说明/元信息弱化
+  （11px `--muted`，ID/序号/计数 10px mono `--muted-2`）。说明只留一行，长解释进 HelpTip；
+  状态标签只用于「改变行为的状态」（继承/自定义/已禁用），纯信息用弱化文本，避免彩色噪音。
 - 同一面板的多个子页共用一个 `*.css`（如 `features/console/manual-panel.css`、
   `features/settings/settings.css`），通用类名收在面板根类作用域内，避免全局污染。
 - 子页需要的后端数据由子页自己 `useXxx()`（同一 query key 自动复用缓存），不要为取数层层传 props。

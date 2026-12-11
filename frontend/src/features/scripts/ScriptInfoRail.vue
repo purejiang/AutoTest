@@ -370,12 +370,9 @@ function openOrigin(): void {
   max-width: 100%;
 }
 
-.rail-idline .rail-mono {
-  overflow: hidden;
+.rail-idline :deep(.copyable-code-text) {
   color: var(--muted-2);
   font-size: 9.5px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .rail-note-row {
