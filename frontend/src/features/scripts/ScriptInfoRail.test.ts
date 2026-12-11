@@ -86,7 +86,9 @@ describe('ScriptInfoRail 脚本信息行', () => {
     const nameRow = rows[0]!
     expect(nameRow.find('dt').text()).toBe('名称')
     expect(nameRow.text()).toContain('K5全流程')
-    expect(nameRow.text()).toContain('dace279f4982438c83927b21ddecbd89')
+    // 旧 32 位 id 在窄栏里截断显示，完整值放 title 与复制。
+    expect(nameRow.text()).toContain('dace279f4982…')
+    expect(nameRow.find('code').attributes('title')).toBe('dace279f4982438c83927b21ddecbd89')
 
     await nameRow.find('.rail-copy').trigger('click')
     expect(writeText).toHaveBeenCalledWith('dace279f4982438c83927b21ddecbd89')

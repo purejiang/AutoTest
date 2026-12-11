@@ -6,6 +6,7 @@ import {
   averageDurationsByScript,
   averageStepCount,
   countRunsToday,
+  displayScriptId,
   facetResultCounts,
   facetSourceCounts,
   findSubScriptReferenceHint,
@@ -183,5 +184,13 @@ describe('子脚本联动提示', () => {
     const child = makeScript({ id: 'child', name: '清空购物车' })
     expect(findSubScriptReferenceHint([parent, child])).toContain('「下单主流程」引用了子脚本「清空购物车」')
     expect(findSubScriptReferenceHint([child])).toBeNull()
+  })
+})
+
+describe('displayScriptId', () => {
+  it('新 12 位 id 原样显示，旧 32 位 id 截断', () => {
+    expect(displayScriptId('5eed00000001')).toBe('5eed00000001')
+    expect(displayScriptId('dace279f4982438c83927b21ddecbd89')).toBe('dace279f4982…')
+    expect(displayScriptId('rec_7adedbb74536')).toBe('rec_7adedbb74536')
   })
 })

@@ -160,7 +160,7 @@ export interface WaitParams {
   interval_ms?: number
 }
 export interface AppParams {
-  action: 'launch' | 'stop' | 'clear' | 'restart'
+  action: 'launch' | 'stop' | 'clear' | 'restart' | 'grant'
   package?: string | null
   activity?: string | null
 }

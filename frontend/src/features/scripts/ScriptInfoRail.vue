@@ -15,7 +15,7 @@ import ProjectChip from '@/components/ProjectChip.vue'
 import SignalIcon from '@/components/SignalIcon.vue'
 import StatusTag from '@/components/StatusTag.vue'
 
-import { formatRunTimestamp, scriptMetaCounts } from './lib/scriptList'
+import { displayScriptId, formatRunTimestamp, scriptMetaCounts } from './lib/scriptList'
 import { disabledHint, effectiveProjectId, UNASSIGNED_LABEL } from './lib/projects'
 
 const props = defineProps<{
@@ -128,7 +128,7 @@ async function copyScriptId(): Promise<void> {
           <dd class="rail-stack">
             <span class="rail-strong" :title="draft.name || ''">{{ draft.name || '—' }}</span>
             <span class="rail-idline">
-              <code class="rail-mono" :title="script.id">{{ script.id }}</code>
+              <code class="rail-mono" :title="script.id">{{ displayScriptId(script.id) }}</code>
               <button
                 class="icon-btn rail-copy"
                 type="button"

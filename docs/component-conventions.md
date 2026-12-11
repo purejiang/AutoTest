@@ -38,6 +38,9 @@
 - 命令面板：`components/CommandPalette.vue` + `commandPalette.ts`（纯逻辑）。⌘K/Ctrl+K 是唯一入口；
   动作用 `{ kind: 'navigate' | 'theme' }` 描述，命令里不直接写路由调用。
 - 10px 字号只允许出现在等宽元信息（状态栏、导航标签、type tag）；正文保持 11–13px。
+- 中英文共存标签统一 `英文（中文）`（全角括号、括号前后不留空格），用 `lib/labels.ts` 的
+  `bilingual()` 生成；英文在前（枚举值 / 选项值），中文括注在后。禁止 `启动 launch`、`visible · 可见`
+  这类空格或分隔符混排。
 - 深色是主值：新增颜色先加到 `tokens.css` 的 `html.dark`，再补 `:root` 浅色镜像；禁止在组件里写
   `html.dark .xxx` 补丁（镜像台/日志等始终深色的区域除外，需注释说明）。
 
@@ -45,6 +48,13 @@
 
 - 单文件超过 ~400 行（template + script + style）时，优先按「职责」拆子组件或 composable；
   拆分只搬代码，不改行为，保留对外 props/emits/`defineExpose`。
+- 脚本编辑器「节点信息页」的分工：卡片头用 `NodePaneHead`（`step N: 名称` + 类型/条件标记 + 启停开关 +
+  可复制节点 ID）；一行式备注用 `InlineNoteField`（空显示「暂无～」，悬停出编辑按钮，Enter 提交 / Esc 还原）；
+  定位方式用 `LocatorModeSwitch` + `ElementLocator` / `CoordLocator`，纯逻辑在 `lib/target.ts`；
+  单主目标卡片的切换按钮由卡片头渲染，`ParamsEditor` 里的 `TargetEditor` 传 `mode-switch="hidden"`；
+  手势起点终点、输入的可选目标在字段行内切换。
+- 设备层级只有一套实现：`DeviceHierarchyPanel` 的 `variant="drawer"` 用于控制台抽屉，
+  `variant="embedded"` 用于「从截图选择」右栏（隐藏缩略图 / 底部动作 / 关闭按钮），不要再复制第二套层级树。
 - 同一面板的多个子页共用一个 `*.css`（如 `features/console/manual-panel.css`、
   `features/settings/settings.css`），通用类名收在面板根类作用域内，避免全局污染。
 - 子页需要的后端数据由子页自己 `useXxx()`（同一 query key 自动复用缓存），不要为取数层层传 props。

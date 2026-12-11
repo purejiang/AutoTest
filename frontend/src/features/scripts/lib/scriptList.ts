@@ -88,6 +88,12 @@ export function scriptMetaCounts(script: ScriptMetaSource): ScriptMetaCounts {
 }
 
 /** 列表行副标题：`24 步 · 3 变量 · 子脚本 1`；无变量时写「无变量」。 */
+/** 脚本 ID 展示：新 id（12 位）原样显示；旧 32 位 id 截断，完整值放 title / 复制。 */
+export function displayScriptId(id: string, maxLength = 16): string {
+  const value = String(id ?? '')
+  return value.length > maxLength ? `${value.slice(0, 12)}…` : value
+}
+
 export function scriptMetaText(script: ScriptMetaSource): string {
   const { steps, variables, subScripts } = scriptMetaCounts(script)
   const parts = [`${steps} 步`, variables > 0 ? `${variables} 变量` : '无变量']
