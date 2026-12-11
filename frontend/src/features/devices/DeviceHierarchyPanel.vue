@@ -1,6 +1,7 @@
 <script setup lang="ts">
-// 镜像卡片内的层级结构抽屉（v0.3.0 设计稿）：
-// 标题/刷新耗时 + 搜索筛选 + SVG 缩略图 + 可折叠树 + 节点信息卡 + 复制选择器 / 原始 XML。
+// 设备层级面板：标题/刷新耗时 + 搜索筛选 + SVG 缩略图 + 可折叠树 + 节点信息卡 + 复制选择器 / 原始 XML。
+// - drawer（默认）：控制台右侧抽屉，行为与 v0.3 一致（缩略图 + 底部动作 + 关闭按钮）；
+// - embedded：嵌进「从截图选择」弹窗，去掉缩略图 / 底部动作 / 关闭按钮，搜索 / 筛选 / 树 / 信息卡不变。
 // 与 MirrorOverlay 共用 InspectorTree / selectedKey；只读，不注入输入。
 import { ElMessage } from 'element-plus'
 import { computed, nextTick, ref, watch } from 'vue'
@@ -22,6 +23,8 @@ import TreeGuides from '@/components/TreeGuides.vue'
 const props = withDefaults(
   defineProps<{
     tree: InspectorTree
+    /** drawer = 控制台抽屉（默认）；embedded = 拾取弹窗内嵌（无缩略图/底部动作/关闭按钮）。 */
+    variant?: 'drawer' | 'embedded'
     selectedKey?: string | null
     hoveredKey?: string | null
     depth?: number
@@ -33,6 +36,7 @@ const props = withDefaults(
     elapsedMs?: number | null
   }>(),
   {
+    variant: 'drawer',
     selectedKey: null,
     hoveredKey: null,
     depth: Number.POSITIVE_INFINITY,
@@ -305,12 +309,19 @@ function rowTitle(item: InspectorNode): string {
       >
         <SignalIcon name="refresh" :size="14" :class="{ 'is-spinning': props.loading }" />
       </button>
-      <button type="button" class="hierarchy-icon-btn" title="关闭层级" aria-label="关闭层级" @click="emit('close')">
+      <button
+        v-if="variant === 'drawer'"
+        type="button"
+        class="hierarchy-icon-btn"
+        title="关闭层级"
+        aria-label="关闭层级"
+        @click="emit('close')"
+      >
         <SignalIcon name="x" :size="14" />
       </button>
     </header>
 
-    <div v-if="miniViewBox" class="hierarchy-mini" aria-hidden="true">
+    <div v-if="variant === 'drawer' && miniViewBox" class="hierarchy-mini" aria-hidden="true">
       <svg :viewBox="miniViewBox" preserveAspectRatio="xMidYMid meet">
         <rect
           v-for="box in miniBoxes"
@@ -451,9 +462,9 @@ function rowTitle(item: InspectorNode): string {
     </div>
     <div v-else class="hierarchy-empty-detail">选择树节点查看属性</div>
 
-    <pre v-if="rawOpen && props.rawXml" class="hierarchy-raw">{{ props.rawXml }}</pre>
+    <pre v-if="variant === 'drawer' && rawOpen && props.rawXml" class="hierarchy-raw">{{ props.rawXml }}</pre>
 
-    <footer class="hierarchy-foot">
+    <footer v-if="variant === 'drawer'" class="hierarchy-foot">
       <button
         v-if="props.rawXml"
         type="button"

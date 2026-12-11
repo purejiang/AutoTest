@@ -61,6 +61,17 @@ function mountPanel(selectedKey: string | null = '0-0-0') {
   })
 }
 
+function mountEmbedded(selectedKey: string | null = null) {
+  return mount(DeviceHierarchyPanel, {
+    props: { tree, variant: 'embedded' as const, selectedKey, rawXml: '<hierarchy />', elapsedMs: 420 },
+    global: {
+      stubs: {
+        'el-popover': popoverStub,
+      },
+    },
+  })
+}
+
 describe('DeviceHierarchyPanel', () => {
   it('renders header, tree rows, elapsed meta and node info card', () => {
     const wrapper = mountPanel()
@@ -130,5 +141,40 @@ describe('DeviceHierarchyPanel', () => {
     } finally {
       Element.prototype.scrollIntoView = original
     }
+  })
+})
+
+describe('DeviceHierarchyPanel embedded 变体', () => {
+  it('隐藏缩略图 / 底部动作 / 关闭按钮，标题、耗时与刷新保留', () => {
+    const wrapper = mountEmbedded()
+    expect(wrapper.find('.hierarchy-head').text()).toContain('设备层级')
+    expect(wrapper.find('.hierarchy-meta').text()).toBe('0.42s')
+    expect(wrapper.find('.hierarchy-mini').exists()).toBe(false)
+    expect(wrapper.find('.hierarchy-foot').exists()).toBe(false)
+    expect(wrapper.find('button[title="关闭层级"]').exists()).toBe(false)
+    expect(wrapper.find('button[title="刷新层级"]').exists()).toBe(true)
+    // embedded 没有关闭入口，也不会发 close。
+    expect(wrapper.emitted('close')).toBeUndefined()
+  })
+
+  it('搜索、筛选与选中仍工作，信息卡与 drawer 一致', async () => {
+    const wrapper = mountEmbedded()
+    expect(wrapper.findAll('.hierarchy-row')).toHaveLength(3)
+
+    await wrapper.find('.hierarchy-search input').setValue('登录')
+    expect(wrapper.findAll('.hierarchy-row')).toHaveLength(1)
+
+    await wrapper.find('.hierarchy-row').trigger('click')
+    expect(wrapper.emitted('update:selectedKey')?.[0]).toEqual(['0-0-0'])
+
+    await wrapper.setProps({ selectedKey: '0-0-0' })
+    expect(wrapper.find('.hierarchy-info').text()).toContain('android.widget.Button')
+    expect(wrapper.find('.hierarchy-info').text()).toContain('登录')
+  })
+
+  it('embedded 下刷新仍可用', async () => {
+    const wrapper = mountEmbedded()
+    await wrapper.find('button[title="刷新层级"]').trigger('click')
+    expect(wrapper.emitted('refresh')).toHaveLength(1)
   })
 })
