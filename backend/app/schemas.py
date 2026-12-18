@@ -235,6 +235,58 @@ class OnFail(StrictModel):
         return self
 
 
+# ---------------------------------------------------------------- 运行边界（v0.4.3）
+class BoundaryClickTarget(StrictModel):
+    """边界规则关闭动作的点击目标：只允许 text/resource_id/content_desc，index 必须为 0。"""
+
+    by: Literal["text", "resource_id", "content_desc"]
+    value: str = Field(min_length=1)
+    index: int = Field(default=0, ge=0)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_resource_id(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            data = dict(data)
+            if data.get("by") == "resource_id" and isinstance(data.get("value"), str):
+                data["value"] = canonical_resource_id(data["value"])
+        return data
+
+    @model_validator(mode="after")
+    def _check_index(self) -> BoundaryClickTarget:
+        if self.index != 0:
+            raise ValueError("boundary click target requires index=0")
+        return self
+
+
+class BoundaryClickDismiss(StrictModel):
+    type: Literal["click"]
+    target: BoundaryClickTarget
+
+
+class BoundaryKeyDismiss(StrictModel):
+    type: Literal["key"]
+    key: Literal["back"]
+
+
+BoundaryDismiss = Annotated[BoundaryClickDismiss | BoundaryKeyDismiss, Field(discriminator="type")]
+
+
+class BoundaryRule(StrictModel):
+    id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    when_package: list[str] = Field(min_length=1, max_length=20)
+    when_text_any: list[str] = Field(default_factory=list, max_length=20)
+    dismiss: BoundaryDismiss
+    max_per_run: int = Field(default=1, ge=1, le=20)
+
+
+class BoundarySettings(StrictModel):
+    mode: Literal["off", "strict", "auto"] = "off"
+    allowed_packages: list[str] = Field(default_factory=list, max_length=50)
+    max_handled_per_run: int = Field(default=10, ge=1, le=100)
+    rules: list[BoundaryRule] = Field(default_factory=list, max_length=50)
+
+
 # ---------------------------------------------------------------- 12 类 params
 KeyName = Literal[
     "back",
@@ -496,6 +548,13 @@ class ScriptSettings(LooseModel):
     screenshot_each_step: bool = False
     # 新建节点默认重跑安全性：只作为新节点初值，不参与运行时继承。
     default_rerun_safety: Literal["safe", "destructive", "stateful"] = "safe"
+    # 运行边界（v0.4.3）：缺省/ null 等价于 mode="off"；旧脚本解析结果不变。
+    boundary: BoundarySettings = Field(default_factory=BoundarySettings)
+
+    @field_validator("boundary", mode="before")
+    @classmethod
+    def _default_boundary(cls, value: Any) -> Any:
+        return {} if value is None else value
 
 
 class ScriptDefaults(LooseModel):
@@ -694,7 +753,108 @@ def validate_script(
                     "message": f"子脚本已禁用（运行前需先启用或改指向）: {sid}",
                 }
             )
+    boundary_errors, boundary_warnings = _validate_boundary_settings(script.settings.boundary)
+    errors.extend(boundary_errors)
+    warnings.extend(boundary_warnings)
     return {"valid": not errors, "errors": errors, "warnings": warnings, "script": script}
+
+
+def _validate_boundary_settings(boundary: BoundarySettings) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """运行边界语义校验：包名/规则列表空白与重复、应用内规则文本、strict 忽略规则 warning。"""
+    errors: list[dict[str, Any]] = []
+    warnings: list[dict[str, Any]] = []
+    mode = str(boundary.mode)
+
+    def add_error(path: str, code: str, message: str) -> None:
+        errors.append({"path": path, "code": code, "message": message})
+
+    allowed: set[str] = set()
+    for index, raw in enumerate(boundary.allowed_packages):
+        package = str(raw)
+        if not package.strip() or package != package.strip():
+            add_error(
+                f"settings.boundary.allowed_packages[{index}]",
+                "boundary_invalid_package",
+                f"允许包名不能为空或含首尾空白：{raw!r}",
+            )
+            continue
+        if package in allowed:
+            add_error(
+                f"settings.boundary.allowed_packages[{index}]",
+                "boundary_duplicate_package",
+                f"允许包名重复：{package}",
+            )
+            continue
+        allowed.add(package)
+
+    if mode != "off" and not boundary.allowed_packages:
+        add_error(
+            "settings.boundary.allowed_packages",
+            "boundary_allowed_packages_required",
+            "mode 不是 off 时 allowed_packages 不能为空",
+        )
+
+    seen_ids: set[str] = set()
+    for index, rule in enumerate(boundary.rules):
+        prefix = f"settings.boundary.rules[{index}]"
+        if rule.id in seen_ids:
+            add_error(f"{prefix}.id", "boundary_duplicate_rule_id", f"边界规则 id 重复：{rule.id}")
+        seen_ids.add(rule.id)
+
+        packages: set[str] = set()
+        for pkg_index, raw in enumerate(rule.when_package):
+            package = str(raw)
+            if not package.strip() or package != package.strip():
+                add_error(
+                    f"{prefix}.when_package[{pkg_index}]",
+                    "boundary_invalid_package",
+                    f"规则 {rule.id} 的 when_package 不能为空或含首尾空白：{raw!r}",
+                )
+                continue
+            if package in packages:
+                add_error(
+                    f"{prefix}.when_package[{pkg_index}]",
+                    "boundary_duplicate_package",
+                    f"规则 {rule.id} 的 when_package 重复：{package}",
+                )
+                continue
+            packages.add(package)
+
+        texts: set[str] = set()
+        for text_index, raw in enumerate(rule.when_text_any):
+            text = str(raw)
+            if not text.strip():
+                add_error(
+                    f"{prefix}.when_text_any[{text_index}]",
+                    "boundary_invalid_text",
+                    f"规则 {rule.id} 的 when_text_any 不能为空字符串",
+                )
+                continue
+            if text in texts:
+                add_error(
+                    f"{prefix}.when_text_any[{text_index}]",
+                    "boundary_duplicate_text",
+                    f"规则 {rule.id} 的 when_text_any 重复：{text}",
+                )
+                continue
+            texts.add(text)
+
+        if packages & allowed and not rule.when_text_any:
+            add_error(
+                f"{prefix}.when_text_any",
+                "boundary_in_app_text_required",
+                f"应用内规则 {rule.id}（when_package 含允许包）必须配置 when_text_any，避免在正常页面上误关闭",
+            )
+
+    if mode == "strict" and boundary.rules:
+        warnings.append(
+            {
+                "path": "settings.boundary.rules",
+                "code": "boundary_rules_ignored",
+                "message": "strict 模式只检查前台包名，配置的 rules 不会生效",
+            }
+        )
+    return errors, warnings
 
 
 def parse_script(data: Any) -> ScriptData:

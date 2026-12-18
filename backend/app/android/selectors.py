@@ -295,13 +295,15 @@ def resolve_target(
     timeout_ms: int = 0,
     poll_interval_ms: int = 350,
     should_abort: AbortFn = None,
+    on_poll: Callable[[], None] | None = None,
 ) -> ResolvedTarget:
     """定位目标到坐标。
 
     - ``by=point``：立即返回 ``ResolvedTarget(x, y, None, [x,y,x,y])``；
     - 元素定位：轮询 dump 至 ``timeout_ms``（0 = 只查一次），坐标取 bounds 中心；
     - ``should_abort()`` 为真 -> ``TargetNotFound("aborted")``；
-    - 超时 / 一直无命中 -> ``TargetNotFound``（消息含目标描述，可直接给用户看）。
+    - 超时 / 一直无命中 -> ``TargetNotFound``（消息含目标描述，可直接给用户看）；
+    - ``on_poll``：每轮迭代调用一次（v0.4.3 边界节拍）；回调异常原样向上传播。
     """
     by = str(_field(target, "by", "") or "")
     if by == "point":
@@ -317,6 +319,8 @@ def resolve_target(
     interval_s = max(0, int(poll_interval_ms)) / 1000.0
     deadline = time.monotonic() + timeout_s
     while True:
+        if on_poll is not None:
+            on_poll()
         if _should_abort(should_abort):
             raise TargetNotFound("aborted")
         root = _dump_tree(driver)
@@ -360,6 +364,7 @@ def wait_for(
     timeout_ms: int,
     poll_interval_ms: int = 350,
     should_abort: AbortFn = None,
+    on_poll: Callable[[], None] | None = None,
 ) -> bool:
     """轮询等待目标达到 ``state``；满足返回 True，超时/被打断返回 False（不抛）。"""
     if state not in ("visible", "gone"):
@@ -368,6 +373,8 @@ def wait_for(
     interval_s = max(0, int(poll_interval_ms)) / 1000.0
     deadline = time.monotonic() + timeout_s
     while True:
+        if on_poll is not None:
+            on_poll()
         if _should_abort(should_abort):
             return False
         if check_condition(driver, target, state):

@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-GUIDE_VERSION = "0.4.2"
+GUIDE_VERSION = "0.4.3"
 
 NODE_TYPES: tuple[str, ...] = (
     "click",
@@ -74,6 +74,59 @@ SETTINGS: dict[str, object] = {
     "screenshot_on_fail": "bool，默认 true（与节点级同时为真才截图）",
     "screenshot_each_step": "bool，默认 false（调试用，每步多一次截图）",
     "default_rerun_safety": "safe | destructive | stateful，默认 safe（仅新建节点初值）",
+    "boundary": "可选运行边界对象（见 boundary）；缺省等价 mode=off，旧脚本解析结果不变",
+}
+
+BOUNDARY: dict[str, object] = {
+    "description": (
+        "运行级安全策略（v0.4.3）：取根脚本 settings.boundary，贯穿整次运行"
+        "（含所有 sub_script 子/孙脚本）；子脚本单独运行才用自己的配置。"
+    ),
+    "shape": {
+        "mode": "off | strict | auto，默认 off（off 不检测、不增加设备调用/事件）",
+        "allowed_packages": "精确包名列表；mode != off 时必须非空（≤50 项，不能空白/重复）",
+        "max_handled_per_run": "1..100，默认 10；auto 本次运行成功处理弹窗的总次数上限",
+        "rules": "≤50 条显式规则；strict 下不生效（校验给 boundary_rules_ignored warning）",
+    },
+    "rule": {
+        "id": "必填，脚本内唯一，^[A-Za-z0-9_-]{1,64}$",
+        "when_package": "非空精确包名列表（≤20 项、不重复），匹配当前前台包名",
+        "when_text_any": (
+            "字符串列表（≤20 项、非空不重复）；当前层级树任一可见节点 text/content_desc 包含任一子串即命中"
+            "（大小写敏感、不插值）；when_package 含 allowed_packages 中包（应用内规则）时必填"
+        ),
+        "dismiss": (
+            "二选一：{type:'click', target:{by:'text|resource_id|content_desc', value:'...'}}"
+            "（index 只能为 0，禁止 point/xpath）或 {type:'key', key:'back'}"
+        ),
+        "max_per_run": "1..20，默认 1；同一规则本次运行成功处理次数上限",
+    },
+    "semantics": [
+        "strict：前台不在 allowed_packages 立即失败 APP_ESCAPED/unexpected_package；rules 被忽略。",
+        (
+            "auto：按规则顺序匹配；文本未命中且包不允许 → APP_ESCAPED/no_rule_matched；"
+            "目标缺失/歧义 → POPUP_UNHANDLED/target_not_found|target_ambiguous（不猜坐标、不点多个）；"
+            "次数耗尽/总上限 → POPUP_UNHANDLED/rule_exhausted|run_limit_exceeded；"
+            "验证失败 → POPUP_UNHANDLED/verify_failed；单节点重跑超限 → too_many_suspends。"
+        ),
+        "只有未注入设备动作时才会打断重跑；已注入后发现的异常不重复执行，交给下一节点闸门处理。",
+        "不内置任何默认弹窗规则；纯 GL/Canvas 应用内弹窗仍由脚本节点处理；不做 OCR。",
+        "边界处理消耗活跃时间（计入 max_total_ms），不计入 max_steps。",
+    ],
+    "example": {
+        "mode": "auto",
+        "allowed_packages": ["com.example.game"],
+        "max_handled_per_run": 10,
+        "rules": [
+            {
+                "id": "allow-notification",
+                "when_package": ["com.android.permissioncontroller"],
+                "when_text_any": ["发送通知", "允许通知"],
+                "dismiss": {"type": "click", "target": {"by": "text", "value": "允许"}},
+                "max_per_run": 1,
+            }
+        ],
+    },
 }
 
 WHEN: dict[str, object] = {
@@ -304,6 +357,10 @@ VALIDATION_NOTES: list[str] = [
     "冲突（409 CONFLICT）时先重新 script_get，合并修改后再带新版本更新，不要覆盖人的并发编辑。",
     "未知字段会被节点模型拒绝（StrictModel extra=forbid）；请只使用本规范列出的字段。",
     "sub_script 引用不存在/已禁用脚本时校验给 warning，运行预检会硬拦截。",
+    (
+        "boundary 的字段结构由后端模型校验（dismiss 只允许 text/resource_id/content_desc 或 back）；"
+        "语义校验检查空白/重复包名、规则 id 唯一、应用内规则必须带 when_text_any 等。"
+    ),
     "平台不内置模型：脚本内容由外部 AI 生成，平台只提供规范、界面信息与校验器。",
 ]
 
@@ -318,6 +375,7 @@ GUIDE: dict[str, object] = {
     "variables": VARIABLES,
     "settings": SETTINGS,
     "when": WHEN,
+    "boundary": BOUNDARY,
     "failure_and_retry": FAILURE_AND_RETRY,
     "nodes": NODES,
     "validation": VALIDATION_NOTES,
@@ -338,7 +396,8 @@ def node_guide(node_type: str) -> dict[str, object] | None:
         "common_node_fields": NODE_COMMON_FIELDS,
         "targets": TARGETS,
         "when": WHEN,
-            "failure_and_retry": FAILURE_AND_RETRY,
+        "boundary": BOUNDARY,
+        "failure_and_retry": FAILURE_AND_RETRY,
         "validation": VALIDATION_NOTES,
         "untrusted_data_note": GUIDE["untrusted_data_note"],
     }

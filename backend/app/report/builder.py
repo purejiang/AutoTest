@@ -66,6 +66,9 @@ _EVENT_LABELS = {
     "run_paused": "暂停",
     "run_resumed": "继续",
     "run_stopped": "停止",
+    "popup_detected": "弹窗检测",
+    "popup_handled": "弹窗处理",
+    "boundary_violation": "边界终止",
 }
 _HIDDEN_NODE_EVENTS = {
     "step_started",
@@ -162,6 +165,32 @@ def _node_event_view(item: dict[str, Any]) -> dict[str, Any]:
         text = str(payload.get("name") or "")
     elif event_type == "manual_intervention":
         text = str(payload.get("action") or payload.get("text") or "人工操作")
+    elif event_type == "popup_detected":
+        parts = [f"前台 {payload.get('package') or '未知'}"]
+        if payload.get("rule_id"):
+            parts.append(f"规则 {payload.get('rule_id')}")
+        if payload.get("matched_text"):
+            parts.append(f"命中「{payload.get('matched_text')}」")
+        text = "检测到弹窗：" + " · ".join(parts)
+    elif event_type == "popup_handled":
+        action = str(payload.get("action") or "")
+        rule_id = str(payload.get("rule_id") or "")
+        before = str(payload.get("package_before") or "")
+        after = str(payload.get("package_after") or "")
+        counts = f"{payload.get('rule_handled_count', 0)}/{payload.get('run_handled_count', 0)}"
+        text = (
+            f"已处理弹窗：规则 {rule_id} · {action} · {before} → {after}"
+            f" · 次数 {counts} · {payload.get('duration_ms', 0)}ms"
+        )
+    elif event_type == "boundary_violation":
+        parts = [f"{payload.get('code') or ''}/{payload.get('reason') or ''}"]
+        if payload.get("package"):
+            parts.append(f"前台 {payload.get('package')}")
+        if payload.get("rule_id"):
+            parts.append(f"规则 {payload.get('rule_id')}")
+        if payload.get("artifact_id") is not None:
+            parts.append(f"截图 #{payload.get('artifact_id')}")
+        text = "边界终止：" + " · ".join(parts)
     else:
         text = str(item.get("text") or "")
     text = " ".join(text.split())

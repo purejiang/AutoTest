@@ -12,11 +12,13 @@ import {
 import NumberField from '@/components/NumberField.vue'
 import ParamField from '@/components/ParamField.vue'
 import EditorSection from './EditorSection.vue'
+import BoundarySettingsSection from './BoundarySettingsSection.vue'
 import FailureFlowNote from './FailureFlowNote.vue'
 import FailurePolicyField from './FailurePolicyField.vue'
 import RetryField, { type RetryTestIds } from './RetryField.vue'
 import ScreenshotOnFailField from './ScreenshotOnFailField.vue'
 import { describeFailureFlow } from './lib/failure'
+import { normalizeBoundary } from './lib/boundary'
 import { FAILURE_ACTION_OPTIONS } from './lib/options'
 import HelpTip from '@/components/HelpTip.vue'
 import Notice from '@/components/Notice.vue'
@@ -33,12 +35,13 @@ const props = withDefaults(
 )
 const emit = defineEmits<{ change: [data: ScriptData] }>()
 
-// 抽屉里的分区：默认只展开高频的三组，采集 / 新建节点默认 / 备注收起，减少滚动距离。
-type SectionKey = 'vars' | 'exec' | 'fail' | 'capture' | 'defaults' | 'notes'
+// 抽屉里的分区：默认只展开高频的几组，采集 / 新建节点默认 / 备注收起，减少滚动距离。
+type SectionKey = 'vars' | 'exec' | 'fail' | 'boundary' | 'capture' | 'defaults' | 'notes'
 const open = ref<Record<SectionKey, boolean>>({
   vars: true,
   exec: true,
   fail: true,
+  boundary: true,
   capture: false,
   defaults: false,
   notes: false,
@@ -60,7 +63,15 @@ const scopeHelp =
 const eachStepHelp =
   '调试用：每次动作后拍一张并自动圈出点击位置，挂到该节点证据里。每步多一次 screencap（真机约 0.2~0.4s），长脚本会明显变慢。'
 
+const boundaryHelp = [
+  '运行边界是运行级安全策略：取根脚本配置，贯穿整次运行（含所有子脚本）。',
+  'off：不检测，行为与旧脚本完全一致；strict：前台离开允许包立即终止；',
+  'auto：只按这里显式声明的规则处理弹窗，处理不了或未命中规则即终止，绝不自动猜测点击。',
+  '规则只对 dump_hierarchy 可见的原生界面生效；纯 GL/Canvas 弹窗仍需脚本节点处理。',
+].join('\n')
+
 const settings = computed(() => props.data.settings)
+const boundarySettings = computed(() => normalizeBoundary(settings.value.boundary))
 
 const SCRIPT_RETRY_TEST_IDS: RetryTestIds = { switch: 'script-retry' }
 
@@ -248,6 +259,21 @@ function applyVariables(value: Record<string, string>, requiredKeys: string[]): 
           </div>
         </ParamField>
       </div>
+    </EditorSection>
+
+    <!-- 运行边界：显式弹窗规则与前台范围 -->
+    <EditorSection
+      title="运行边界"
+      :help="boundaryHelp"
+      :count="`${boundarySettings.rules.length} 条规则`"
+      collapsible
+      :open="open.boundary"
+      @update:open="open.boundary = $event"
+    >
+      <BoundarySettingsSection
+        :model-value="boundarySettings"
+        @update:model-value="patchSettings({ boundary: $event })"
+      />
     </EditorSection>
 
     <!-- 采集：低频，默认收起 -->

@@ -97,3 +97,22 @@ describe('duplicateStep', () => {
     expect(step.id).toBe('s1')
   })
 })
+
+describe('运行边界默认兼容', () => {
+  it('旧脚本缺 boundary 保持缺失（不强迫回写 off），显式配置保留', () => {
+    const oldData = normalizeDraft({ steps: [] })
+    expect('boundary' in oldData.settings).toBe(false)
+    expect(
+      'boundary' in normalizeDraft({ settings: { boundary: null } as unknown as ScriptSettings, steps: [] }).settings,
+    ).toBe(false)
+
+    const boundary = {
+      mode: 'auto' as const,
+      allowed_packages: ['com.example.game'],
+      max_handled_per_run: 10,
+      rules: [],
+    }
+    const kept = normalizeDraft({ settings: { boundary } as unknown as ScriptSettings, steps: [] })
+    expect(kept.settings.boundary).toEqual(boundary)
+  })
+})

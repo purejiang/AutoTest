@@ -127,3 +127,54 @@ describe('ScriptSettingsForm 失败处理默认值', () => {
     expect(wrapper.text()).toContain('节点未单独配置时继承此值')
   })
 })
+
+describe('ScriptSettingsForm 运行边界', () => {
+  it('读取脚本 boundary 并透传修改（旧脚本缺省不显示为已开启）', async () => {
+    const boundaryStub = {
+      name: 'BoundarySettingsSection',
+      props: ['modelValue'],
+      emits: ['update:modelValue'],
+      template: '<div class="boundary-stub" :data-mode="modelValue.mode" :data-rules="modelValue.rules.length" />',
+    }
+    const data = normalizeDraft({
+      steps: [],
+      settings: {
+        boundary: {
+          mode: 'auto',
+          allowed_packages: ['com.example.game'],
+          max_handled_per_run: 10,
+          rules: [
+            {
+              id: 'r1',
+              when_package: ['com.android.permissioncontroller'],
+              when_text_any: ['发送通知'],
+              dismiss: { type: 'click', target: { by: 'text', value: '允许' } },
+              max_per_run: 1,
+            },
+          ],
+        },
+      } as ScriptData['settings'],
+    })
+    const wrapper = mountForm(data, { stubs: { BoundarySettingsSection: boundaryStub } })
+    const section = wrapper.findComponent({ name: 'BoundarySettingsSection' })
+    expect(section.attributes('data-mode')).toBe('auto')
+    expect(section.attributes('data-rules')).toBe('1')
+
+    const nextBoundary = {
+      mode: 'strict' as const,
+      allowed_packages: ['com.example.game'],
+      max_handled_per_run: 3,
+      rules: [],
+    }
+    section.vm.$emit('update:modelValue', nextBoundary)
+    const changed = wrapper.emitted('change')?.at(-1)?.[0] as ScriptData | undefined
+    expect(changed?.settings.boundary).toEqual(nextBoundary)
+
+    // 旧脚本缺 boundary：显示 off，不主动写入
+    const oldData = normalizeDraft({ steps: [] })
+    const oldWrapper = mountForm(oldData, { stubs: { BoundarySettingsSection: boundaryStub } })
+    const oldSection = oldWrapper.findComponent({ name: 'BoundarySettingsSection' })
+    expect(oldSection.attributes('data-mode')).toBe('off')
+    expect(oldWrapper.emitted('change')).toBeUndefined()
+  })
+})

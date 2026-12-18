@@ -96,6 +96,8 @@ frontend-react/  v0.1.3 React 冻结备份（不参与构建，仅回滚/对照�
 | SCRCPY_FAILED | 502 | 镜像启动或协议失败 |
 | UNSUPPORTED | 400 | 当前平台/浏览器/设备不支持 |
 | INTERNAL | 500 | 未预期异常（日志带上下文） |
+| APP_ESCAPED | — | 运行期边界错误（step_results.error / run.error，非 HTTP）：前台不在允许集合且 strict 或 auto 未命中规则；details.reason ∈ unexpected_package / no_rule_matched / probe_failed |
+| POPUP_UNHANDLED | — | 运行期边界错误：规则命中但未完成；details.reason ∈ rule_exhausted / run_limit_exceeded / target_not_found / target_ambiguous / verify_failed / probe_failed / too_many_suspends |
 
 ## 2. DB 表（SQLite，WAL，短事务，busy_timeout=5000）
 
@@ -276,6 +278,34 @@ goto 目标、sub_script 存在性 warning）用 `schemas.validate_script()`。
   运行时不做第三层兜底，所以全局值改动不会影响已有脚本与录制脚本。
 - 脚本 `settings.default_rerun_safety`（safe/stateful/destructive）：新建节点的 `rerun_safety` 初值，
   只影响之后新增的节点；已有节点保持自己的值，不参与运行时继承。
+- 运行边界 `settings.boundary`（v0.4.3，可选；缺省等价 `mode="off"`，旧脚本解析结果不变）：
+  ```json
+  {"mode": "off|strict|auto", "allowed_packages": ["com.example.game"],
+   "max_handled_per_run": 10,
+   "rules": [{"id": "allow-notification",
+              "when_package": ["com.android.permissioncontroller"],
+              "when_text_any": ["发送通知", "允许通知"],
+              "dismiss": {"type": "click", "target": {"by": "text", "value": "允许"}},
+              "max_per_run": 1}]}
+  ```
+  - `mode`：`off` 不检测（不增加设备调用、不发事件）；`strict` 前台不在 `allowed_packages` 即失败；
+    `auto` 先按规则处理，处理不了/未命中规则即失败。
+  - `allowed_packages`：精确包名列表，`mode != off` 时必须非空；最多 50 项，空白/重复报校验错误。
+  - `max_handled_per_run`：1..100，默认 10；`auto` 本次运行成功处理弹窗的总次数上限。
+  - `rules`：最多 50 条；`strict` 下配置了规则给 warning（不生效）。
+    - `id`：必填、脚本内唯一，`^[A-Za-z0-9_-]{1,64}$`。
+    - `when_package`：非空精确包名列表（≤20 项、不重复），匹配当前前台包名。
+    - `when_text_any`：字符串列表（≤20 项、非空不重复）；当前层级树中任一可见节点的 `text` 或
+      `content_desc` 包含任一子串即命中（大小写敏感；不支持 `{{}}` 插值）；`when_package` 含
+      `allowed_packages` 中的包（应用内规则）时必填，其余情况可选。
+    - `dismiss`：二选一 `{"type":"click","target":{"by":"text|resource_id|content_desc","value":"..."}}`
+      （禁止 point/xpath 与非零 index；resource_id 按本地 ID 归一化）或 `{"type":"key","key":"back"}`。
+    - `max_per_run`：1..20，默认 1；同一规则本次运行成功处理的次数上限。
+  - **作用域**：边界是运行级安全策略，取根脚本的 `settings.boundary`，贯穿整次运行（含所有 sub_script
+    子/孙脚本）；子脚本单独运行才用自己的配置。这是对“子脚本用子脚本自己的 settings”的显式例外。
+  - 校验：结构/范围/正则由 Pydantic 校验；`validate_script` 追加语义错误（非 off 缺 allowed_packages、
+    空白/重复包名与规则 id、应用内规则缺 when_text_any 等）；`strict` 配 rules 给 warning
+    `boundary_rules_ignored`。保存/运行前都会校验，校验器始终是最终依据。
 - Target：`{"by": "...", "value": "...", "index": 0}` 或 `{"by": "point", "x": 540, "y": 1200, "source_screen": [1080, 2400]}`；
   `resource_id` 的 value 只保存本地 ID（`android:id/...` 保留命名空间）。
 - 跨设备坐标：`by=point` 的 `source_screen: [width, height]` 可选，表示录制/拾取时的设备分辨率；
@@ -340,7 +370,10 @@ goto 目标、sub_script 存在性 warning）用 `schemas.validate_script()`。
 | run_resumed | {resume_kind: hot, warnings: []} |
 | manual_intervention | {kind, payload} |
 | run_finished | {status, duration_ms, passed_steps, failed_steps, skipped_steps, handled_failed_steps, unhandled_failed_steps} |
-| error | {code, message, step_id?} |
+| error | {code, message, step_id?, details?} |
+| popup_detected | {step_id, node_address, package, activity, rule_id\|null, matched_text?}；检测到越界或规则命中时发一次（pending 阶段同签名去重） |
+| popup_handled | {step_id, node_address, rule_id, package_before, package_after, activity_after, action, duration_ms, rule_handled_count, run_handled_count}；验证通过后发 |
+| boundary_violation | {step_id, node_address, code, reason, package?, activity?, rule_id?, artifact_id?}；终止前发；随后现有 error 事件带同一错误码/详情 |
 seq：同一 run 单调递增，由 `SELECT MAX(seq)+1` 在短事务内分配，`(run_id, seq)` 唯一约束兜底（冲突重试≤3）。
 WS 订阅者从内存 pubsub 收实时事件；断线用 `?since_seq=n` 从 DB 补。
 
@@ -752,6 +785,48 @@ v0.2.5 手势回放补充：
   `pending_run_from`。
 - pause/resume/step/run_from 由 controls 状态机管，run 从线程池执行（asyncio.to_thread 包同步引擎）。
 
+### 9.1 运行期边界防护（Boundary Guard，v0.4.3）
+
+- **检测点**：注入动作（click/long_click/swipe/drag/input 的 target 点击/clear_text/input_text/hide_keyboard/
+  key/app 的 launch/stop/clear/restart/grant/shell）真正调用驱动前执行 `before_mutation()`（保留原 stop/取消/
+  超时检查，再每次探测边界，探测后再次检查 stop/取消/超时）；读动作 wait until/assert/screenshot 开始前走只读评估；
+  `wait_condition`、`when` 轮询、`resolve_target`/`wait_for` 定位轮询每次迭代调用 `boundary_tick()`（按 1000ms 节流）。
+  `sleep` 不轮询，由下一节点闸门兜底。`mode=off` 不增加任何设备调用/事件。
+- **探测**：先 `current_app()` 取前台包名/Activity；仅当需要校验 `when_text_any` 或解析 click 目标时才
+  `dump_hierarchy()`，同一轮复用同一棵树；允许包且无应用内规则可能命中时不 dump。探测异常/空包名 fail-closed：
+  初次判定 `APP_ESCAPED/probe_failed`，验证阶段 `POPUP_UNHANDLED/probe_failed`。
+- **打断与重跑**：仅未注入时抛内部异常 `BoundarySuspended` 打断节点/when；不记失败 StepResult、不消耗节点 retry、
+  不触发 on_fail、不更新 retry 计数；`step_started` 只发一次，重跑不产生额外失败结果。已注入后发现的异常只记录
+  pending（写 `BoundaryState` 并发一次 `popup_detected`），不截断当前节点；下一节点闸门/轮询（pending 存在时绕过
+  节流）处理。单节点被边界打断重跑上限 3 次，超出 `POPUP_UNHANDLED/too_many_suspends`。边界处理与重跑消耗活跃时间
+  （计入 `max_total_ms`），不计入 `max_steps`；重跑不重复 `check_step_budget`/`step_started`/前置停顿/`step_retry`。
+- **auto 判定顺序**：命中集合 = 包名命中且（无 when_text_any 或文本命中）；无命中时包允许→无弹窗继续，包不允许→
+  `APP_ESCAPED/no_rule_matched`。命中集合非空且 run 已处理数达 `max_handled_per_run`→`POPUP_UNHANDLED/run_limit_exceeded`。
+  按规则顺序取第一条完整可执行规则：次数耗尽记 `rule_exhausted`，click 目标缺失/歧义记 `target_not_found`/
+  `target_ambiguous`（不猜坐标、不点多个）；全部被阻塞时取按序遇到的第一个 blocker reason。strict 越界报
+  `APP_ESCAPED/unexpected_package`（rules 忽略）。
+- **处置与验证**：执行动作前发 `popup_detected`，再检查 stop/取消/暂停；click 用节点中心坐标，key 调 `driver.key("back")`；
+  动作抛错按 `POPUP_UNHANDLED/verify_failed`（details.cause）终止。验证最多 2000ms（350ms 轮询，可被 stop/pause 打断）：
+  确认前台回到 `allowed_packages`；应用内规则还要确认命中的文本在层级树消失。成功累加规则/运行计数并发
+  `popup_handled`，节点/when 从头重跑；失败发 `boundary_violation` 后按 `POPUP_UNHANDLED/verify_failed`（验证探测异常
+  为 `probe_failed`）终止，不循环点击。
+- **run-fatal 传播**：`APP_ESCAPED` / `POPUP_UNHANDLED` 与 `TOTAL_TIMEOUT` / `MAX_STEPS_EXCEEDED` 同属 run 级致命错误：
+  当前节点记 failed 并带错误码/details.reason，其余节点 skipped(after_fail)，运行 failed；不可重试、不被
+  `on_fail=continue/goto` 或子脚本 `SUB_SCRIPT_FAILED(handled)` 吞掉；子脚本内触发时原样上抛到根运行。
+- **stop/pause**：检测、关闭、验证每轮检查 `should_stop()`/`cancelled_by_ancestor()`/`wait_if_paused()`；stop 触发
+  `RunStopped` → 运行 stopped，不写边界错误码、不发 `boundary_violation`。
+- **失败留证**：终止前按 daemon 线程 + `engine.failure_screenshot_timeout_ms` 模式截图（不受 `screenshot_on_fail`
+  开关影响），产物名 `<node_address>_<step_id>_<名称>-boundary.png`，`meta={"source":"boundary","reason":...}`；
+  不写回脚本快照；截图失败/超时不影响终止与最终状态；`boundary_violation` 与步骤 error/details 带同一 `artifact_id`。
+  这是“保护环失败不采集失败截图”的显式例外；stop 时不采集边界证据。
+- **尾部语义**：已注入后发现的异常不在本节点打断；若之后还有节点（含子脚本返回父级后的兄弟节点），由下一次闸门/轮询
+  处理。若该节点已是运行中最后一个实际执行节点，本次运行按当前结果结束（保留 pending 的 `popup_detected` 与结束
+  `log` 告警，不回溯改写已通过节点）；下一次仍声明同一 boundary 的脚本首节点闸门按实时前台兜底。边界状态不跨运行持久化。
+- **固定内部常量**（`app/runner/boundary.py`，不暴露设置）：轮询检测节流 1000ms、验证窗口 2000ms / 轮询 350ms、
+  单节点重跑上限 3 次。
+- **非目标**：不做 OCR/图像识别；不内置任何自动点击系统弹窗的默认规则；纯 GL/Canvas 应用内弹窗仍由脚本节点处理；
+  不新增节点类型，`schema_version` 保持 1；不改 `when` 强制结束架构限制；不做“弹窗时自动暂停等人确认”。
+
 ## 10. scrcpy 镜像（be-media 必做）
 
 - 固定 scrcpy-server **v5.0.1**（官方资产名 `scrcpy-server-v5.0.1`，**无 .jar 后缀**，落地为
@@ -882,15 +957,16 @@ class TargetNotFound(Exception): ...   # str(e) 给用户看
 
 def resolve_target(driver, target: Target, timeout_ms: int = 0,
                    poll_interval_ms: int = 350,
-                   should_abort=None) -> ResolvedTarget
+                   should_abort=None, on_poll=None) -> ResolvedTarget
     # by=point 立即返回；元素定位轮询至 timeout_ms（0=只查一次）；should_abort()->bool 可打断
+    # on_poll: 可选回调，每轮迭代调用一次（v0.4.3 boundary_tick）；回调异常原样向上传播
 
 def check_condition(driver, target: Target, state: str = "visible") -> bool
     # 单次检查目标是否满足 state
 
 def wait_for(driver, target: Target, state: str, timeout_ms: int,
-             poll_interval_ms: int = 350, should_abort=None) -> bool
-    # 轮询等待；超时返回 False（不抛）
+             poll_interval_ms: int = 350, should_abort=None, on_poll=None) -> bool
+    # 轮询等待；超时返回 False（不抛）；on_poll 语义同上
 ```
 ```python
 # app/android/adb.py

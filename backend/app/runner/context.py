@@ -19,6 +19,7 @@ from ..db import session_scope
 from ..events import RunEventBus
 from ..logs import logger
 from ..schemas import ScriptData
+from . import boundary
 
 if TYPE_CHECKING:
     from ..android.driver import Driver
@@ -89,7 +90,14 @@ class TotalTimeout(RunFailed):
         super().__init__("TOTAL_TIMEOUT", f"run exceeded max total active time ({max_total_ms} ms)")
 
 
-PROTECTION_ERROR_CODES: frozenset[str] = frozenset({"TOTAL_TIMEOUT", "MAX_STEPS_EXCEEDED"})
+PROTECTION_ERROR_CODES: frozenset[str] = frozenset(
+    {
+        "TOTAL_TIMEOUT",
+        "MAX_STEPS_EXCEEDED",
+        "APP_ESCAPED",
+        "POPUP_UNHANDLED",
+    }
+)
 
 
 class StepAttempt:
@@ -204,6 +212,14 @@ class RunContext:
         self._address_prefix: str = ""
         self.current_node_address: str | None = None
         self.step_timeout_ms: int | None = None
+        # 边界防护：根上下文创建共享 state（配置取根脚本），子上下文复用；attempt_mutated 仅本节点有效。
+        if parent is not None:
+            self.boundary_state = parent.boundary_state
+        else:
+            self.boundary_state = boundary.BoundaryState.from_settings(
+                getattr(self.script.parsed.settings, "boundary", None)
+            )
+        self.attempt_mutated = False
         # 节点超时按「活跃时长」计（暂停时间不计入），与引擎 watchdog / 总超时口径一致。
         self._step_started_active_ms: int | None = None
         # 节点级取消：thread-local 保存"本线程正在执行的那次 attempt"，
@@ -378,6 +394,7 @@ class RunContext:
         self.step_timeout_ms = int(timeout_ms)
         self._step_started_active_ms = self.active_elapsed_ms()
         self._active_attempt = attempt or StepAttempt()
+        self.attempt_mutated = False
         return self._active_attempt
 
     def cancel_step(self) -> None:
@@ -391,6 +408,7 @@ class RunContext:
         self.step_timeout_ms = None
         self._step_started_active_ms = None
         self._active_attempt = None
+        self.attempt_mutated = False
 
     def ensure_actionable(self) -> None:
         """注入设备前的最后一道检查：stop / 父级取消 / 超时 / 强切后不再产生新动作。"""
@@ -400,6 +418,61 @@ class RunContext:
             raise ParentStepCancelled("parent step cancelled")
         if self.step_cancelled() or self.step_expired():
             raise StepTimeout("step cancelled before action")
+
+    # ------------------------------------------------------------ 运行边界闸门
+    def reset_mutation_flag(self) -> None:
+        self.attempt_mutated = False
+
+    def mark_mutated(self) -> None:
+        """首次真正注入设备动作前置位：此后本节点不再因边界异常被截断重跑。"""
+        self.attempt_mutated = True
+
+    def _boundary_gate(self, *, force: bool = True) -> None:
+        state = self.boundary_state
+        if not state.enabled:
+            return
+        if not force:
+            with state.lock:
+                if time.monotonic() * 1000.0 - state.last_probe_ms < boundary.POLL_THROTTLE_MS:
+                    return
+        detection = boundary.detect(self)
+        with state.lock:
+            state.last_probe_ms = time.monotonic() * 1000.0
+        if detection.kind == "recovered":
+            boundary.clear_pending(self)
+            return
+        if not self.attempt_mutated:
+            raise boundary.BoundarySuspended(detection)
+        boundary.record_pending(self, detection)
+
+    def before_mutation(self) -> None:
+        """注入设备动作前的闸门：原有 stop/超时检查 + 每次边界探测（不节流）+ 探测后复查。"""
+        self.ensure_actionable()
+        if not self.boundary_state.enabled:
+            return
+        self._boundary_gate(force=True)
+        self.ensure_actionable()
+
+    def before_read(self) -> None:
+        """读动作（wait until / assert / screenshot）开始前的只读评估。"""
+        self.ensure_actionable()
+        if not self.boundary_state.enabled:
+            return
+        self._boundary_gate(force=True)
+        self.ensure_actionable()
+
+    def boundary_tick(self) -> None:
+        """轮询节拍：mode=off 零开销；enabled 时按 1000ms 节流（pending 时立即探测）。"""
+        if not self.boundary_state.enabled:
+            return
+        self.ensure_actionable()
+        state = self.boundary_state
+        with state.lock:
+            pending = state.pending_observation is not None
+            now_ms = time.monotonic() * 1000.0
+            if not pending and (now_ms - state.last_probe_ms) < boundary.POLL_THROTTLE_MS:
+                return
+        self._boundary_gate(force=True)
 
     def wait_if_paused(self) -> None:
         """暂停在引擎循环内阻塞（250ms 轮询以响应 stop）；由第一个观察者宣布进入/离开。"""
@@ -550,6 +623,7 @@ class RunContext:
         node_address: str | None = None,
         cancel_event: threading.Event | None = None,
         annotation: dict[str, Any] | None = None,
+        meta: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """driver.screenshot() → artifacts/run_<id>/xxx.png + artifacts 行 + screenshot 事件。
 
@@ -609,6 +683,7 @@ class RunContext:
                         "step_id": step_id,
                         "node_address": address,
                         **({"annotated": True} if annotation else {}),
+                        **dict(meta or {}),
                     },
                 )
                 session.add(artifact)

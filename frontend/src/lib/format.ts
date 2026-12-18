@@ -333,6 +333,9 @@ const EVENT_TONE: Record<string, Tone> = {
   error: 'red',
   when_started: 'cyan',
   when_result: 'green',
+  popup_detected: 'amber',
+  popup_handled: 'green',
+  boundary_violation: 'red',
 }
 
 export function runEventTone(type: string, payload?: Record<string, unknown> | null): Tone {
@@ -361,6 +364,9 @@ const EVENT_LABEL: Record<string, string> = {
   when_result: '条件结果',
   step_retry: '重试',
   step_late: '节奏落后',
+  popup_detected: '弹窗检测',
+  popup_handled: '弹窗处理',
+  boundary_violation: '边界终止',
 }
 
 export function runEventLabel(type: string): string {
@@ -446,6 +452,32 @@ export function summarizeRunEvent(event: { type: string; payload?: Record<string
       const modeText =
         mode === 'optional' ? '（optional 将跳过）' : mode === 'require' ? '（require 将失败）' : ''
       return `${str(pick(payload, 'step_id')) || '节点'} 条件${result}${modeText}${waited !== undefined ? ` · 等待 ${numberText(waited)}ms` : ''}${summary ? ` · ${str(summary)}` : ''}`
+    }
+    case 'popup_detected': {
+      const parts = [`前台 ${str(pick(payload, 'package')) || '未知'}`]
+      if (pick(payload, 'rule_id')) parts.push(`规则 ${str(pick(payload, 'rule_id'))}`)
+      if (pick(payload, 'matched_text')) parts.push(`命中「${str(pick(payload, 'matched_text'))}」`)
+      return `${str(pick(payload, 'step_id')) || '节点'} 检测到弹窗：${parts.join(' · ')}`
+    }
+    case 'popup_handled': {
+      const action = str(pick(payload, 'action'))
+      const before = str(pick(payload, 'package_before'))
+      const after = str(pick(payload, 'package_after'))
+      const ruleId = str(pick(payload, 'rule_id'))
+      const ruleCount = str(pick(payload, 'rule_handled_count'))
+      const runCount = str(pick(payload, 'run_handled_count'))
+      return `${str(pick(payload, 'step_id')) || '节点'} 已处理弹窗（${ruleId} · ${action}）：${before} → ${after} · 规则 ${ruleCount} 次 / 运行 ${runCount} 次 · ${numberText(pick(payload, 'duration_ms'))}ms`
+    }
+    case 'boundary_violation': {
+      const code = str(pick(payload, 'code'))
+      const reason = str(pick(payload, 'reason'))
+      const parts = [`${code}/${reason}`]
+      if (pick(payload, 'package')) parts.push(`前台 ${str(pick(payload, 'package'))}`)
+      if (pick(payload, 'rule_id')) parts.push(`规则 ${str(pick(payload, 'rule_id'))}`)
+      if (pick(payload, 'artifact_id') !== undefined) {
+        parts.push(`截图 #${str(pick(payload, 'artifact_id'))}`)
+      }
+      return `${str(pick(payload, 'step_id')) || '节点'} 边界终止：${parts.join(' · ')}`
     }
     default:
       return shortText(payload, 180)

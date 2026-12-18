@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import inspect
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -168,6 +169,7 @@ if resolve_target is None:
         timeout_ms: int = 0,
         poll_interval_ms: int = 350,
         should_abort: Callable[[], bool] | None = None,
+        on_poll: Callable[[], None] | None = None,
     ) -> ResolvedTarget:
         by = _target_field(target, "by")
         if by == "point":
@@ -178,6 +180,8 @@ if resolve_target is None:
         deadline = time.monotonic() + max(0, int(timeout_ms or 0)) / 1000.0
         interval = max(0.05, int(poll_interval_ms or 350) / 1000.0)
         while True:
+            if on_poll is not None:
+                on_poll()
             if should_abort is not None and should_abort():
                 raise TargetNotFound("target resolution aborted")
             node = _find_node(driver, target)
@@ -202,10 +206,13 @@ if resolve_target is None:
         timeout_ms: int,
         poll_interval_ms: int = 350,
         should_abort: Callable[[], bool] | None = None,
+        on_poll: Callable[[], None] | None = None,
     ) -> bool:
         deadline = time.monotonic() + max(0, int(timeout_ms or 0)) / 1000.0
         interval = max(0.05, int(poll_interval_ms or 350) / 1000.0)
         while True:
+            if on_poll is not None:
+                on_poll()
             if should_abort is not None and should_abort():
                 return False
             if check_condition(driver, target, state):
@@ -235,13 +242,19 @@ def wait_condition(
         ctx.wait_if_paused()
         if ctx.should_stop():
             raise RunStopped("stop requested while waiting")
+        wait_kwargs: dict[str, Any] = {
+            "poll_interval_ms": interval,
+            "should_abort": ctx.abort_requested,
+        }
+        on_poll = getattr(ctx, "boundary_tick", None)
+        if callable(on_poll) and _supports_on_poll(wait_for):
+            wait_kwargs["on_poll"] = on_poll
         if wait_for(
             ctx.driver,
             target,
             state,
             0,
-            poll_interval_ms=interval,
-            should_abort=ctx.abort_requested,
+            **wait_kwargs,
         ):
             return True
         remaining_ms = int((deadline - time.monotonic()) * 1000)
@@ -293,13 +306,55 @@ def _resolve(ctx: RunContext, target: Any, timeout_ms: int | None = None) -> Any
     """插值 + 解析目标；超时取节点 timeout（引擎已设置 ctx.step_timeout_ms）。"""
     target = ctx.interpolate_target(target)
     timeout = ctx.step_timeout_ms if timeout_ms is None else int(timeout_ms)
-    return resolve_target(
-        ctx.driver,
-        target,
-        timeout_ms=timeout,
-        poll_interval_ms=ctx.poll_interval_ms,
-        should_abort=ctx.abort_requested,
-    )
+    return _call_resolve_target(ctx, target, timeout)
+
+
+def _supports_on_poll(fn: Any) -> bool:
+    """兼容旧测试桩：只有接受 on_poll（或 **kwargs）的选择器才传边界节拍回调。"""
+    try:
+        signature = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    if "on_poll" in signature.parameters:
+        return True
+    return any(param.kind == inspect.Parameter.VAR_KEYWORD for param in signature.parameters.values())
+
+
+def _call_resolve_target(ctx: RunContext, target: Any, timeout_ms: int) -> Any:
+    kwargs: dict[str, Any] = {
+        "timeout_ms": timeout_ms,
+        "poll_interval_ms": ctx.poll_interval_ms,
+        "should_abort": ctx.abort_requested,
+    }
+    on_poll = getattr(ctx, "boundary_tick", None)
+    if callable(on_poll) and _supports_on_poll(resolve_target):
+        kwargs["on_poll"] = on_poll
+    return resolve_target(ctx.driver, target, **kwargs)
+
+
+def _before_mutation(ctx: Any) -> None:
+    """注入前闸门：优先 RunContext.before_mutation；兼容只实现 ensure_actionable 的测试假上下文。"""
+    fn = getattr(ctx, "before_mutation", None)
+    if callable(fn):
+        fn()
+    else:
+        ctx.ensure_actionable()
+
+
+def _before_read(ctx: Any) -> None:
+    fn = getattr(ctx, "before_read", None)
+    if callable(fn):
+        fn()
+    else:
+        ensure = getattr(ctx, "ensure_actionable", None)
+        if callable(ensure):
+            ensure()
+
+
+def _mark_mutated(ctx: Any) -> None:
+    fn = getattr(ctx, "mark_mutated", None)
+    if callable(fn):
+        fn()
 
 
 def _resolved_output(resolved: Any) -> dict[str, Any]:
@@ -354,7 +409,8 @@ def _node_text(node: Any) -> str:
 # ---------------------------------------------------------------- 12 类执行器
 def execute_click(ctx: RunContext, step: Any) -> dict[str, Any]:
     resolved = _resolve(ctx, step.params.target)
-    ctx.ensure_actionable()  # 超时/stop 强切后不再产生迟到的点击
+    _before_mutation(ctx)  # 超时/stop 强切/边界越界时不再产生迟到的点击
+    _mark_mutated(ctx)
     _echo_pointer(ctx, "tap", x=int(resolved.x), y=int(resolved.y))
     ctx.driver.click(resolved.x, resolved.y)
     return _resolved_output(resolved)
@@ -363,7 +419,8 @@ def execute_click(ctx: RunContext, step: Any) -> dict[str, Any]:
 def execute_long_click(ctx: RunContext, step: Any) -> dict[str, Any]:
     resolved = _resolve(ctx, step.params.target)
     duration = int(getattr(step.params, "duration_ms", 800) or 800)
-    ctx.ensure_actionable()
+    _before_mutation(ctx)
+    _mark_mutated(ctx)
     _echo_pointer(ctx, "long_press", x=int(resolved.x), y=int(resolved.y), duration_ms=duration)
     ctx.driver.long_press(resolved.x, resolved.y, duration_ms=duration)
     return {**_resolved_output(resolved), "duration_ms": duration}
@@ -442,6 +499,7 @@ def _try_scrcpy_path(
         session = get_session(str(serial))
         if session is None or not getattr(session, "active", False):
             return False
+        _mark_mutated(ctx)
         if not session.inject_path(samples, duration_ms, should_abort=ctx.abort_requested):
             return False
     except InjectionAborted:
@@ -472,7 +530,7 @@ def _execute_gesture(ctx: RunContext, step: Any, default_duration: int) -> dict[
             step.params.from_, "source_screen"
         )
         samples = _scale_path_samples(ctx.driver, samples, source_screen)
-    ctx.ensure_actionable()
+    _before_mutation(ctx)
     _echo_pointer(
         ctx,
         str(getattr(step, "type", "swipe") or "swipe"),
@@ -484,7 +542,8 @@ def _execute_gesture(ctx: RunContext, step: Any, default_duration: int) -> dict[
     if samples and _try_scrcpy_path(ctx, samples, duration, output):
         return output
     # 没有镜像控制通道时退化为两点头滑动；u2 的 swipePoints 在部分游戏/设备上会卡死。
-    ctx.ensure_actionable()
+    _before_mutation(ctx)
+    _mark_mutated(ctx)
     ctx.driver.swipe(start.x, start.y, end.x, end.y, duration_ms=duration)
     return output
 
@@ -514,7 +573,7 @@ def execute_drag(ctx: RunContext, step: Any) -> dict[str, Any]:
             step.params.from_, "source_screen"
         )
         samples = _scale_path_samples(ctx.driver, samples, source_screen)
-    ctx.ensure_actionable()
+    _before_mutation(ctx)
     _echo_pointer(
         ctx,
         "drag",
@@ -529,11 +588,13 @@ def execute_drag(ctx: RunContext, step: Any) -> dict[str, Any]:
     # 录制出来的“慢滑动”如果拿不到镜像通道，走两点 swipe 比 native drag 更稳：
     # 真机上 native drag 在 Unity 等界面会长时间不返回，直接把节点卡到超时。
     if samples:
-        ctx.ensure_actionable()
+        _before_mutation(ctx)
+        _mark_mutated(ctx)
         ctx.driver.swipe(start.x, start.y, end.x, end.y, duration_ms=duration)
         return output
 
-    ctx.ensure_actionable()
+    _before_mutation(ctx)
+    _mark_mutated(ctx)
     drag_fn = getattr(ctx.driver, "drag", None)
     if callable(drag_fn):
         drag_fn(start.x, start.y, end.x, end.y, duration_ms=duration)
@@ -549,18 +610,22 @@ def execute_input(ctx: RunContext, step: Any) -> dict[str, Any]:
     target = getattr(params, "target", None)
     if target is not None:
         resolved = _resolve(ctx, target)
-        ctx.ensure_actionable()
+        _before_mutation(ctx)
+        _mark_mutated(ctx)
         _echo_pointer(ctx, "tap", x=int(resolved.x), y=int(resolved.y))
         ctx.driver.click(resolved.x, resolved.y)
         output["point"] = _resolved_output(resolved)
     if getattr(params, "clear_first", False):
-        ctx.ensure_actionable()
+        _before_mutation(ctx)
+        _mark_mutated(ctx)
         ctx.driver.clear_text()
         output["cleared"] = True
-    ctx.ensure_actionable()
+    _before_mutation(ctx)
+    _mark_mutated(ctx)
     ctx.driver.input_text(str(text))
     if getattr(params, "hide_keyboard", False):
-        ctx.ensure_actionable()
+        _before_mutation(ctx)
+        _mark_mutated(ctx)
         ctx.driver.hide_keyboard()
         output["keyboard_hidden"] = True
     return output
@@ -569,7 +634,8 @@ def execute_input(ctx: RunContext, step: Any) -> dict[str, Any]:
 def execute_key(ctx: RunContext, step: Any) -> dict[str, Any]:
     params = step.params
     key = params.key if getattr(params, "key", None) is not None else params.keycode
-    ctx.ensure_actionable()
+    _before_mutation(ctx)
+    _mark_mutated(ctx)
     ctx.driver.key(key)
     return {"key": key}
 
@@ -582,6 +648,7 @@ def execute_wait(ctx: RunContext, step: Any) -> dict[str, Any]:
         return {"mode": "sleep", "waited_ms": ms}
     target = ctx.interpolate_target(params.target)
     state = params.state
+    _before_read(ctx)
     started = time.monotonic()
     ok = wait_condition(
         ctx,
@@ -606,20 +673,30 @@ def execute_app(ctx: RunContext, step: Any) -> dict[str, Any]:
         package = foreground.get("package")
     if not package:
         raise NonRetryableError("app step requires package (no foreground package available)")
-    ctx.ensure_actionable()
     if action == "launch":
+        _before_mutation(ctx)
+        _mark_mutated(ctx)
         ctx.driver.app_start(package, activity)
     elif action == "stop":
+        _before_mutation(ctx)
+        _mark_mutated(ctx)
         ctx.driver.app_stop(package)
     elif action == "clear":
+        _before_mutation(ctx)
+        _mark_mutated(ctx)
         ctx.driver.app_clear(package)
     elif action == "grant":
+        _before_mutation(ctx)
+        _mark_mutated(ctx)
         granted = list(ctx.driver.app_grant(package) or [])
         return {"action": action, "package": package, "activity": activity, "granted_permissions": granted}
     else:  # restart
+        _before_mutation(ctx)
+        _mark_mutated(ctx)
         ctx.driver.app_stop(package)
         ctx.sleep_interruptible(300)
-        ctx.ensure_actionable()
+        _before_mutation(ctx)
+        _mark_mutated(ctx)
         ctx.driver.app_start(package, activity)
     return {"action": action, "package": package, "activity": activity}
 
@@ -628,7 +705,8 @@ def execute_shell(ctx: RunContext, step: Any) -> dict[str, Any]:
     params = step.params
     command = str(ctx.interpolate(params.command))
     timeout_s = max(0.1, int(params.timeout_ms or 10_000) / 1000.0)
-    ctx.ensure_actionable()
+    _before_mutation(ctx)
+    _mark_mutated(ctx)
     result = ctx.driver.shell(command, timeout_s=timeout_s)
     stdout = str(getattr(result, "stdout", "") or "")
     stderr = str(getattr(result, "stderr", "") or "")
@@ -649,6 +727,7 @@ def execute_assert(ctx: RunContext, step: Any) -> dict[str, Any]:
     kind = params.kind
     passed = False
     detail: dict[str, Any] = {"kind": kind}
+    _before_read(ctx)
     if kind in ("exists", "not_exists"):
         state = "visible" if kind == "exists" else "gone"
         target = ctx.interpolate_target(params.target)
@@ -657,13 +736,7 @@ def execute_assert(ctx: RunContext, step: Any) -> dict[str, Any]:
     elif kind == "text_contains":
         value = ctx.interpolate(params.value or "")
         target = ctx.interpolate_target(params.target)
-        resolved = resolve_target(
-            ctx.driver,
-            target,
-            timeout_ms=0,
-            poll_interval_ms=ctx.poll_interval_ms,
-            should_abort=ctx.abort_requested,
-        )
+        resolved = _call_resolve_target(ctx, target, 0)
         actual = _node_text(getattr(resolved, "node", None))
         passed = str(value) in actual
         detail.update({"value": value, "actual": actual[:400]})
@@ -779,6 +852,7 @@ def execute_sub_script(ctx: RunContext, step: Any) -> dict[str, Any]:
 def execute_screenshot(ctx: RunContext, step: Any) -> dict[str, Any]:
     name = ctx.interpolate(step.params.name) if getattr(step.params, "name", None) else None
     name = name or step.name or step.id
+    _before_read(ctx)
     # 节点 id 也放进名称；context 会再补运行内地址前缀，产物名形如 `1-2_s6_区服信息`。
     info = ctx.save_screenshot(f"{step.id}_{name}")
     return {

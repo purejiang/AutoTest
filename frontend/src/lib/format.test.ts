@@ -238,3 +238,60 @@ describe('stepSubScriptContext', () => {
     expect(stepSubScriptContext({ ...base, output: null })).toBeNull()
   })
 })
+
+describe('boundary events', () => {
+  it('labels and tones for popup/boundary events', () => {
+    expect(runEventTone('popup_detected')).toBe('amber')
+    expect(runEventTone('popup_handled')).toBe('green')
+    expect(runEventTone('boundary_violation')).toBe('red')
+    expect(runEventLabel('popup_detected')).toBe('弹窗检测')
+    expect(runEventLabel('popup_handled')).toBe('弹窗处理')
+    expect(runEventLabel('boundary_violation')).toBe('边界终止')
+  })
+
+  it('summarizes popup_detected / popup_handled / boundary_violation', () => {
+    const detected = summarizeRunEvent({
+      type: 'popup_detected',
+      payload: {
+        step_id: 's1',
+        package: 'com.android.permissioncontroller',
+        rule_id: 'allow-notification',
+        matched_text: '发送通知',
+      },
+    })
+    expect(detected).toContain('s1 检测到弹窗')
+    expect(detected).toContain('allow-notification')
+    expect(detected).toContain('发送通知')
+
+    const handled = summarizeRunEvent({
+      type: 'popup_handled',
+      payload: {
+        step_id: 's1',
+        rule_id: 'allow-notification',
+        action: 'click',
+        package_before: 'com.android.permissioncontroller',
+        package_after: 'com.example.game',
+        rule_handled_count: 1,
+        run_handled_count: 2,
+        duration_ms: 120,
+      },
+    })
+    expect(handled).toContain('已处理弹窗')
+    expect(handled).toContain('com.android.permissioncontroller → com.example.game')
+    expect(handled).toContain('规则 1 次 / 运行 2 次')
+
+    const violation = summarizeRunEvent({
+      type: 'boundary_violation',
+      payload: {
+        step_id: 's1',
+        code: 'APP_ESCAPED',
+        reason: 'unexpected_package',
+        package: 'com.android.launcher',
+        artifact_id: 9,
+      },
+    })
+    expect(violation).toContain('s1 边界终止')
+    expect(violation).toContain('APP_ESCAPED/unexpected_package')
+    expect(violation).toContain('截图 #9')
+  })
+})

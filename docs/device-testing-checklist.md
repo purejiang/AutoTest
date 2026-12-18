@@ -132,7 +132,22 @@
 - [ ] Windows 10/11：`scripts\setup.ps1` + `scripts\dev.ps1` 全流程；adb 路径自动探测生效
 - [ ] 打包版（`sh scripts/build.sh --pack`）双击/命令行启动，前端由后端托管在 8787
 
-## 8. 已知限制（不是 bug，验收时确认文案有说明）
+## 8. 运行边界 / 弹窗防护（v0.4.3）
+
+- [ ] 旧脚本/默认 `mode=off`：运行行为、耗时无可测变化，事件流无 `popup_detected`/`popup_handled`/`boundary_violation`
+- [ ] `strict`：运行中回桌面或切到设置 → 下一次注入前零点击，节点 failed `APP_ESCAPED/unexpected_package`，后续节点 `skipped(after_fail)`，run failed，产物有 `-boundary.png`（`meta.source=boundary`）
+- [ ] `auto` + 清数据后系统权限弹窗（声明规则关闭）→ 点“允许”后验证前台恢复，节点重跑成功，事件含 `popup_detected` + `popup_handled`（两级计数正确）
+- [ ] 系统 ANR / “停止运行”弹窗：声明规则按文本/`resource_id` 关闭；未声明规则时零点击并报 `APP_ESCAPED/no_rule_matched`
+- [ ] 原生应用内公告/隐私协议弹窗（前台仍是目标包）：声明应用内规则（含 `when_text_any`）后命中文本并关闭、验证文本消失；未声明规则时不误判、不额外点击
+- [ ] 等待元素（wait until）或 `when` 轮询期间弹弹窗 → 被打断后处理并从头重跑，`step_started` 只发一次、无失败步骤、retry 计数不变
+- [ ] 规则命中但目标不存在/多个同名按钮 → `POPUP_UNHANDLED/target_not_found|target_ambiguous`，零点击
+- [ ] 关闭后弹窗仍在/反复出现 → `POPUP_UNHANDLED/verify_failed` 或 `rule_exhausted`，不循环点击；总次数上限在第二条规则生效
+- [ ] 关闭/验证期间按停止 → 最终状态 `stopped`，不写边界错误码、不发 `boundary_violation`
+- [ ] 子脚本内触发边界错误 → 根脚本边界生效，错误不被 `on_fail=continue/goto` 或子脚本 handled 吞掉，run failed 且错误码保持
+- [ ] 报告/运行详情展示三类新事件摘要；边界截图与步骤 error 的 `artifact_id` 一致，无重复失败截图
+- [ ] 边界处理耗时计入 `max_total_ms`、不计入 `max_steps`；`off` 脚本耗时无可测变化
+
+## 9. 已知限制（不是 bug，验收时确认文案有说明）
 
 - 密码框输入无法回读校验（u2 限制），只标"未校验"
 - 物理录制在受限 ROM 上可能无 `getevent` 权限 → 走网页录制

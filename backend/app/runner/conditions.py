@@ -275,6 +275,9 @@ def wait_condition_tree(
         if ctx.cancelled_by_ancestor():
             raise ParentStepCancelled("parent step cancelled while evaluating when condition")
         ctx.check_total_timeout()
+        tick = getattr(ctx, "boundary_tick", None)
+        if callable(tick):
+            tick()
 
         snapshot = ConditionSnapshot(ctx.driver)
         now = now_fn() if now_fn is not None else local_now()

@@ -201,6 +201,35 @@ export interface StepNode {
   params: Record<string, unknown>
 }
 
+export type BoundaryMode = 'off' | 'strict' | 'auto'
+export type BoundaryTargetBy = 'text' | 'resource_id' | 'content_desc'
+
+export interface BoundaryClickTarget {
+  by: BoundaryTargetBy
+  value: string
+  index?: number
+}
+
+export type BoundaryDismiss =
+  | { type: 'click'; target: BoundaryClickTarget }
+  | { type: 'key'; key: 'back' }
+
+export interface BoundaryRule {
+  id: string
+  when_package: string[]
+  when_text_any: string[]
+  dismiss: BoundaryDismiss
+  max_per_run: number
+}
+
+/** 运行边界（v0.4.3）：脚本设置里的可选字段；旧脚本缺省按 off 处理。 */
+export interface BoundarySettings {
+  mode: BoundaryMode
+  allowed_packages: string[]
+  max_handled_per_run: number
+  rules: BoundaryRule[]
+}
+
 export interface ScriptSettings {
   default_timeout_ms: number
   /** 全节点默认执行前停顿；节点 delay_before_ms=0 时生效（0 = 不停顿） */
@@ -226,6 +255,8 @@ export interface ScriptSettings {
   screenshot_each_step: boolean
   /** 新建节点默认重跑安全性：只作为新节点初值，不参与运行时继承。 */
   default_rerun_safety: RerunSafety
+  /** 运行边界（可选；缺省等价 mode=off）。 */
+  boundary?: BoundarySettings
 }
 
 export interface ScriptData {

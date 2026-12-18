@@ -146,25 +146,28 @@ export function normalizeDraft(raw: Partial<ScriptData>): ScriptData {
           typeof name === 'string' && Object.prototype.hasOwnProperty.call(variables, name),
       )
     : []
+  const settings: ScriptSettings = {
+    ...DEFAULT_SETTINGS,
+    ...(raw.settings ?? {}),
+    // 旧脚本可能没有该字段或存过 null；统一按关闭处理。
+    network_capture: Boolean(raw.settings?.network_capture),
+    screenshot_each_step: Boolean(raw.settings?.screenshot_each_step),
+    logcat_scope: raw.settings?.logcat_scope === 'app' ? 'app' : 'device',
+    logcat_package: String(raw.settings?.logcat_package ?? ''),
+    default_rerun_safety:
+      rawSafety && RERUN_SAFETY_VALUES.has(rawSafety) ? rawSafety : 'safe',
+    // 旧版同时支持 defaults.retry 与 settings.retry；折叠成单一来源。
+    retry: raw.settings?.retry ?? raw.defaults?.retry ?? null,
+  }
+  // 运行边界：旧脚本缺失/null 时保持缺失（不强迫回写 off），仅用户修改后写入。
+  if (raw.settings?.boundary == null) delete settings.boundary
   return {
     schema_version: raw.schema_version ?? 1,
     name: raw.name ?? '未命名脚本',
     notes: raw.notes ?? '',
     variables,
     required_variables: requiredVariables,
-    settings: {
-      ...DEFAULT_SETTINGS,
-      ...(raw.settings ?? {}),
-      // 旧脚本可能没有该字段或存过 null；统一按关闭处理。
-      network_capture: Boolean(raw.settings?.network_capture),
-      screenshot_each_step: Boolean(raw.settings?.screenshot_each_step),
-      logcat_scope: raw.settings?.logcat_scope === 'app' ? 'app' : 'device',
-      logcat_package: String(raw.settings?.logcat_package ?? ''),
-      default_rerun_safety:
-        rawSafety && RERUN_SAFETY_VALUES.has(rawSafety) ? rawSafety : 'safe',
-      // 旧版同时支持 defaults.retry 与 settings.retry；折叠成单一来源。
-      retry: raw.settings?.retry ?? raw.defaults?.retry ?? null,
-    },
+    settings,
     defaults: { retry: null },
     steps: Array.isArray(raw.steps)
       ? raw.steps.map((step) => ({ ...step, when: step.when ?? null }))

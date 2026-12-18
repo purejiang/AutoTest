@@ -33,7 +33,8 @@ from ..events import RunEventBus
 from ..logs import logger
 from ..models import Artifact, Run, StepResult, now_iso
 from ..run_status import ACTIVE_RUN_STATUSES, TERMINAL_RUN_STATUSES
-from . import conditions, controls, executors
+from . import boundary, conditions, controls, executors
+from .boundary import BoundaryFailure, BoundaryStepFailure, BoundarySuspended
 from .context import (
     PROTECTION_ERROR_CODES,
     BudgetExceeded,
@@ -435,6 +436,7 @@ def run_script_with_context(ctx: RunContext) -> dict[str, Any]:
             ctx.step_index = index
             ctx.current_step_id = step.id
             ctx.current_node_address = ctx.node_address(index)
+            boundary_reruns = {"count": 0}
             if control is not None:
                 control.current_step_id = step.id
             # 子脚本内部节点的 step_index 属于子脚本，不能覆盖父运行的进度（否则进度条会跳/对不上）。
@@ -503,25 +505,77 @@ def run_script_with_context(ctx: RunContext) -> dict[str, Any]:
                         "condition_summary": summary_text,
                     },
                 )
-                try:
-                    wait_result = conditions.wait_condition_tree(ctx, when)
-                except RunFailed as exc:
-                    if exc.code not in PROTECTION_ERROR_CODES:
+                while True:
+                    ctx.reset_mutation_flag()
+                    try:
+                        wait_result = conditions.wait_condition_tree(ctx, when)
+                        break
+                    except BoundarySuspended as exc:
+                        boundary_reruns["count"] += 1
+                        if boundary_reruns["count"] > boundary.MAX_RERUNS_PER_STEP:
+                            boundary.emit_detected(ctx, exc.detection)
+                            _fail_boundary_step(
+                                ctx,
+                                step,
+                                index,
+                                boundary.too_many_suspends_failure(exc.detection),
+                                0,
+                                now_iso(),
+                                0,
+                                None,
+                                steps,
+                                outcomes,
+                            )
+                        try:
+                            outcome = boundary.resolve(ctx, step, index)
+                        except RunFailed as resolve_exc:
+                            if resolve_exc.code not in PROTECTION_ERROR_CODES:
+                                raise
+                            _record_attempt(
+                                ctx,
+                                step,
+                                index,
+                                "failed",
+                                0,
+                                now_iso(),
+                                0,
+                                _error_from_exception(resolve_exc),
+                                None,
+                            )
+                            outcomes[step.id] = "failed"
+                            _skip_remaining(ctx, steps, index + 1, outcomes)
+                            raise
+                        if outcome.failure is not None:
+                            _fail_boundary_step(
+                                ctx,
+                                step,
+                                index,
+                                outcome.failure,
+                                0,
+                                now_iso(),
+                                0,
+                                None,
+                                steps,
+                                outcomes,
+                            )
+                        continue
+                    except RunFailed as exc:
+                        if exc.code not in PROTECTION_ERROR_CODES:
+                            raise
+                        _record_attempt(
+                            ctx,
+                            step,
+                            index,
+                            "failed",
+                            0,
+                            now_iso(),
+                            0,
+                            _error_from_exception(exc),
+                            None,
+                        )
+                        outcomes[step.id] = "failed"
+                        _skip_remaining(ctx, steps, index + 1, outcomes)
                         raise
-                    _record_attempt(
-                        ctx,
-                        step,
-                        index,
-                        "failed",
-                        0,
-                        now_iso(),
-                        0,
-                        _error_from_exception(exc),
-                        None,
-                    )
-                    outcomes[step.id] = "failed"
-                    _skip_remaining(ctx, steps, index + 1, outcomes)
-                    raise
                 when_info = {
                     "met": bool(wait_result.met),
                     "waited_ms": int(wait_result.waited_ms),
@@ -664,9 +718,22 @@ def run_script_with_context(ctx: RunContext) -> dict[str, Any]:
                 # 锚 = 本步动作真正开始执行的时刻（每次 attempt 都刷新，retry 后不会连点）。
                 timeline.mark(step.id, started_active)
                 timeout_ms = _step_timeout(ctx, step)
-                attempt = ctx.begin_step(timeout_ms)
                 try:
-                    output = _execute_step_with_timeout(ctx, step, timeout_ms, attempt)
+                    output = _execute_with_boundary(ctx, step, index, timeout_ms, boundary_reruns)
+                except BoundaryStepFailure as exc:
+                    step_duration = max(0, ctx.active_elapsed_ms() - started_active)
+                    _fail_boundary_step(
+                        ctx,
+                        step,
+                        index,
+                        exc.failure,
+                        attempts,
+                        started_iso,
+                        step_duration,
+                        when_info,
+                        steps,
+                        outcomes,
+                    )
                 except RunStopped:
                     step_duration = max(0, ctx.active_elapsed_ms() - started_active)
                     stop_error = {"code": "STOPPED", "message": "run stopped"}
@@ -1152,6 +1219,134 @@ def _execute_step_with_timeout(
     return result if isinstance(result, dict) else {}
 
 
+def _execute_with_boundary(
+    ctx: RunContext,
+    step: Any,
+    index: int,
+    timeout_ms: int,
+    rerun_counter: dict[str, int],
+) -> dict[str, Any]:
+    """执行节点；未注入前被边界打断时由引擎线程 resolve 并重跑（不消耗 retry/attempt）。"""
+    while True:
+        attempt = ctx.begin_step(timeout_ms)
+        try:
+            return _execute_step_with_timeout(ctx, step, timeout_ms, attempt)
+        except BoundarySuspended as exc:
+            # 边界处置在节点超时之外、引擎线程执行：先结束本次节点计时。
+            ctx.end_step()
+            rerun_counter["count"] = int(rerun_counter.get("count", 0)) + 1
+            if rerun_counter["count"] > boundary.MAX_RERUNS_PER_STEP:
+                boundary.emit_detected(ctx, exc.detection)
+                raise BoundaryStepFailure(boundary.too_many_suspends_failure(exc.detection)) from None
+            outcome = boundary.resolve(ctx, step, index)
+            if outcome.failure is not None:
+                raise BoundaryStepFailure(outcome.failure) from None
+            # 已恢复/已关闭并验证：从头重跑本节点（下一次 begin_step 复位 attempt_mutated 与超时窗口）。
+            continue
+
+
+def _capture_boundary_evidence(
+    ctx: RunContext,
+    step: Any,
+    address: str,
+    reason: str,
+) -> int | None:
+    """边界失败留证：daemon 线程 + failure_screenshot_timeout_ms；不受 screenshot_on_fail 影响。"""
+    cancel = threading.Event()
+    timeout_s = max(
+        0.1,
+        int(ctx.limits.get("failure_screenshot_timeout_ms", 5_000) or 5_000) / 1000.0,
+    )
+    box: dict[str, Any] = {}
+
+    def _target() -> None:
+        try:
+            info = ctx.save_screenshot(
+                f"{step.id}_{getattr(step, 'name', '') or step.id}-boundary",
+                None,
+                force=True,
+                step_id=step.id,
+                node_address=address,
+                cancel_event=cancel,
+                meta={"source": "boundary", "reason": str(reason)},
+            )
+            box["artifact_id"] = info.get("artifact_id")
+        except (StepTimeout, ParentStepCancelled):
+            logger.debug("boundary evidence cancelled run=%s step=%s", ctx.run_id, step.id)
+        except Exception:  # noqa: BLE001 - 证据失败不能影响终止
+            logger.exception("failed to save boundary evidence run=%s step=%s", ctx.run_id, step.id)
+
+    thread = threading.Thread(
+        target=_target,
+        name=f"autotest-boundary-shot-{ctx.run_id}-{getattr(step, 'id', '?')}",
+        daemon=True,
+    )
+    thread.start()
+    thread.join(timeout_s)
+    if thread.is_alive():
+        cancel.set()
+        logger.warning(
+            "boundary evidence timed out after %.1fs run=%s step=%s; discarded",
+            timeout_s,
+            ctx.run_id,
+            step.id,
+        )
+        return None
+    artifact_id = box.get("artifact_id")
+    return int(artifact_id) if isinstance(artifact_id, int) else None
+
+
+def _fail_boundary_step(
+    ctx: RunContext,
+    step: Any,
+    index: int,
+    failure: BoundaryFailure,
+    attempts: int,
+    started_iso: str,
+    duration_ms: int,
+    when_info: dict[str, Any] | None,
+    steps: list[Any],
+    outcomes: dict[str, str],
+) -> None:
+    """边界失败统一收口：留证 → boundary_violation → 当前节点 failed → 其余 skipped → RunFailed。"""
+    address = ctx.node_address(index)
+    artifact_id = _capture_boundary_evidence(ctx, step, address, failure.reason)
+    details = failure.details()
+    if artifact_id is not None:
+        details["artifact_id"] = artifact_id
+    error = {"code": failure.code, "message": failure.message, "details": details}
+    payload: dict[str, Any] = {
+        "step_id": step.id,
+        "node_address": address,
+        "code": failure.code,
+        "reason": failure.reason,
+    }
+    for key in ("package", "activity", "rule_id"):
+        value = getattr(failure, key, None)
+        if value:
+            payload[key] = value
+    if artifact_id is not None:
+        payload["artifact_id"] = artifact_id
+    _safe_emit(ctx.run_id, "boundary_violation", payload)
+    boundary.clear_pending(ctx)
+    output = {"artifact_id": artifact_id} if artifact_id is not None else None
+    _record_attempt(
+        ctx,
+        step,
+        index,
+        "failed",
+        attempts,
+        started_iso,
+        duration_ms,
+        error,
+        output,
+        when_info=when_info,
+    )
+    outcomes[step.id] = "failed"
+    _skip_remaining(ctx, steps, index + 1, outcomes)
+    raise RunFailed(failure.code, failure.message, step_id=step.id, details=details)
+
+
 def _error_from_exception(exc: BaseException) -> dict[str, Any]:
     if isinstance(exc, StepAbandoned):
         # StepAbandoned 是 StepTimeout 的子类，必须先判断：worker 仍卡在设备调用里，
@@ -1464,7 +1659,7 @@ def _record_attempt(
         or has_screenshot
         or ctx.should_stop()
         or ctx.cancelled_by_ancestor()
-        or error_code in {"STOPPED", "TOTAL_TIMEOUT", "MAX_STEPS_EXCEEDED"}
+        or error_code in {"STOPPED", "TOTAL_TIMEOUT", "MAX_STEPS_EXCEEDED", "APP_ESCAPED", "POPUP_UNHANDLED"}
     )
     if status == "failed" and not skip_failure_shot:
         _capture_failure_screenshot(ctx, step, step_result_id, address)

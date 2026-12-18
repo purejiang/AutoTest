@@ -326,6 +326,30 @@ v0.3.x 补上（契约 §3 `settings.screenshot_each_step` + §「截图标注�
    粘贴不生效时 Ctrl+V 被当成普通按键。驱动已改为 ASCII 走 `adb input text`、中文走无障碍 `set_text`；
    同时输入节点可勾「输入后收起键盘」，避免键盘挡住后续点击。
 9. 真机被人同时使用时前台会变，运行会互相干扰：跑前确认设备空闲；被抢占时断言会如实失败（这是正确行为）。
+10. **运行边界（Boundary Guard，v0.4.3）**：需要在非预期弹窗（系统权限、OEM 弹窗、公告/隐私协议）出现时自动处理，
+    在脚本设置「运行边界」声明 `mode: auto`、`allowed_packages`（本次运行允许在前台的应用包）和显式规则。
+    `strict` 只检查前台包名、不处理弹窗；`off`（默认）行为与旧脚本完全一致。
+11. 规则里的 `when_package` 是**精确包名**（系统权限弹窗常见 `com.android.permissioncontroller` /
+    `com.google.android.permissioncontroller`，不同 ROM 包名可能不同，先看层级树/前台包名再写规则）；
+    `when_text_any` 对可见节点 `text`/`content_desc` 做大小写敏感子串匹配。
+    **应用内规则**（`when_package` 含 `allowed_packages` 里的包）必须配置 `when_text_any`，避免在正常页面上误关闭。
+    系统权限弹窗规则示例（按实际 ROM 的包名/文案调整）：
+    ```json
+    {"mode": "auto", "allowed_packages": ["com.example.game"],
+     "rules": [{"id": "allow-notification",
+                "when_package": ["com.android.permissioncontroller", "com.google.android.permissioncontroller"],
+                "when_text_any": ["发送通知", "允许通知"],
+                "dismiss": {"type": "click", "target": {"by": "text", "value": "允许"}},
+                "max_per_run": 1}]}
+    ```
+12. `dismiss` 只支持点击 `text`/`resource_id`/`content_desc` 唯一可见命中或 `key: back`；目标缺失/多个同名按钮时
+    按 `target_not_found` / `target_ambiguous` 终止，**不会猜坐标**。每次关闭后最多等 2 秒验证前台回到允许包
+    （应用内规则还要确认命中文本消失）；验证失败立即终止，不循环点击。每个规则 `max_per_run` 与运行总次数
+    `max_handled_per_run` 都有上限；所有次数耗尽/处理不了都会以 `POPUP_UNHANDLED/*` 失败并留边界截图。
+13. **纯 GL/Unity/Canvas 渲染的应用内弹窗**在 `dump_hierarchy` 里看不到，声明式规则不生效，仍需脚本节点
+    （现有 `when`/`wait`/`click`）处理；系统包名只用于规则匹配，平台不内置任何自动点击系统弹窗的默认规则。
+14. 需要合法跨应用跳转（例如由 `com.android.phone` 承载的系统设置页）时，把目标包加入 `allowed_packages`，
+    或声明规则处理后再继续；否则按 `APP_ESCAPED` 终止是预期的 fail-fast 行为。
 
 ## 5. 仍需真机/真浏览器确认（回归时补）
 
