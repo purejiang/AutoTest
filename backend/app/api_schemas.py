@@ -420,6 +420,8 @@ class ScriptUpdateRequest(BaseModel):
     project_id: str | None = None
     enabled: bool | None = None
     disabled_reason: str | None = Field(default=None, max_length=500)
+    # 乐观并发版本：读取脚本时的 updated_at；不传保持旧行为（不比较）。
+    expected_updated_at: str | None = None
 
 
 class ScriptValidateRequest(BaseModel):

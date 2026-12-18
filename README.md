@@ -72,6 +72,19 @@ macOS 还可以双击根目录的「停止AutoTest.command」。v0.2 默认构�
 生产/长期部署（macOS / Windows / Linux、Windows 服务、Linux systemd、udev、PyInstaller 单文件、反向代理与安全边界）
 见 [docs/deployment.md](docs/deployment.md)。
 
+### 外部调用：CLI + MCP（v0.4.2）
+
+AutoTest 不内置模型，不提供“生成脚本 / 分析失败 / 解释日志”等平台内 AI 功能；现有能力通过独立安装的
+`agent/` 项目暴露为 CLI（`autotest`）与 MCP（`autotest mcp`，stdio），由外部 AI 或人按需调用：
+
+- 后端仍是唯一执行者；CLI/MCP 只通过回环 REST 操作正在运行的 AutoTest，不加载驱动、不读写脚本/数据库文件，
+  不会自动启动后端，不开放局域网/公网。
+- 能力覆盖：状态与设备、真实镜像会话、单张截图与有界界面检查、节点规范/脚本校验与显式创建/更新（带版本冲突保护）、
+  运行启动/有界等待/详情/列表/停止。
+- 脚本由外部 AI 编写：先读 `script_guide`、看设备与界面，再提交 `script_validate` 校验，通过后才创建/更新。
+- 安装、MCP 客户端配置、CLI 示例、权限边界与敏感数据提醒见 [agent/README.md](agent/README.md)。
+- 控制台已移除旧的“AI 助手 / AI 操作”占位，不保留任何隐式生成入口。
+
 ### 前端技术栈与回滚（v0.2）
 
 | 目录 | 说明 |

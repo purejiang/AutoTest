@@ -474,6 +474,13 @@ details.missing_sub_scripts 列出引用节点，不创建 Run。
   details.field=`project_id`，此时记录不变）；`enabled: true` 顺带清空 `disabled_reason`。
   只传这些字段 = **元数据修改**：不重新校验内容、不改 `updated_at`（「最近修改」仍指内容改动）；
   `name/notes/data` 任一传入仍是内容修改（校验 + 刷新 `updated_at`）。三者都没传 → 400 INVALID_ARGUMENT。
+- `PUT /api/scripts/{id}` 追加可选 `expected_updated_at`（乐观并发版本，读取脚本时的 `updated_at`）：传入时在
+  同一把脚本写锁内比较当前记录，匹配才写入；不匹配返回 409 `CONFLICT`，details=
+  `{reason:"updated_at_mismatch", script_id, expected_updated_at, current_updated_at}`，脚本文件不变；
+  不传保持旧行为。内容修改时 `updated_at` 严格递增（毫秒精度下同毫秒连续写入顺延 1ms）；元数据修改仍不刷新
+  `updated_at`，但显式传了 `expected_updated_at` 也会先做版本比较。脚本写锁覆盖 update/create/delete/restore/
+  purge/duplicate/import/restore-from-run/批量更新/回收站清理等文件写入口；当前为单后端进程线程锁，
+  不支持多个后端进程同写同一 `scripts_dir`。
 - `POST /api/scripts/bulk-update {ids≤200, project_id?, enabled?, disabled_reason?}` → `{updated, failed:[{id,code,message}]}`
   （对齐 bulk-delete：去重、至少显式传一个字段否则 422、单条失败不影响其他）。用于批量移动 / 禁用 / 启用。
 - `POST /api/scripts {project_id?}`：新建时直接归入项目（未知 → 422）；`duplicate` 继承 `project_id`、一律启用；

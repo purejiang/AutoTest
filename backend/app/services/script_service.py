@@ -18,9 +18,11 @@
 from __future__ import annotations
 
 import copy
+import functools
 import json
 import os
 import re
+import threading
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -54,6 +56,23 @@ _ENABLED_FILTERS: tuple[str, ...] = ("all", "true", "false")
 UNASSIGNED = "none"
 # 「没传这个字段」的哨兵：update/bulk-update 用它区分「不改」和「显式设为 null / 空」。
 _UNSET = object()
+
+# 脚本文件写锁：所有会创建 / 改写 / 移动脚本文件的入口共用同一把可重入锁。
+# 锁内完成读改写（例如 update 的版本比较 + 校验 + 落盘），避免并发覆盖人的编辑，
+# 也避免“更新与删除/恢复交错”把已删脚本写回。当前后端为单进程，线程锁足够；
+# 不支持多个后端进程同时写同一个 scripts_dir。
+_SCRIPT_WRITE_LOCK = threading.RLock()
+
+
+def _serialized_write(fn: Any) -> Any:
+    """给脚本写入口加同一把可重入写锁（支持批量入口内部再调用单条写函数）。"""
+
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        with _SCRIPT_WRITE_LOCK:
+            return fn(*args, **kwargs)
+
+    return wrapper
 
 # ---------------------------------------------------------------- 回收站
 # 软删除 = 把脚本文件移动到 <scripts_dir>/.trash/<id>.json，记录 _deleted_at；
@@ -126,6 +145,8 @@ def _atomic_write_json(path: Path, record: dict[str, Any]) -> Path:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, path)
+    # 写入后立即失效缓存：不依赖文件系统 mtime 粒度，避免同 (mtime_ns, size) 读到旧记录。
+    _RECORD_CACHE.pop(str(path), None)
     return path
 
 
@@ -234,6 +255,16 @@ def _parse_iso(value: Any) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
+def _next_updated_at(previous: Any) -> str:
+    """生成严格大于旧 updated_at 的新时间戳（毫秒精度下同毫秒连续写入也保证版本变化）。"""
+    stamp = now_iso()
+    prev = _parse_iso(previous)
+    current = _parse_iso(stamp)
+    if prev is not None and current is not None and current <= prev:
+        stamp = (prev + timedelta(milliseconds=1)).isoformat(timespec="milliseconds")
+    return stamp
+
+
 def _trash_deleted_at(record: dict[str, Any], path: Path) -> str:
     raw = record.get(_DELETED_AT_KEY)
     if isinstance(raw, str) and raw.strip():
@@ -286,6 +317,18 @@ def read_record(script_id: str) -> dict[str, Any]:
     """脚本记录的**可修改副本**（深拷贝）；不存在 -> NOT_FOUND。只读场景走 _records()/_read_record()。"""
     path = _script_path(script_id)
     record = _read_record(path) if path.exists() else None
+    if record is None:
+        raise not_found("script", script_id)
+    return copy.deepcopy(record)
+
+
+def _read_record_fresh(script_id: str) -> dict[str, Any]:
+    """写锁内读取最新记录：强制绕过缓存重新解析，避免读到并发/同时间戳的旧版本。"""
+    path = _script_path(script_id)
+    if not path.exists():
+        raise not_found("script", script_id)
+    _RECORD_CACHE.pop(str(path), None)
+    record = _read_record(path)
     if record is None:
         raise not_found("script", script_id)
     return copy.deepcopy(record)
@@ -865,6 +908,7 @@ def _save_record(
     return record
 
 
+@_serialized_write
 def create_script(
     session: Session,
     name: str,
@@ -886,6 +930,7 @@ def create_script(
     return _record_to_dict(record)
 
 
+@_serialized_write
 def create_script_record(
     session: Session | None,
     data: dict[str, Any],
@@ -913,6 +958,37 @@ def create_script_record(
     return _record_to_dict(record)
 
 
+@_serialized_write
+def restore_script_from_run(session: Session, run_id: int) -> dict[str, Any]:
+    """从运行快照恢复丢失的脚本文件（保留原 script_id）；exists 检查与创建在同一写锁内。"""
+    run = session.get(Run, int(run_id))
+    if run is None:
+        raise ApiError("NOT_FOUND", f"run {run_id} not found", {"id": run_id})
+    script_id = str(run.script_id or "").strip()
+    if not script_id:
+        raise ApiError("INVALID_ARGUMENT", "run has no script_id", {"id": run_id})
+    if exists(script_id) or trash_exists(script_id):
+        raise ApiError(
+            "CONFLICT",
+            "script already exists (active or in trash)",
+            {"id": script_id},
+        )
+    snapshot = run.script_snapshot if isinstance(run.script_snapshot, dict) else None
+    if not snapshot or not snapshot.get("steps"):
+        raise ApiError("INVALID_ARGUMENT", "run has no usable script snapshot", {"id": run_id})
+    record = create_script_record(
+        session,
+        snapshot,
+        name=str(run.script_name or snapshot.get("name") or script_id),
+        source="restored",
+        script_id=script_id,
+        created_at=run.created_at,
+    )
+    logger.info("script restored from run snapshot: %s <- run %s", script_id, run_id)
+    return record
+
+
+@_serialized_write
 def update_script(
     session: Session,
     script_id: str,
@@ -923,12 +999,29 @@ def update_script(
     project_id: Any = _UNSET,
     enabled: Any = _UNSET,
     disabled_reason: Any = _UNSET,
+    expected_updated_at: str | None = None,
 ) -> dict[str, Any]:
     """更新脚本。name/notes/data 任一传入 = 内容修改（校验 + 刷新 updated_at）；
     只传归属 / 启停字段 = 元数据修改：不重新校验内容、不改 updated_at（「最近修改」仍指内容改动）。
     project_id / enabled / disabled_reason 未传（_UNSET）时保持原值；显式传 null / 空串 = 未归类。
+
+    expected_updated_at：可选乐观并发版本（读取时的 updated_at）。传入时在同一把脚本写锁内
+    与当前记录比较，不一致抛 409 CONFLICT（details.current_updated_at）；不传保持旧行为。
     """
-    record = read_record(script_id)
+    record = _read_record_fresh(script_id)
+    if expected_updated_at is not None:
+        current_version = str(record.get("updated_at") or "")
+        if current_version != str(expected_updated_at):
+            raise ApiError(
+                "CONFLICT",
+                "script has been modified",
+                {
+                    "reason": "updated_at_mismatch",
+                    "script_id": str(record["id"]),
+                    "expected_updated_at": str(expected_updated_at),
+                    "current_updated_at": current_version,
+                },
+            )
     content_changed = data is not None or name is not None or notes is not None
     metadata_given = any(value is not _UNSET for value in (project_id, enabled, disabled_reason))
     if not content_changed and not metadata_given:
@@ -955,7 +1048,7 @@ def update_script(
         record["notes"] = str(payload.get("notes") or "")
         record["schema_version"] = int(payload.get("schema_version") or 1)
         record["data"] = payload
-        record["updated_at"] = now_iso()
+        record["updated_at"] = _next_updated_at(record.get("updated_at"))
     # 先归一（项目不存在 → 422，此时记录还没被改动），再写。
     normalized = {
         "project_id": _normalize_project_id(project_id) if project_id is not _UNSET else _UNSET,
@@ -982,6 +1075,7 @@ def script_ids_in_project(project_id: str | None) -> list[str]:
     ]
 
 
+@_serialized_write
 def bulk_update_scripts(
     session: Session,
     script_ids: list[str],
@@ -1175,6 +1269,7 @@ def _check_deletable_references(
     )
 
 
+@_serialized_write
 def delete_script(
     session: Session,
     script_id: str,
@@ -1200,6 +1295,7 @@ def delete_script(
     }
 
 
+@_serialized_write
 def restore_script(session: Session, script_id: str) -> dict[str, Any]:
     """从回收站恢复：同 id 移回 active 目录；active 已存在则 409。"""
     record = _read_trash_record(script_id)
@@ -1219,6 +1315,7 @@ def restore_script(session: Session, script_id: str) -> dict[str, Any]:
     return _record_to_dict(restored, _last_runs(session, [str(restored["id"])]).get(str(restored["id"])))
 
 
+@_serialized_write
 def purge_script(
     session: Session,
     script_id: str,
@@ -1245,6 +1342,7 @@ def purge_script(
     return {"ok": True, "id": str(script_id)}
 
 
+@_serialized_write
 def empty_trash(session: Session) -> dict[str, Any]:
     """清空回收站：被 active 脚本引用的条目跳过并放进 failed，不中断整批。"""
     purged = 0
@@ -1263,6 +1361,7 @@ def empty_trash(session: Session) -> dict[str, Any]:
     return {"purged": purged, "failed": failed}
 
 
+@_serialized_write
 def purge_expired_trash(session: Session) -> int:
     """清理超过 30 天的回收站条目；被引用的条目保留并告警，不影响启动。"""
     directory = _trash_dir()
@@ -1289,6 +1388,7 @@ def purge_expired_trash(session: Session) -> int:
     return purged
 
 
+@_serialized_write
 def duplicate_script(session: Session, script_id: str, name: str | None = None) -> dict[str, Any]:
     record = read_record(script_id)
     new_name = (name or "").strip() or f"{record.get('name') or '脚本'} 副本"
@@ -1308,6 +1408,7 @@ def duplicate_script(session: Session, script_id: str, name: str | None = None) 
     return _record_to_dict(clone)
 
 
+@_serialized_write
 def import_script(
     session: Session,
     data: dict[str, Any],
@@ -1331,6 +1432,7 @@ def import_script(
 
 
 # ---------------------------------------------------------------- 迁移
+@_serialized_write
 def migrate_db_scripts_to_files() -> int:
     """一次性迁移：旧版脚本在 scripts 表里，v0.2.8 起以 JSON 文件为准。
 
@@ -1393,6 +1495,8 @@ __all__ = [
     "read_script_data",
     "record_enabled",
     "record_project_id",
+    "restore_script",
+    "restore_script_from_run",
     "script_facets",
     "script_ids_in_project",
     "script_names",

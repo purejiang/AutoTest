@@ -2447,6 +2447,8 @@ export interface components {
             disabled_reason?: string | null;
             /** Enabled */
             enabled?: boolean | null;
+            /** Expected Updated At */
+            expected_updated_at?: string | null;
             /** Name */
             name?: string | null;
             /** Notes */

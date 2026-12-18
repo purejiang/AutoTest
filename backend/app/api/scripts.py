@@ -34,7 +34,6 @@ from ..db import session_scope
 from ..deps import get_db
 from ..errors import ApiError
 from ..logs import logger
-from ..models import Run
 from ..services import script_service
 
 router = APIRouter(prefix="/api/scripts", tags=["scripts"])
@@ -133,31 +132,7 @@ def restore_from_run(
     payload: RestoreFromRunRequest, session: Session = Depends(get_db)
 ) -> dict[str, Any]:
     """从运行快照恢复丢失的脚本文件（保留原 script_id，供历史运行继续打开）。"""
-    run = session.get(Run, int(payload.run_id))
-    if run is None:
-        raise ApiError("NOT_FOUND", f"run {payload.run_id} not found", {"id": payload.run_id})
-    script_id = str(run.script_id or "").strip()
-    if not script_id:
-        raise ApiError("INVALID_ARGUMENT", "run has no script_id", {"id": payload.run_id})
-    if script_service.exists(script_id) or script_service.trash_exists(script_id):
-        raise ApiError(
-            "CONFLICT",
-            "script already exists (active or in trash)",
-            {"id": script_id},
-        )
-    snapshot = run.script_snapshot if isinstance(run.script_snapshot, dict) else None
-    if not snapshot or not snapshot.get("steps"):
-        raise ApiError("INVALID_ARGUMENT", "run has no usable script snapshot", {"id": payload.run_id})
-    record = script_service.create_script_record(
-        session,
-        snapshot,
-        name=str(run.script_name or snapshot.get("name") or script_id),
-        source="restored",
-        script_id=script_id,
-        created_at=run.created_at,
-    )
-    logger.info("script restored from run snapshot: %s <- run %s", script_id, payload.run_id)
-    return record
+    return script_service.restore_script_from_run(session, int(payload.run_id))
 
 
 @router.post("")
@@ -191,6 +166,7 @@ def update_script(
         name=payload.name,
         notes=payload.notes,
         data=payload.data,
+        expected_updated_at=payload.expected_updated_at,
         **metadata,
     )
 

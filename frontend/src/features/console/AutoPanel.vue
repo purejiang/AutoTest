@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { MagicStick, Refresh, Search, VideoPlay } from '@element-plus/icons-vue'
+import { Refresh, Search, VideoPlay } from '@element-plus/icons-vue'
 import { useDebounceFn } from '@vueuse/core'
 import { useQueryClient } from '@tanstack/vue-query'
 import { ElMessage } from 'element-plus'
@@ -453,19 +453,6 @@ watch(
         />
       </div>
 
-      <div class="ai-card">
-        <div class="ai-title">
-          <el-icon><MagicStick /></el-icon>
-          AI 操作
-          <span class="tag violet">规划中</span>
-        </div>
-        <p>用自然语言描述目标，自动规划并执行；当前只预留入口，还没有接入后端能力。</p>
-        <div class="ai-actions">
-          <el-button size="small" disabled>描述任务生成脚本</el-button>
-          <el-button size="small" disabled>AI 实时接管</el-button>
-        </div>
-      </div>
-
       <div class="hint auto-foot">
         点击脚本标题进入编辑器；点「运行」直接用当前参数开始，需要换值时用「参数」或运行前弹窗。
       </div>
@@ -631,45 +618,6 @@ watch(
 .run-params-btn {
   flex: none;
   color: var(--muted-2);
-}
-
-.ai-card {
-  flex: none;
-  margin-top: 10px;
-  padding: 11px;
-  border: 1px dashed var(--line-2);
-  border-radius: 8px;
-  background: linear-gradient(135deg, var(--surface-2), var(--surface));
-}
-
-.ai-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--ink);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.ai-title .el-icon {
-  color: var(--violet);
-}
-
-.ai-card p {
-  margin: 5px 0 8px;
-  color: var(--muted-2);
-  font-size: 10.5px;
-  line-height: 1.5;
-}
-
-.ai-actions {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.ai-actions .el-button {
-  opacity: 0.55;
 }
 
 .auto-foot {

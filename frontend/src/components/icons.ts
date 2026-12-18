@@ -41,7 +41,6 @@ export const SIGNAL_ICON_NAMES = [
   'search',
   'send',
   'settings',
-  'sparkles',
   'stop',
   'sun',
   'terminal',

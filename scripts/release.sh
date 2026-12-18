@@ -6,8 +6,9 @@
 #   sh scripts/release.sh 0.2.0 --no-tag   # 只改版本号+提交，不打 tag
 #   sh scripts/release.sh 0.2.0 --rebuild  # 发版后顺手重建前端产物（dist 不进 git，此步可选）
 #
-# 版本号同步范围（Vue 主前端）：
+# 版本号同步范围（Vue 主前端 + 独立 agent 入口）：
 #   backend/pyproject.toml  /  backend/app/__init__.py  /  frontend/package.json  /  frontend/package-lock.json
+#   agent/pyproject.toml（存在时）
 # frontend-react/ 是 v0.1.3 的冻结回滚备份，release 不修改、不同步它的版本号。
 # 发版前要求工作区干净（避免把未提交改动卷进 tag）。
 set -euo pipefail
@@ -100,6 +101,27 @@ PY
 #          否则每次发版后第一次 uv run 都会把工作区弄脏）
 if command -v uv >/dev/null 2>&1; then
   (cd backend && uv lock >/dev/null 2>&1) || echo "    [warn] uv lock 失败（离线/网络问题？），锁文件可能滞后" >&2
+fi
+
+# ---- 1.6) agent 独立项目版本号（存在时同步；agent/ 单独安装，不塞入后端/单文件包）
+if [ -f agent/pyproject.toml ]; then
+  python3 - "$VERSION" <<'PY'
+import pathlib
+import re
+import sys
+
+version = sys.argv[1]
+pyproject = pathlib.Path("agent/pyproject.toml")
+text = pyproject.read_text(encoding="utf-8")
+new_text, count = re.subn(r'(?m)^version = "[^"]+"', f'version = "{version}"', text, count=1)
+if count != 1:
+    raise SystemExit("agent/pyproject.toml 里没找到 version 字段")
+pyproject.write_text(new_text, encoding="utf-8")
+print(f"    agent 版本 -> {version}")
+PY
+  if command -v uv >/dev/null 2>&1; then
+    (cd agent && uv lock >/dev/null 2>&1) || echo "    [warn] agent uv lock 失败，锁文件可能滞后" >&2
+  fi
 fi
 
 # ---- 2) 前端版本号（只同步 frontend/：package.json + package-lock.json）

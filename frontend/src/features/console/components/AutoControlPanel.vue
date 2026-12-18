@@ -440,24 +440,6 @@ function openRun(runId: number): void {
       </button>
     </section>
 
-    <!-- AI 占位（不接接口） -->
-    <section class="console-sect console-auto-foot">
-      <div class="console-ai-card">
-        <div class="console-ai-head">
-          <span class="console-ai-ico"><SignalIcon name="sparkles" :size="14" /></span>
-          <span>
-            <span class="console-ai-title">AI 助手 <span class="tag violet">即将上线</span></span>
-            <span class="console-ai-sub">用自然语言生成脚本、分析失败、解释日志。</span>
-          </span>
-        </div>
-        <div class="console-ai-actions">
-          <button type="button" disabled title="即将上线">生成脚本</button>
-          <button type="button" disabled title="即将上线">分析失败</button>
-          <button type="button" disabled title="即将上线">解释日志</button>
-        </div>
-      </div>
-    </section>
-
     <AddScriptsDialog
       :open="addOpen"
       :queued-ids="queuedIds"

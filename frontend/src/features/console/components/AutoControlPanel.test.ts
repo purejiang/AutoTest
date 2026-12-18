@@ -125,9 +125,11 @@ describe('AutoControlPanel', () => {
     expect(wrapper.text()).toContain('待运行')
     expect(wrapper.text()).toContain('运行变量')
     expect(wrapper.text()).toContain('最近运行')
-    expect(wrapper.text()).toContain('AI 助手')
-    expect(wrapper.text()).toContain('即将上线')
     expect(wrapper.text()).toContain('按添加顺序执行 · 失败即停')
+    // 平台不内置 AI 入口：旧占位文案与按钮不得再出现。
+    for (const removed of ['AI 助手', 'AI 操作', '即将上线', '生成脚本', '分析失败', '解释日志']) {
+      expect(wrapper.text()).not.toContain(removed)
+    }
   })
 
   it('starts the queue from the run button after a clean preflight', async () => {

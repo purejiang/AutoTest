@@ -154,6 +154,85 @@ def test_update_validation_error_envelope(core_client) -> None:
     assert "duplicate_step_id" in codes
 
 
+def test_update_expected_updated_at_match_and_conflict(core_client) -> None:
+    """expected_updated_at 匹配才写入；过期版本返回冲突和当前版本，且不覆盖内容。"""
+    script = _create(core_client)
+    first = core_client.put(
+        f"/api/scripts/{script['id']}",
+        json={"name": "第一次修改", "expected_updated_at": script["updated_at"]},
+    )
+    assert first.status_code == 200, first.text
+    updated = first.json()
+    assert updated["name"] == "第一次修改"
+    assert updated["updated_at"] > script["updated_at"]
+
+    stale = core_client.put(
+        f"/api/scripts/{script['id']}",
+        json={"name": "过期覆盖", "expected_updated_at": script["updated_at"]},
+    )
+    assert stale.status_code == 409
+    error = stale.json()["error"]
+    assert error["code"] == "CONFLICT"
+    assert error["details"]["reason"] == "updated_at_mismatch"
+    assert error["details"]["expected_updated_at"] == script["updated_at"]
+    assert error["details"]["current_updated_at"] == updated["updated_at"]
+    assert error["details"]["script_id"] == script["id"]
+    current = core_client.get(f"/api/scripts/{script['id']}").json()
+    assert current["name"] == "第一次修改"
+    assert current["updated_at"] == updated["updated_at"]
+
+    # 不传 expected_updated_at 的旧调用保持原行为。
+    legacy = core_client.put(f"/api/scripts/{script['id']}", json={"name": "旧调用"})
+    assert legacy.status_code == 200, legacy.text
+    legacy_updated = legacy.json()
+    assert legacy_updated["name"] == "旧调用"
+    assert legacy_updated["updated_at"] > updated["updated_at"]
+
+
+def test_update_expected_updated_at_metadata_and_validation(core_client) -> None:
+    script = _create(core_client)
+    # 元数据更新带版本：匹配时不刷新 updated_at；不匹配时冲突。
+    meta = core_client.put(
+        f"/api/scripts/{script['id']}",
+        json={"enabled": False, "disabled_reason": "暂停", "expected_updated_at": script["updated_at"]},
+    )
+    assert meta.status_code == 200, meta.text
+    meta_body = meta.json()
+    assert meta_body["enabled"] is False
+    assert meta_body["updated_at"] == script["updated_at"]
+
+    conflict = core_client.put(
+        f"/api/scripts/{script['id']}",
+        json={"enabled": True, "expected_updated_at": "1999-01-01T00:00:00.000+00:00"},
+    )
+    assert conflict.status_code == 409
+    assert core_client.get(f"/api/scripts/{script['id']}").json()["enabled"] is False
+
+    # 校验失败不写文件、不刷新版本（即使版本匹配）。
+    invalid = json.loads(json.dumps(THREE_STEPS))
+    invalid["steps"][1]["id"] = invalid["steps"][0]["id"]
+    rejected = core_client.put(
+        f"/api/scripts/{script['id']}",
+        json={"data": invalid, "expected_updated_at": script["updated_at"]},
+    )
+    assert rejected.status_code == 422
+    after = core_client.get(f"/api/scripts/{script['id']}").json()
+    assert after["updated_at"] == script["updated_at"]
+    assert after["step_count"] == 1
+
+
+def test_update_updated_at_strictly_increases_on_rapid_writes(core_client) -> None:
+    """毫秒精度下连续内容更新也必须得到严格递增的新版本号。"""
+    script = _create(core_client)
+    previous = script["updated_at"]
+    for index in range(5):
+        response = core_client.put(f"/api/scripts/{script['id']}", json={"notes": f"note-{index}"})
+        assert response.status_code == 200, response.text
+        current = response.json()["updated_at"]
+        assert current > previous
+        previous = current
+
+
 def test_create_invalid_script_rejected(core_client) -> None:
     response = core_client.post("/api/scripts", json={"name": "坏脚本", "data": {"steps": []}})
     assert response.status_code == 422
