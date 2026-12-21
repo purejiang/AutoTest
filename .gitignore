@@ -25,6 +25,8 @@ frontend/dist/
 .DS_Store
 .idea/
 .vscode/
+.codegraph/
+.workbuddy/
 
 # local config
 config.local.json
