@@ -1,14 +1,12 @@
 <script setup lang="ts">
 // 控制台左列（v0.3 mockup）：今日概览 + 设备列表 + 快捷脚本。
 // 设备切换/连接/刷新/断开由页面处理；本组件只发事件，不自己调路由。
-import dayjs from 'dayjs'
 import { computed } from 'vue'
 
-import { useRuns } from '@/api/runs'
+import { useTodayRunStats } from '@/api/runs'
 import { useScripts } from '@/api/scripts'
-import type { Device, Run, Script } from '@/types/api'
-import { deviceLabel, formatDuration, formatRelative, runDurationMs } from '@/lib/format'
-import { isTerminalRunStatus } from '@/lib/runStatus'
+import type { Device, Script } from '@/types/api'
+import { deviceLabel, formatDuration, formatRelative } from '@/lib/format'
 import SignalIcon from '@/components/SignalIcon.vue'
 
 const props = withDefaults(
@@ -34,11 +32,11 @@ const emit = defineEmits<{
   close: []
 }>()
 
-// 快捷脚本只列启用的（禁用的后端会拒绝运行）。
-const scriptsQuery = useScripts({ limit: 6, offset: 0, enabled: 'true' })
+// 快捷脚本只列启用的（禁用的后端会拒绝运行），按近 30 天使用次数倒序（最近常用优先）。
+const scriptsQuery = useScripts({ limit: 6, offset: 0, enabled: 'true', sort: 'usage_desc' })
 const scripts = computed<Script[]>(() => scriptsQuery.data.value?.items ?? [])
-const runsQuery = useRuns({ limit: 50, offset: 0 })
-const runs = computed<Run[]>(() => runsQuery.data.value?.items ?? [])
+const statsQuery = useTodayRunStats()
+const stats = computed(() => statsQuery.data.value ?? null)
 
 interface DeviceStateView {
   text: string
@@ -76,35 +74,20 @@ function scriptMeta(script: Script): string {
   return `${steps} 步 · ${lastText}`
 }
 
-// 今日概览：GET /runs 最近 50 条本地聚合（服务端没有「今日统计」接口，不新增后端）。
-const TODAY_SAMPLE = 50
-const todayRuns = computed(() => {
-  const today = dayjs()
-  return runs.value
-    .filter((run) => {
-      const at = dayjs(run.started_at || run.created_at)
-      return at.isValid() && at.isSame(today, 'day')
-    })
-    .slice(0, TODAY_SAMPLE)
+// 今日概览：服务端按当天时间区间聚合（GET /runs/stats）。
+const todayRuns = computed(() => stats.value?.runs ?? 0)
+const todayScripts = computed(() => stats.value?.scripts ?? 0)
+const todayRateText = computed(() => {
+  const rate = stats.value?.success_rate
+  return rate === null || rate === undefined ? '—' : `${Math.round(rate)}%`
 })
-const todayFinished = computed(() => todayRuns.value.filter((run) => isTerminalRunStatus(run.status)))
-const todayPassed = computed(
-  () => todayFinished.value.filter((run) => run.status === 'succeeded').length,
-)
-const todayRate = computed(() =>
-  todayFinished.value.length > 0
-    ? Math.round((todayPassed.value / todayFinished.value.length) * 100)
-    : 0,
-)
-const todayDuration = computed(() =>
-  todayRuns.value.reduce((total, run) => total + (runDurationMs(run) ?? 0), 0),
-)
-const todayFailed = computed(
-  () => todayRuns.value.filter((run) => run.status === 'failed' || run.status === 'aborted').length,
-)
-const todayTitle = computed(
-  () => `按最近 ${TODAY_SAMPLE} 条运行本地聚合：${todayRuns.value.length} 次运行`, 
-)
+const todayAvgText = computed(() => formatDuration(stats.value?.average_duration_ms))
+const todayTitle = computed(() => {
+  const data = stats.value
+  if (!data) return '今日运行统计加载中…'
+  const base = `今日运行 ${data.runs} 次、涉及 ${data.scripts} 个脚本；成功率按已结束运行（${data.finished} 次，成功 ${data.succeeded} 次）计算`
+  return data.average_duration_ms === null ? base : `${base}；平均耗时按已结束运行统计`
+})
 </script>
 
 <template>
@@ -113,20 +96,20 @@ const todayTitle = computed(
     <div class="console-today" :title="todayTitle">
       <div class="console-today-head">
         <span>今日</span>
-        <span class="mono">{{ todayRuns.length }} 次运行</span>
+        <span class="mono">{{ todayRuns }} 次运行</span>
       </div>
       <div class="console-today-metrics">
         <div class="console-today-metric">
-          <b>{{ todayRate }}%</b>
-          <span>通过率</span>
+          <b>{{ todayScripts }}</b>
+          <span>执行脚本</span>
         </div>
         <div class="console-today-metric">
-          <b>{{ formatDuration(todayDuration) }}</b>
-          <span>总耗时</span>
+          <b>{{ todayRateText }}</b>
+          <span>成功率</span>
         </div>
-        <div class="console-today-metric" :class="{ danger: todayFailed > 0 }">
-          <b>{{ todayFailed }}</b>
-          <span>失败</span>
+        <div class="console-today-metric">
+          <b>{{ todayAvgText }}</b>
+          <span>平均耗时</span>
         </div>
       </div>
     </div>
@@ -206,7 +189,7 @@ const todayTitle = computed(
     </div>
 
     <div class="console-pane-head console-quick-head">
-      <span class="title">快捷脚本</span>
+      <span class="title" title="按最近 30 天使用次数从多到少排序">快捷脚本</span>
       <span class="spacer" />
       <button type="button" class="console-icon-btn sm" title="打开脚本页" @click="emit('openScripts')">
         <SignalIcon name="plus" :size="14" label="打开脚本页" />

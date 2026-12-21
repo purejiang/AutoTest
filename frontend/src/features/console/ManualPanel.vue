@@ -1,16 +1,16 @@
 <script setup lang="ts">
-// 手动控制（v0.3 mockup）：单列分区「文本输入 / 应用操作 / 设备工具 / 设备信息」，
+// 手动控制（v0.3 mockup）：单列分区「文本输入 / 应用操作 / 设备工具」，
 // 不再用 5 个 tab。视频录制 / 镜像录制入口收进「设备工具」，点击后从右侧抽屉打开；
 // 设备操作（返回/桌面/最近/截图…）唯一入口是镜像右侧动作条，这里不再重复。
+// 设备信息已移到镜像标题设备名右侧的问号弹窗（MirrorDeviceHeader）。
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
-import { useDeviceAppAction, useDeviceApps, useDeviceInfo, useDeviceShell, useDeviceText, useMirrorStatus } from '@/api/devices'
+import { useDeviceAppAction, useDeviceApps, useDeviceShell, useDeviceText } from '@/api/devices'
 import type { Device } from '@/types/api'
 import { prettyJson } from '@/lib/format'
 import SignalIcon from '@/components/SignalIcon.vue'
-import StatusTag from '@/components/StatusTag.vue'
 import MirrorVideoRecorder from '@/features/mirror/components/MirrorVideoRecorder.vue'
 import RecordingBar from '@/features/mirror/components/RecordingBar.vue'
 
@@ -107,38 +107,6 @@ function runApp(action: 'launch' | 'stop' | 'restart' | 'clear'): void {
   )
     .then(execute)
     .catch(() => undefined)
-}
-
-// ---------------------------------------------------------------- 设备信息
-const infoQuery = useDeviceInfo(computed(() => props.serial))
-const mirrorQuery = useMirrorStatus(computed(() => props.serial))
-const info = computed<Device | null>(() => infoQuery.data.value ?? props.device)
-const infoState = computed(() => {
-  const device = info.value
-  if (!device || device.state !== 'device') return { label: '离线', tone: 'gray' as const }
-  if (device.busy) return { label: '占用中', tone: 'amber' as const }
-  return { label: '正常', tone: 'green' as const }
-})
-const systemText = computed(() => {
-  const device = info.value
-  if (!device?.android_version) return '—'
-  return `Android ${device.android_version}${device.sdk ? ` · SDK ${device.sdk}` : ''}`
-})
-const resolutionText = computed(() => {
-  const device = info.value
-  if (!device?.screen_width || !device?.screen_height) return '—'
-  return `${device.screen_width} × ${device.screen_height}`
-})
-const mirrorText = computed(() => {
-  const data = mirrorQuery.data.value
-  if (!data) return mirrorQuery.isError.value ? '状态不可用' : '查询中…'
-  if (!data.active) return '未镜像'
-  return `镜像中 ${data.width ?? '?'}×${data.height ?? '?'}`
-})
-
-function refreshInfo(): void {
-  void infoQuery.refetch()
-  void mirrorQuery.refetch()
 }
 
 // ---------------------------------------------------------------- Shell
@@ -328,25 +296,6 @@ function goPhysicalRecording(): void {
         <pre v-if="shellOutput" class="pre-block console-app-output">{{ shellOutput }}</pre>
       </div>
       <p class="console-hint">以上工具都作用于当前选中设备。</p>
-    </section>
-
-    <!-- 设备信息 -->
-    <section class="console-sect">
-      <div class="console-sect-head">
-        <span class="console-sect-title">设备信息</span>
-        <span class="spacer" />
-        <StatusTag :tone="infoState.tone">{{ infoState.label }}</StatusTag>
-        <button type="button" class="console-icon-btn sm" title="刷新设备信息" @click="refreshInfo">
-          <SignalIcon name="refresh" :size="13" label="刷新设备信息" />
-        </button>
-      </div>
-      <div class="console-infocard">
-        <div class="ir"><span>系统</span><strong>{{ systemText }}</strong></div>
-        <div class="ir"><span>分辨率</span><strong>{{ resolutionText }}</strong></div>
-        <div class="ir"><span>架构</span><strong>—</strong></div>
-        <div class="ir"><span>电量 / 温度</span><strong>—</strong></div>
-        <div class="ir"><span>镜像</span><strong>{{ mirrorText }}</strong></div>
-      </div>
     </section>
 
     <!-- 录制抽屉（保留 v0.2 的浏览器录屏 / 镜像录制能力） -->

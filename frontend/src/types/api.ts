@@ -285,7 +285,7 @@ export interface Project {
 }
 
 /** 脚本列表排序（服务端；默认 updated_desc，与历史顺序一致）。 */
-export type ScriptSort = 'updated_desc' | 'updated_asc' | 'name' | 'last_run_desc'
+export type ScriptSort = 'updated_desc' | 'updated_asc' | 'name' | 'last_run_desc' | 'usage_desc'
 
 /**
  * 脚本「运行结果」桶（契约 §7.2，后端 run_status.py 为单一来源）：

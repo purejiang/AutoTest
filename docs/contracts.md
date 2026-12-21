@@ -485,7 +485,8 @@ details.missing_sub_scripts 列出引用节点，不创建 Run。
     为单一来源：`success`=`succeeded`；`partial`=`partial`；`failed`=`failed|aborted|stopped|interrupted`；
     `draft`=从未运行（无 `last_run`）；活跃态（`queued|running|paused|stopping`）不进任何桶，只在不过滤时出现；
   - `sort=updated_desc（默认，= 历史 updated_at→created_at→id 倒序）|updated_asc|name（大小写不敏感）|last_run_desc`
-    （最近运行越新越靠前，从未运行的排最后）；同值按 id 稳定排序；
+    （最近运行越新越靠前，从未运行的排最后）|usage_desc（近 30 天运行次数倒序，次数相同按最近运行时间倒序，
+    从未运行排最后，再按 updated_desc 规则稳定排序）；同值按 id 稳定排序；
   - `project_id=<项目 id>`（见 §7.8）或 `none`（未归类，含指向已不存在项目的脚本）；未知项目 id → 404；
   - `enabled=true|false|all`（默认 `all`，不悄悄改变既有调用方语义；控制台选择器 / 子脚本候选应传 `true`）；
   - 未知 `source/result/sort/enabled` → 400 INVALID_ARGUMENT（details.expected 列出合法值）。
@@ -558,6 +559,12 @@ disabled_script_id,disabled_script_name,disabled_reason}]`（只沿启用节点�
 缺失引用仍由 missing_sub_scripts 负责）；快捷运行 `POST /api/scripts/{id}/run` 转调同一函数，行为一致；
 GET /api/runs?status=&script_id=&limit=&offset=；GET /api/runs/{id}（含 steps + artifacts：
 `[{id,kind,name,path,url,size,created_at}]`，url 为 `/artifacts/<相对 artifacts_dir 路径>`，无直链为 null）；
+GET /api/runs/stats?since=<iso8601>&until=<iso8601>（区间 `[since, until)` 聚合，控制台今日概览用）→
+`{since, until, runs, scripts, finished, succeeded, success_rate, average_duration_ms}`：
+时间按 `COALESCE(started_at, created_at)` 归属；`runs`=区间内运行总数，`scripts`=去重脚本数，
+`finished`=终态运行数（`run_status.TERMINAL_RUN_STATUSES`），`success_rate`=`succeeded/finished*100`
+（保留 1 位小数，`finished=0` 时为 null），`average_duration_ms`=可取得耗时的终态运行平均耗时（无则 null）；
+时间非法或 `until <= since` → 400 INVALID_ARGUMENT；
 运行资源 additive 字段：`variables`（当前版本起新运行 = 创建时完全解析后的**固定参数表**，根变量已解析；
 旧运行 = 本次请求覆盖项）与 `effective_variables`（脚本快照 variables + `variables`，新运行即参数表），
 用于回查运行参数；

@@ -1346,6 +1346,66 @@
         "title": "RunOut",
         "type": "object"
       },
+      "RunRangeStatsOut": {
+        "additionalProperties": true,
+        "description": "GET /api/runs/stats：时间区间内的运行聚合（控制台今日概览用）。",
+        "properties": {
+          "average_duration_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Average Duration Ms"
+          },
+          "finished": {
+            "default": 0,
+            "title": "Finished",
+            "type": "integer"
+          },
+          "runs": {
+            "default": 0,
+            "title": "Runs",
+            "type": "integer"
+          },
+          "scripts": {
+            "default": 0,
+            "title": "Scripts",
+            "type": "integer"
+          },
+          "since": {
+            "default": "",
+            "title": "Since",
+            "type": "string"
+          },
+          "succeeded": {
+            "default": 0,
+            "title": "Succeeded",
+            "type": "integer"
+          },
+          "success_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Success Rate"
+          },
+          "until": {
+            "default": "",
+            "title": "Until",
+            "type": "string"
+          }
+        },
+        "title": "RunRangeStatsOut",
+        "type": "object"
+      },
       "ScreenRecordStartRequest": {
         "additionalProperties": false,
         "properties": {
@@ -5902,6 +5962,58 @@
           }
         },
         "summary": "Bulk Delete Runs",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/api/runs/stats": {
+      "get": {
+        "description": "[since, until) 区间内的运行聚合：执行脚本数 / 成功率 / 平均耗时。\n\n时间按 COALESCE(started_at, created_at) 归属；已结束口径以 run_status.TERMINAL_RUN_STATUSES 为准，\n成功率 = succeeded / finished，平均耗时只统计能取到 duration_ms 的已结束运行。",
+        "operationId": "run_stats_api_runs_stats_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "since",
+            "required": true,
+            "schema": {
+              "title": "Since",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "until",
+            "required": true,
+            "schema": {
+              "title": "Until",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunRangeStatsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Run Stats",
         "tags": [
           "runs"
         ]

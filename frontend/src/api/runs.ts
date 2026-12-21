@@ -1,5 +1,6 @@
 // 运行 / 步骤 / 事件 / 控制 hooks（契约 §7.3）
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
+import dayjs from 'dayjs'
 import { computed, toValue, type MaybeRefOrGetter } from 'vue'
 
 import { isActiveRunStatus } from '@/lib/runStatus'
@@ -48,6 +49,18 @@ export interface RunEventsResult {
   total: number
 }
 
+/** GET /runs/stats：时间区间内的运行聚合（控制台今日概览）。 */
+export interface RunRangeStats {
+  since: string
+  until: string
+  runs: number
+  scripts: number
+  finished: number
+  succeeded: number
+  success_rate: number | null
+  average_duration_ms: number | null
+}
+
 export const runKeys = {
   all: ['runs'] as const,
   lists: () => [...runKeys.all, 'list'] as const,
@@ -80,6 +93,22 @@ export function useRuns(
     // 翻页时保留上一页 data/total，避免 total 瞬时为 0 让 el-pagination 把页码夹回 1。
     placeholderData: keepPreviousData,
     refetchInterval: options.refetchInterval ?? 5000,
+    staleTime: 2000,
+  })
+}
+
+export function useTodayRunStats() {
+  return useQuery({
+    queryKey: [...runKeys.all, 'stats', 'today'] as const,
+    queryFn: ({ signal }) => {
+      const start = dayjs().startOf('day')
+      const end = start.add(1, 'day')
+      return get<RunRangeStats>('/runs/stats', {
+        signal,
+        query: { since: start.toISOString(), until: end.toISOString() },
+      })
+    },
+    refetchInterval: 5000,
     staleTime: 2000,
   })
 }

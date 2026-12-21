@@ -32,6 +32,7 @@ import ScreenshotDialog from '@/features/devices/ScreenshotDialog.vue'
 import type { MirrorUiStatus } from '@/features/mirror/types'
 import { scriptNeedsRunParams } from './lib/runParams'
 import { useConsoleRunner } from './lib/consoleContext'
+import { useConsoleResize } from './composables/useConsoleResize'
 import ManualPanel from './ManualPanel.vue'
 import MirrorStage from './MirrorStage.vue'
 import RunParamsDialog from './RunParamsDialog.vue'
@@ -90,6 +91,17 @@ const selectedDeviceName = computed(() => {
   return [device.brand, device.model].filter(Boolean).join(' ') || device.serial
 })
 const selectedDeviceOnline = computed(() => selectedDevice.value?.state === 'device')
+
+const gridRef = ref<HTMLDivElement | null>(null)
+const {
+  gridStyle: consoleGridStyle,
+  resizing: consoleResizing,
+  startDrag: startConsoleResize,
+  onDragMove: onConsoleResizeMove,
+  endDrag: endConsoleResize,
+  resetWidth: resetConsoleWidth,
+  onResizerKeydown: onConsoleResizerKeydown,
+} = useConsoleResize(gridRef)
 
 const mirrorRef = ref<MirrorStageHandle | null>(null)
 const mirrorStatus = ref<MirrorUiStatus>('idle')
@@ -403,7 +415,12 @@ function openMirrorSettings(): void {
 
 <template>
   <div class="console-page">
-    <div class="console-grid">
+    <div
+      ref="gridRef"
+      class="console-grid"
+      :class="{ 'is-resizing': consoleResizing !== null }"
+      :style="consoleGridStyle"
+    >
       <!-- 左列：设备列表 / 运行监控 -->
       <aside class="console-devcol">
         <ConsoleRunMonitor v-if="monitorVisible" :device-name="selectedDeviceName" />
@@ -513,6 +530,40 @@ function openMirrorSettings(): void {
           />
         </div>
       </aside>
+
+      <!-- 列宽拖拽手柄：覆盖在列边界上，不占布局宽度 -->
+      <div
+        class="console-resizer console-resizer-left"
+        :class="{ 'is-active': consoleResizing === 'left' }"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="调整设备列宽度（左右方向键微调，双击恢复默认）"
+        tabindex="0"
+        title="拖动调整设备列宽度，双击恢复默认"
+        @pointerdown="startConsoleResize('left', $event)"
+        @pointermove="onConsoleResizeMove"
+        @pointerup="endConsoleResize"
+        @pointercancel="endConsoleResize"
+        @lostpointercapture="endConsoleResize"
+        @dblclick="resetConsoleWidth('left')"
+        @keydown="onConsoleResizerKeydown('left', $event)"
+      />
+      <div
+        class="console-resizer console-resizer-right"
+        :class="{ 'is-active': consoleResizing === 'right' }"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="调整控制列宽度（左右方向键微调，双击恢复默认）"
+        tabindex="0"
+        title="拖动调整控制列宽度，双击恢复默认"
+        @pointerdown="startConsoleResize('right', $event)"
+        @pointermove="onConsoleResizeMove"
+        @pointerup="endConsoleResize"
+        @pointercancel="endConsoleResize"
+        @lostpointercapture="endConsoleResize"
+        @dblclick="resetConsoleWidth('right')"
+        @keydown="onConsoleResizerKeydown('right', $event)"
+      />
     </div>
 
     <DeviceDrawer

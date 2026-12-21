@@ -135,12 +135,15 @@ export function useDevices(
   })
 }
 
-export function useDeviceInfo(serial: MaybeRefOrGetter<string | null | undefined>) {
+export function useDeviceInfo(
+  serial: MaybeRefOrGetter<string | null | undefined>,
+  options: { enabled?: MaybeRefOrGetter<boolean> } = {},
+) {
   const resolved = computed(() => toValue(serial))
   return useQuery({
     queryKey: computed(() => deviceKeys.info(resolved.value ?? '')),
     queryFn: ({ signal }) => get<Device>(`${base(resolved.value as string)}/info`, { signal }),
-    enabled: computed(() => Boolean(resolved.value)),
+    enabled: computed(() => Boolean(resolved.value) && toValue(options.enabled ?? true)),
     refetchInterval: 10000,
   })
 }

@@ -1,13 +1,16 @@
 <script setup lang="ts">
 // 镜像台单行头部（对齐 v0.3 mockup 42px）：
-// 左「设备状态点 + 名称 + serial + 实时镜像」，右「设备（窄窗）/ 显示 / 重连 / 断开」。
+// 左「设备状态点 + 名称 + 问号设备信息 + serial + 实时镜像」，右「设备（窄窗）/ 显示 / 重连 / 断开」。
 // 设备切换只走左列（或 ≤1080 的设备抽屉）；显示菜单只放四个高频特效开关、
-// 脚本触控回显、预览特效与更多显示设置。「重连」是镜像恢复的唯一入口。
+// 脚本触控回显、预览特效与更多显示设置。设备信息由名称右侧问号弹窗承载（悬停预览 / 点击固定）。
+import { FullScreen, QuestionFilled, ScaleToOriginal } from '@element-plus/icons-vue'
 import { onClickOutside, useEventListener } from '@vueuse/core'
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 
+import { useDeviceInfo, useMirrorStatus } from '@/api/devices'
 import type { Device } from '@/types/api'
 import SignalIcon from '@/components/SignalIcon.vue'
+import StatusTag from '@/components/StatusTag.vue'
 
 import type { DisplayPrefName } from '../mirror/lib/displayPrefs'
 
@@ -20,8 +23,9 @@ const props = withDefaults(
     streaming: boolean
     displayPrefs: Record<DisplayPrefName, boolean>
     scriptEffect: boolean
+    fullscreen?: boolean
   }>(),
-  { selectedDevice: null },
+  { selectedDevice: null, fullscreen: false },
 )
 
 const emit = defineEmits<{
@@ -32,6 +36,7 @@ const emit = defineEmits<{
   'open-device-drawer': []
   'refresh-mirror': []
   'stop-mirror': []
+  'toggle-fullscreen': []
 }>()
 
 const displayOpen = ref(false)
@@ -41,12 +46,122 @@ const displayBtnRef = ref<HTMLButtonElement | null>(null)
 onClickOutside(displayWrapRef, () => {
   displayOpen.value = false
 })
-useEventListener(window, 'keydown', (event: KeyboardEvent) => {
-  if (event.key !== 'Escape' || !displayOpen.value) return
-  event.stopPropagation()
-  displayOpen.value = false
-  displayBtnRef.value?.focus()
+
+// 设备信息弹窗：悬停即展示，点击固定；点击外部或 Esc 关闭。
+const infoOpen = ref(false)
+const infoPinned = ref(false)
+const infoWrapRef = ref<HTMLDivElement | null>(null)
+const infoBtnRef = ref<HTMLButtonElement | null>(null)
+let infoTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearInfoTimer(): void {
+  if (infoTimer !== null) {
+    clearTimeout(infoTimer)
+    infoTimer = null
+  }
+}
+
+function openInfo(): void {
+  clearInfoTimer()
+  infoOpen.value = true
+}
+
+function closeInfo(focusButton = false): void {
+  clearInfoTimer()
+  infoOpen.value = false
+  infoPinned.value = false
+  if (focusButton) infoBtnRef.value?.focus()
+}
+
+function scheduleInfoClose(): void {
+  if (infoPinned.value) return
+  clearInfoTimer()
+  infoTimer = setTimeout(() => {
+    infoTimer = null
+    infoOpen.value = false
+  }, 150)
+}
+
+function toggleInfo(): void {
+  if (infoPinned.value) {
+    closeInfo()
+    return
+  }
+  clearInfoTimer()
+  infoOpen.value = true
+  infoPinned.value = true
+}
+
+onClickOutside(infoWrapRef, () => {
+  if (infoOpen.value) closeInfo()
 })
+
+onBeforeUnmount(clearInfoTimer)
+
+useEventListener(
+  window,
+  'keydown',
+  (event: KeyboardEvent) => {
+    if (event.key !== 'Escape') return
+    // 捕获阶段先处理弹窗 / 全屏退出：既避免 Esc 被镜像键盘当成设备返回键，
+    // 也保证全屏里打开设备信息/显示菜单时先关闭弹窗。
+    if (infoOpen.value) {
+      event.preventDefault()
+      event.stopPropagation()
+      closeInfo(true)
+      return
+    }
+    if (displayOpen.value) {
+      event.preventDefault()
+      event.stopPropagation()
+      displayOpen.value = false
+      displayBtnRef.value?.focus()
+      return
+    }
+    if (props.fullscreen) {
+      event.preventDefault()
+      event.stopPropagation()
+      emit('toggle-fullscreen')
+    }
+  },
+  { capture: true },
+)
+
+// ---- 当前设备信息（弹窗打开时才查询，兜底用设备列表里的 selectedDevice）
+const infoQuery = useDeviceInfo(
+  computed(() => props.serial),
+  { enabled: infoOpen },
+)
+const mirrorQuery = useMirrorStatus(computed(() => props.serial), infoOpen)
+const info = computed<Device | null>(() => infoQuery.data.value ?? props.selectedDevice)
+const infoState = computed(() => {
+  const device = info.value
+  if (!device || device.state !== 'device') return { label: '离线', tone: 'gray' as const }
+  if (device.busy) return { label: '占用中', tone: 'amber' as const }
+  return { label: '正常', tone: 'green' as const }
+})
+const systemText = computed(() => {
+  const device = info.value
+  if (!device?.android_version) return '—'
+  return `Android ${device.android_version}${device.sdk ? ` · SDK ${device.sdk}` : ''}`
+})
+const resolutionText = computed(() => {
+  const device = info.value
+  if (!device?.screen_width || !device?.screen_height) return '—'
+  return `${device.screen_width} × ${device.screen_height}`
+})
+const mirrorText = computed(() => {
+  const data = mirrorQuery.data.value
+  if (!data) return mirrorQuery.isError.value ? '状态不可用' : '查询中…'
+  if (!data.active) return '未镜像'
+  return `镜像中 ${data.width ?? '?'}×${data.height ?? '?'}`
+})
+const infoError = computed(() => infoQuery.isError.value)
+
+function refreshInfo(): void {
+  void infoQuery.refetch()
+  void mirrorQuery.refetch()
+}
 
 const DISPLAY_ROWS: ReadonlyArray<{ name: DisplayPrefName; label: string }> = [
   { name: 'touchPosition', label: '显示触控坐标' },
@@ -94,9 +209,58 @@ function openSettings(): void {
 
 <template>
   <header class="mirror-head">
-    <div class="mh-device" :title="`${deviceName} · ${serial}`">
+    <div class="mh-device">
       <span class="dot" :class="deviceDot" aria-hidden="true" />
       <span class="mh-name">{{ deviceName }}</span>
+      <div
+        ref="infoWrapRef"
+        class="info-wrap"
+        @mouseenter="openInfo"
+        @mouseleave="scheduleInfoClose"
+      >
+        <button
+          ref="infoBtnRef"
+          type="button"
+          class="mh-info-btn"
+          title="设备信息"
+          aria-label="查看设备信息"
+          aria-haspopup="dialog"
+          :aria-expanded="infoOpen"
+          @click="toggleInfo"
+        >
+          <el-icon :size="12"><QuestionFilled /></el-icon>
+        </button>
+
+        <div
+          v-if="infoOpen"
+          class="device-info-pop"
+          role="dialog"
+          aria-label="设备信息"
+          @mouseenter="openInfo"
+        >
+          <div class="dip-head">
+            <span class="dip-title">设备信息</span>
+            <StatusTag :tone="infoState.tone">{{ infoState.label }}</StatusTag>
+            <span class="spacer" />
+            <button
+              type="button"
+              class="dip-refresh"
+              title="刷新设备信息"
+              aria-label="刷新设备信息"
+              @click="refreshInfo"
+            >
+              <SignalIcon name="refresh" :size="12" label="刷新设备信息" />
+            </button>
+          </div>
+          <div class="console-infocard dip-card">
+            <div class="ir"><span>系统</span><strong>{{ systemText }}</strong></div>
+            <div class="ir"><span>分辨率</span><strong>{{ resolutionText }}</strong></div>
+            <div class="ir"><span>镜像</span><strong>{{ mirrorText }}</strong></div>
+            <div class="ir"><span>序列号</span><strong :title="serial">{{ serial }}</strong></div>
+          </div>
+          <p v-if="infoError" class="dip-error">刷新失败，当前展示的是设备列表里的最近数据。</p>
+        </div>
+      </div>
       <span class="mh-serial mono">{{ serial }}</span>
       <span class="mh-tag" :class="{ 'is-live': streaming }">{{ mirrorStateText }}</span>
     </div>
@@ -161,6 +325,21 @@ function openSettings(): void {
     <button
       type="button"
       class="mh-btn"
+      :class="{ 'is-active': fullscreen }"
+      :title="fullscreen ? '退出全屏展示（Esc）' : '全屏展示镜像'"
+      :aria-pressed="fullscreen"
+      @click="emit('toggle-fullscreen')"
+    >
+      <el-icon :size="13">
+        <ScaleToOriginal v-if="fullscreen" />
+        <FullScreen v-else />
+      </el-icon>
+      {{ fullscreen ? '退出全屏' : '全屏' }}
+    </button>
+
+    <button
+      type="button"
+      class="mh-btn"
       title="重新连接镜像并刷新设备状态"
       @click="emit('refresh-mirror')"
     >
@@ -210,6 +389,92 @@ function openSettings(): void {
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.info-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
+.mh-info-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted-2);
+  cursor: pointer;
+  transition:
+    color var(--d1) var(--ease-out),
+    background var(--d1) var(--ease-out);
+}
+
+.mh-info-btn:hover,
+.mh-info-btn[aria-expanded='true'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.device-info-pop {
+  position: absolute;
+  top: 24px;
+  left: -4px;
+  z-index: 80;
+  width: 256px;
+  padding: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--panel);
+  box-shadow: var(--shadow-2);
+}
+
+.dip-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 7px;
+}
+
+.dip-title {
+  color: var(--muted-2);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.dip-refresh {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.dip-refresh:hover {
+  background: var(--panel-2);
+  color: var(--ink);
+}
+
+.dip-card {
+  border-radius: 7px;
+}
+
+.dip-error {
+  margin: 7px 0 0;
+  color: var(--amber);
+  font-size: 10px;
+  line-height: 1.5;
 }
 
 .mh-serial {
@@ -265,6 +530,18 @@ function openSettings(): void {
   border-color: var(--line);
   background: var(--panel-2);
   color: var(--ink);
+}
+
+.mh-btn.is-active {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.mh-btn .el-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .mh-btn:disabled {

@@ -89,6 +89,19 @@ class RunDetailOut(RunOut):
     script_missing: bool = False
 
 
+class RunRangeStatsOut(OutModel):
+    """GET /api/runs/stats：时间区间内的运行聚合（控制台今日概览用）。"""
+
+    since: str = ""
+    until: str = ""
+    runs: int = 0
+    scripts: int = 0
+    finished: int = 0
+    succeeded: int = 0
+    success_rate: float | None = None
+    average_duration_ms: int | None = None
+
+
 class SettingEntryOut(OutModel):
     key: str
     type: str

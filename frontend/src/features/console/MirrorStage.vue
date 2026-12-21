@@ -71,6 +71,7 @@ const emit = defineEmits<{
 
 const rootRef = ref<HTMLDivElement | null>(null)
 const stageRef = ref<HTMLDivElement | null>(null)
+const fullscreen = ref(false)
 const canvasRef = ref<HTMLCanvasElement | null>(null)
 const touchEffectRef = ref<TouchEffectHandle | null>(null)
 let previewTimers: number[] = []
@@ -308,6 +309,11 @@ onMounted(() => {
   document.addEventListener('visibilitychange', handleVisibilityChange)
 })
 
+watch(fullscreen, (active) => {
+  if (typeof document === 'undefined' || !document.body) return
+  document.body.classList.toggle('mirror-fullscreen-open', active)
+})
+
 onBeforeUnmount(() => {
   clearPreviewTimers()
   if (errorTimer !== null) clearTimeout(errorTimer)
@@ -316,10 +322,12 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointercancel', handleWindowPointerEnd, true)
   window.removeEventListener('blur', handleWindowBlur)
   document.removeEventListener('visibilitychange', handleVisibilityChange)
+  document.body?.classList.remove('mirror-fullscreen-open')
   releaseOnFocusLoss()
 })
 
 const status = computed(() => session.status.value)
+const hasFrame = computed(() => session.hasFrame.value)
 const streaming = computed(() => status.value === 'streaming')
 const idle = computed(() => status.value === 'idle')
 const starting = computed(() => status.value === 'starting' || status.value === 'checking')
@@ -484,7 +492,18 @@ watch(canvasRef, (canvas, previous) => {
   canvas?.addEventListener('pointerrawupdate', handlePointerRawUpdate, { passive: true })
 })
 
+function toggleFullscreen(): void {
+  fullscreen.value = !fullscreen.value
+}
+
 function handleKeydown(event: KeyboardEvent): void {
+  // 全屏时 Esc 优先退出全屏，不把返回键发到设备（窗口捕获阶段通常已处理，这里兜底）。
+  if (event.key === 'Escape' && fullscreen.value) {
+    event.preventDefault()
+    event.stopPropagation()
+    fullscreen.value = false
+    return
+  }
   keyboard.onKeyDown(event)
 }
 
@@ -575,7 +594,13 @@ defineExpose({
 </script>
 
 <template>
-  <div ref="rootRef" class="console-mirror" tabindex="0" @keydown="handleKeydown">
+  <div
+    ref="rootRef"
+    class="console-mirror"
+    :class="{ 'is-fullscreen': fullscreen }"
+    tabindex="0"
+    @keydown="handleKeydown"
+  >
     <UnsupportedNotice v-if="!session.isSupported" />
     <template v-else>
       <MirrorDeviceHeader
@@ -586,6 +611,7 @@ defineExpose({
         :streaming="streaming"
         :display-prefs="displayPrefs"
         :script-effect="scriptEffectEnabled"
+        :fullscreen="fullscreen"
         @update-pref="setDisplayPref"
         @update-script-effect="scriptEffectEnabled = $event"
         @preview-effects="previewEffects"
@@ -593,6 +619,7 @@ defineExpose({
         @open-device-drawer="emit('open-device-drawer')"
         @refresh-mirror="refreshMirror"
         @stop-mirror="session.stopMirror()"
+        @toggle-fullscreen="toggleFullscreen"
       />
 
       <div v-if="visibleMismatch" class="mirror-config-alert">
@@ -676,7 +703,7 @@ defineExpose({
           :status="status"
           :error="session.error.value"
           :hello="session.hello.value"
-          :has-frame="session.stats.value.decoded > 0"
+          :has-frame="hasFrame"
           @start="session.startMirror()"
           @retry="session.reconnect()"
         />
@@ -746,6 +773,21 @@ defineExpose({
 .console-mirror:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
+}
+
+/* 全屏展示：在页面内铺满整个视口（不依赖浏览器全屏权限，Mac/WebView 同样可用）。 */
+.console-mirror.is-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  background: var(--panel);
+}
+
+:global(body.mirror-fullscreen-open) {
+  overflow: hidden;
 }
 
 .mirror-config-alert {

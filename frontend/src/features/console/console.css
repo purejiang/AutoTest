@@ -14,6 +14,7 @@
 }
 
 .console-grid {
+  position: relative;
   display: grid;
   grid-template-columns: var(--console-left) minmax(0, 1fr) var(--console-right);
   height: 100%;
@@ -22,6 +23,59 @@
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--panel);
+}
+
+/* 列宽拖拽手柄：覆盖在列边界上（绝对定位，不参与 grid 布局） */
+.console-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 30;
+  width: 9px;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+
+.console-resizer-left {
+  left: var(--console-left);
+  transform: translateX(-50%);
+}
+
+.console-resizer-right {
+  right: var(--console-right);
+  transform: translateX(50%);
+}
+
+.console-resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-50%);
+  background: transparent;
+  transition:
+    background var(--d1) var(--ease-out),
+    width var(--d1) var(--ease-out);
+}
+
+.console-resizer:hover::after,
+.console-resizer:focus-visible::after,
+.console-resizer.is-active::after {
+  width: 2px;
+  background: var(--accent);
+}
+
+.console-resizer:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--accent-soft);
+}
+
+.console-grid.is-resizing,
+.console-grid.is-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
 }
 
 .console-devcol,
@@ -1144,6 +1198,10 @@
   }
 
   .console-devcol {
+    display: none;
+  }
+
+  .console-resizer-left {
     display: none;
   }
 

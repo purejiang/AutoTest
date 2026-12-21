@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import shutil
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,7 @@ from ..api_schemas import (
     RunDebugRequest,
     RunDetailOut,
     RunListOut,
+    RunRangeStatsOut,
 )
 from ..db import session_scope
 from ..errors import ApiError
@@ -270,6 +272,52 @@ def get_active_run(serial: str | None = None) -> dict[str, Any]:
             continue
         return {"run": _run_dict(run)}
     return {"run": None}
+
+
+@router.get("/stats", response_model=RunRangeStatsOut)
+def run_stats(
+    since: str = Query(...),
+    until: str = Query(...),
+) -> dict[str, Any]:
+    """[since, until) 区间内的运行聚合：执行脚本数 / 成功率 / 平均耗时。
+
+    时间按 COALESCE(started_at, created_at) 归属；已结束口径以 run_status.TERMINAL_RUN_STATUSES 为准，
+    成功率 = succeeded / finished，平均耗时只统计能取到 duration_ms 的已结束运行。
+    """
+    start_iso = _normalize_iso_bound(since, "since")
+    end_iso = _normalize_iso_bound(until, "until")
+    if end_iso <= start_iso:
+        raise ApiError(
+            "INVALID_ARGUMENT",
+            "until must be after since",
+            {"since": since, "until": until},
+        )
+    with session_scope() as session:
+        rows = (
+            session.execute(
+                select(Run)
+                .where(func.coalesce(Run.started_at, Run.created_at) >= start_iso)
+                .where(func.coalesce(Run.started_at, Run.created_at) < end_iso)
+            )
+            .scalars()
+            .all()
+        )
+    finished = [row for row in rows if str(row.status or "") in TERMINAL_RUN_STATUSES]
+    succeeded = sum(1 for row in finished if row.status == "succeeded")
+    scripts = {str(row.script_id or row.script_name or f"run:{row.id}") for row in rows}
+    durations = [
+        value for row in finished if (value := _run_duration_ms(row)) is not None
+    ]
+    return {
+        "since": start_iso,
+        "until": end_iso,
+        "runs": len(rows),
+        "scripts": len(scripts),
+        "finished": len(finished),
+        "succeeded": succeeded,
+        "success_rate": round(succeeded / len(finished) * 100, 1) if finished else None,
+        "average_duration_ms": round(sum(durations) / len(durations)) if durations else None,
+    }
 
 
 @router.get("/{run_id}", response_model=RunDetailOut)
@@ -540,6 +588,41 @@ def debug_run(run_id: int, payload: RunDebugRequest) -> dict[str, Any]:
 
 
 # ================================================================ 内部工具
+def _normalize_iso_bound(value: str, field: str) -> str:
+    """解析查询时间并归一成 models.now_iso() 的 UTC 毫秒格式（便于 SQL 字符串比较）。"""
+    text = str(value or "").strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError as exc:
+        raise ApiError(
+            "INVALID_ARGUMENT",
+            f"invalid {field} datetime: {value}",
+            {field: value},
+        ) from exc
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC).isoformat(timespec="milliseconds")
+
+
+def _run_duration_ms(run: Run) -> int | None:
+    summary = run.summary if isinstance(run.summary, dict) else {}
+    value = summary.get("duration_ms")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return max(0, int(round(value)))
+    if not run.started_at or not run.ended_at:
+        return None
+    try:
+        start = _normalize_iso_bound(run.started_at, "started_at")
+        end = _normalize_iso_bound(run.ended_at, "ended_at")
+        start_dt = datetime.fromisoformat(start)
+        end_dt = datetime.fromisoformat(end)
+    except ApiError:
+        return None
+    return max(0, int(round((end_dt - start_dt).total_seconds() * 1000)))
+
+
 def _load_script(script_id: str) -> dict[str, Any]:
     try:
         record = script_service.read_record(str(script_id))

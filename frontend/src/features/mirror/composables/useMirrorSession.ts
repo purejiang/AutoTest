@@ -55,6 +55,8 @@ export interface UseMirrorSessionOptions {
 
 export interface MirrorSession {
   status: Ref<MirrorUiStatus>
+  /** 当前画布是否有有效帧（断线/重连/出错时立即置 false，避免用旧统计判断而残留旧画面）。 */
+  hasFrame: Ref<boolean>
   hello: Ref<MirrorHelloInfo | null>
   stats: Ref<MirrorStats>
   error: Ref<string | null>
@@ -100,6 +102,7 @@ export function useMirrorSession(options: UseMirrorSessionOptions): MirrorSessio
   const isSupported = MirrorDecoder.isSupported()
 
   const status = ref<MirrorUiStatus>('idle')
+  const hasFrame = ref(false)
   const hello = ref<MirrorHelloInfo | null>(null)
   const stats = ref<MirrorStats>({ ...INITIAL_STATS })
   const error = ref<string | null>(null)
@@ -212,6 +215,7 @@ export function useMirrorSession(options: UseMirrorSessionOptions): MirrorSessio
     const renderer = new CanvasRenderer({
       onFrameDrawn: () => {
         presentedRef += 1
+        hasFrame.value = true
         if (status.value !== 'streaming') status.value = 'streaming'
       },
     })
@@ -430,6 +434,8 @@ export function useMirrorSession(options: UseMirrorSessionOptions): MirrorSessio
         case 'error': {
           const code = typeof msg.code === 'string' ? msg.code : 'MIRROR_ERROR'
           const message = typeof msg.message === 'string' ? msg.message : '镜像服务错误'
+          hasFrame.value = false
+          rendererRef?.clear()
           reportError(`${code}：${message}`)
           setStatusSafe('error')
           break
@@ -461,6 +467,8 @@ export function useMirrorSession(options: UseMirrorSessionOptions): MirrorSessio
     const handleClose = (info: MirrorCloseInfo): void => {
       if (!isSessionAlive() || info.manual) return
       awaitingKeyframe = true
+      hasFrame.value = false
+      rendererRef?.clear()
       if (info.willReconnect) {
         setStatusSafe('reconnecting')
       } else {
@@ -493,6 +501,7 @@ export function useMirrorSession(options: UseMirrorSessionOptions): MirrorSessio
       chain = Promise.resolve()
       lastConfigureErrorShown = false
       decoderMode.value = null
+      hasFrame.value = false
       setStatusSafe('connecting')
       error.value = null
       latencyTracker.clear()
@@ -543,6 +552,7 @@ export function useMirrorSession(options: UseMirrorSessionOptions): MirrorSessio
       generation += 1
       chain = Promise.resolve()
       awaitingKeyframe = true
+      hasFrame.value = false
       try {
         socket?.close()
       } catch {
@@ -568,6 +578,7 @@ export function useMirrorSession(options: UseMirrorSessionOptions): MirrorSessio
     }
 
     const boot = async (): Promise<void> => {
+      hasFrame.value = false
       hello.value = null
       stats.value = { ...INITIAL_STATS }
       decoderMode.value = null
@@ -694,6 +705,7 @@ export function useMirrorSession(options: UseMirrorSessionOptions): MirrorSessio
 
   return {
     status,
+    hasFrame,
     hello,
     stats,
     error,

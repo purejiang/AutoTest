@@ -1,42 +1,45 @@
 import { mount } from '@vue/test-utils'
-import dayjs from 'dayjs'
 import { describe, expect, it, vi } from 'vitest'
 
 import DeviceColumn from './DeviceColumn.vue'
 
+const scriptListParams = vi.hoisted(() => ({ last: null as Record<string, unknown> | null }))
+
 vi.mock('@/api/scripts', async () => {
   const { ref } = await import('vue')
   return {
-    useScripts: () => ({
-      data: ref({
-        items: [
-          {
-            id: 's1',
-            name: '登录冒烟',
-            step_count: 8,
-            data: { variables: { account: '' } },
-            last_run: { created_at: new Date().toISOString() },
-          },
-        ],
-        total: 1,
-      }),
-      isPending: ref(false),
-    }),
+    useScripts: (params: Record<string, unknown>) => {
+      scriptListParams.last = params
+      return {
+        data: ref({
+          items: [
+            {
+              id: 's1',
+              name: '登录冒烟',
+              step_count: 8,
+              data: { variables: { account: '' } },
+              last_run: { created_at: new Date().toISOString() },
+            },
+          ],
+          total: 1,
+        }),
+        isPending: ref(false),
+      }
+    },
   }
 })
 
 vi.mock('@/api/runs', async () => {
   const { ref } = await import('vue')
-  const now = new Date().toISOString()
   return {
-    useRuns: () => ({
+    useTodayRunStats: () => ({
       data: ref({
-        items: [
-          { id: 1, status: 'succeeded', started_at: now, ended_at: now, summary: { duration_ms: 60000 } },
-          { id: 2, status: 'failed', started_at: now, ended_at: now, summary: { duration_ms: 30000 } },
-          { id: 3, status: 'succeeded', started_at: now, ended_at: now, summary: { duration_ms: 30000 } },
-        ],
-        total: 3,
+        runs: 3,
+        scripts: 2,
+        finished: 3,
+        succeeded: 2,
+        success_rate: 66.7,
+        average_duration_ms: 40000,
       }),
       isPending: ref(false),
     }),
@@ -101,12 +104,21 @@ describe('DeviceColumn', () => {
     expect(wrapper.text()).toContain('未连接')
   })
 
-  it('renders today summary aggregated from recent runs', () => {
+  it('renders today summary with executed scripts, success rate and average duration', () => {
     const wrapper = mountColumn()
     expect(wrapper.text()).toContain('今日')
     expect(wrapper.text()).toContain('3 次运行')
+    expect(wrapper.text()).toContain('执行脚本')
+    expect(wrapper.text()).toContain('成功率')
+    expect(wrapper.text()).toContain('平均耗时')
     expect(wrapper.text()).toContain('67%')
-    expect(wrapper.text()).toContain('1')
+    expect(wrapper.text()).toContain('40.0 s')
+    const metrics = wrapper.findAll('.console-today-metric')
+    expect(metrics).toHaveLength(3)
+    expect(metrics[0].text()).toContain('2')
+    expect(metrics[0].text()).toContain('执行脚本')
+    expect(wrapper.text()).not.toContain('通过率')
+    expect(wrapper.text()).not.toContain('总耗时')
   })
 
   it('puts today overview above devices and quick scripts', () => {
@@ -168,8 +180,13 @@ describe('DeviceColumn', () => {
     expect(wrapper.text()).toContain('还没有可用的设备')
   })
 
-  it('keeps quick scripts aligned with today date boundaries', () => {
-    // 直接验证聚合口径：昨天结束的运行不进今日统计（与组件内 dayjs 判断一致）。
-    expect(dayjs().subtract(1, 'day').isSame(dayjs(), 'day')).toBe(false)
+  it('requests quick scripts sorted by recent usage frequency', () => {
+    mountColumn()
+    expect(scriptListParams.last).toMatchObject({
+      limit: 6,
+      offset: 0,
+      enabled: 'true',
+      sort: 'usage_desc',
+    })
   })
 })

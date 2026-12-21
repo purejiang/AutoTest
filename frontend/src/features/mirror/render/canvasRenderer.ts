@@ -87,8 +87,10 @@ export class CanvasRenderer {
       this.resizeObserver = new ResizeObserver(() => {
         if (this.disposed) return
         this.measureContainer()
-        // 容器变化后：有等待中的帧就重排一次；否则等下一帧到达时自然重排
+        // 容器变化后：有等待中的帧就重排一次；否则先按新容器尺寸调整 CSS 显示大小
+        // （保留旧位图拉伸显示，等下帧到来再按新 DPR/像素尺寸重绘，避免全屏/拖列宽时画面停在旧尺寸）。
         if (this.pendingFrame) this.schedule()
+        else this.relayoutCss()
       })
       this.resizeObserver.observe(this.container)
     }
@@ -114,10 +116,19 @@ export class CanvasRenderer {
     this.detach()
   }
 
-  /** 丢弃等待中的帧（重连/停止镜像时清掉陈旧画面，避免下一帧到来前闪旧图）。 */
+  /** 丢弃等待中的帧并清空画布像素（断线/重连/停止镜像时避免残留旧画面）。 */
   clear(): void {
     this.closePending()
     this.latencyEma = 0
+    const canvas = this.canvas
+    const ctx = this.ctx
+    if (canvas && ctx && canvas.width > 0 && canvas.height > 0) {
+      try {
+        ctx.clearRect(0, 0, canvas.width, canvas.height)
+      } catch {
+        /* 画布上下文异常不影响后续重连 */
+      }
+    }
   }
 
   /**
@@ -193,13 +204,22 @@ export class CanvasRenderer {
     this.containerSize = { width: container.clientWidth, height: container.clientHeight }
   }
 
+  /** 容器尺寸变化但暂无新帧：只调整 CSS 尺寸贴合容器，不重置 canvas 位图。 */
+  private relayoutCss(): void {
+    const { width, height } = this.lastVideoSize
+    if (!width || !height) return
+    this.layout(width, height, false)
+  }
+
   /**
    * 按容器可用空间与视频宽高比、DPR 重排 canvas 尺寸（CSS contain 效果）。
    *
    * CSS 尺寸只取决于容器和画面宽高比，与推流分辨率无关：70% 缩放只是把更小的
    * 视频帧放大到同一显示尺寸，观感是变糊而不是变小。
+   *
+   * resizeBacking=false 时只改 CSS 尺寸，不动 canvas.width/height（避免清空当前画面）。
    */
-  private layout(videoWidth: number, videoHeight: number): void {
+  private layout(videoWidth: number, videoHeight: number, resizeBacking = true): void {
     const canvas = this.canvas
     const container = this.container
     if (!canvas || !container) return
@@ -227,13 +247,14 @@ export class CanvasRenderer {
       canvas.style.width = `${cssWidth}px`
       canvas.style.height = `${cssHeight}px`
     }
-    // 修改 canvas.width/height 会清空画布，仅在真正变化时改
+    // 修改 canvas.width/height 会清空画布，仅在真正变化时改；无新帧时只走 CSS 拉伸。
     if (
-      canvas.width !== pixelWidth ||
-      canvas.height !== pixelHeight ||
-      this.lastCanvasPixels.width !== pixelWidth ||
-      this.lastCanvasPixels.height !== pixelHeight ||
-      this.lastDpr !== dpr
+      resizeBacking &&
+      (canvas.width !== pixelWidth ||
+        canvas.height !== pixelHeight ||
+        this.lastCanvasPixels.width !== pixelWidth ||
+        this.lastCanvasPixels.height !== pixelHeight ||
+        this.lastDpr !== dpr)
     ) {
       canvas.width = pixelWidth
       canvas.height = pixelHeight

@@ -1026,6 +1026,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/runs/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Run Stats
+         * @description [since, until) 区间内的运行聚合：执行脚本数 / 成功率 / 平均耗时。
+         *
+         *     时间按 COALESCE(started_at, created_at) 归属；已结束口径以 run_status.TERMINAL_RUN_STATUSES 为准，
+         *     成功率 = succeeded / finished，平均耗时只统计能取到 duration_ms 的已结束运行。
+         */
+        get: operations["run_stats_api_runs_stats_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/runs/{run_id}": {
         parameters: {
             query?: never;
@@ -2167,6 +2190,48 @@ export interface components {
             variables?: {
                 [key: string]: string;
             };
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * RunRangeStatsOut
+         * @description GET /api/runs/stats：时间区间内的运行聚合（控制台今日概览用）。
+         */
+        RunRangeStatsOut: {
+            /** Average Duration Ms */
+            average_duration_ms?: number | null;
+            /**
+             * Finished
+             * @default 0
+             */
+            finished: number;
+            /**
+             * Runs
+             * @default 0
+             */
+            runs: number;
+            /**
+             * Scripts
+             * @default 0
+             */
+            scripts: number;
+            /**
+             * Since
+             * @default
+             */
+            since: string;
+            /**
+             * Succeeded
+             * @default 0
+             */
+            succeeded: number;
+            /** Success Rate */
+            success_rate?: number | null;
+            /**
+             * Until
+             * @default
+             */
+            until: string;
         } & {
             [key: string]: unknown;
         };
@@ -4849,6 +4914,38 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    run_stats_api_runs_stats_get: {
+        parameters: {
+            query: {
+                since: string;
+                until: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunRangeStatsOut"];
                 };
             };
             /** @description Validation Error */

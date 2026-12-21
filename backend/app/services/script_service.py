@@ -48,7 +48,15 @@ SCRIPT_ID_HEX_LEN = 12
 _SCRIPT_ID_MAX_ATTEMPTS = 8
 # 脚本来源（契约 §2.1）与列表排序键；请求参数不在其中 → INVALID_ARGUMENT。
 SCRIPT_SOURCES: tuple[str, ...] = ("manual", "mirror", "physical", "imported", "restored")
-SCRIPT_SORTS: tuple[str, ...] = ("updated_desc", "updated_asc", "name", "last_run_desc")
+SCRIPT_SORTS: tuple[str, ...] = (
+    "updated_desc",
+    "updated_asc",
+    "name",
+    "last_run_desc",
+    "usage_desc",
+)
+# 「最近常用」排序窗口（天）：只统计窗口内的运行次数。
+USAGE_WINDOW_DAYS = 30
 # SQLite 对 IN (...) 的绑定变量数有上限（旧版默认 999），按最保守值分批取 last_run。
 _LAST_RUN_CHUNK = 400
 # 列表的 enabled 过滤值与「未归类」字面量（契约 §7.2）。
@@ -456,6 +464,26 @@ def _last_runs_chunk(session: Session, ids: list[str]) -> dict[str, dict[str, An
     return {str(row.script_id): _last_run_payload(row) for row in rows}
 
 
+def _usage_counts(session: Session, script_ids: list[str], since_iso: str) -> dict[str, int]:
+    """近窗口内每个脚本的运行次数（sort=usage_desc 排序用），分批避免 SQLite 绑定变量上限。"""
+    ids = [str(script_id) for script_id in script_ids if script_id]
+    if not ids:
+        return {}
+    counts: dict[str, int] = {}
+    for start in range(0, len(ids), _LAST_RUN_CHUNK):
+        chunk = ids[start : start + _LAST_RUN_CHUNK]
+        rows = session.execute(
+            select(Run.script_id, func.count())
+            .where(Run.script_id.in_(chunk))
+            .where(func.coalesce(Run.started_at, Run.created_at) >= since_iso)
+            .group_by(Run.script_id)
+        ).all()
+        for script_id, count in rows:
+            if script_id:
+                counts[str(script_id)] = int(count or 0)
+    return counts
+
+
 def _fold_legacy_retry_defaults(payload: dict[str, Any]) -> None:
     """把旧版 `defaults.retry` 折叠进 `settings.retry`，与 `ScriptData` 解析时保持一致。
 
@@ -617,8 +645,21 @@ def _sort_records(
     records: list[dict[str, Any]],
     last_runs: dict[str, dict[str, Any]],
     sort: str,
+    usage_counts: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
     """稳定排序；updated_desc 是默认且与历史顺序一致（updated_at → created_at → id）。"""
+    if sort == "usage_desc":
+        # 最近常用：近 30 天运行次数倒序；次数相同按最近运行时间倒序；从未运行排最后；
+        # 再按 updated_at → created_at → id 倒序稳定收尾。
+        counts = usage_counts or {}
+
+        def usage_key(record: dict[str, Any]) -> tuple[int, str, tuple[str, str, str]]:
+            script_id = str(record.get("id") or "")
+            run = last_runs.get(script_id) or {}
+            stamp = str(run.get("started_at") or run.get("created_at") or "")
+            return (int(counts.get(script_id, 0)), stamp, _record_sort_key(record))
+
+        return sorted(records, key=usage_key, reverse=True)
     if sort == "name":
         return sorted(
             records,
@@ -658,7 +699,7 @@ def list_scripts(
     - query：name/notes 模糊匹配；origin_recording_id：只看某次录制生成的脚本；
     - source：脚本来源；result：最近一次运行的结果桶（run_status 口径）；
     - project_id：项目 id 或 ``none``（未归类）；enabled：``true`` / ``false`` / ``all``（默认）；
-    - sort：updated_desc（默认）/ updated_asc / name / last_run_desc。
+    - sort：updated_desc（默认）/ updated_asc / name / last_run_desc / usage_desc。
     items 带 step_count / variable_count / sub_script_count / project_id / enabled 与 last_run（只给当前页）。
     """
     limit = max(1, min(int(limit), MAX_LIMIT))
@@ -672,8 +713,8 @@ def list_scripts(
         project_id=project_id,
         enabled=enabled,
     )
-    # 结果筛选 / 按最近运行排序都需要「全部命中」的 last_run；其余情况只给当前页取。
-    needs_all_runs = result is not None or sort == "last_run_desc"
+    # 结果筛选 / 按最近运行、最近常用排序都需要「全部命中」的 last_run；其余情况只给当前页取。
+    needs_all_runs = result is not None or sort in ("last_run_desc", "usage_desc")
     last_runs = _last_runs(session, [str(r["id"]) for r in records]) if needs_all_runs else {}
     if result is not None:
         records = [
@@ -681,7 +722,13 @@ def list_scripts(
             for record in records
             if _matches_result(last_runs.get(str(record["id"])), result)
         ]
-    records = _sort_records(records, last_runs, sort)
+    usage_counts: dict[str, int] | None = None
+    if sort == "usage_desc":
+        since_iso = (datetime.now(UTC) - timedelta(days=USAGE_WINDOW_DAYS)).isoformat(
+            timespec="milliseconds"
+        )
+        usage_counts = _usage_counts(session, [str(r["id"]) for r in records], since_iso)
+    records = _sort_records(records, last_runs, sort, usage_counts)
     total = len(records)
     page = records[offset : offset + limit]
     if not needs_all_runs:

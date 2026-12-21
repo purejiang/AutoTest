@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import tests.test_core_support as support
@@ -156,6 +157,44 @@ def test_sort_by_name_updated_and_last_run(core_client) -> None:
     assert last_run == [apple["id"], banana["id"], cherry["id"]]
     # 默认排序不变（updated_desc）。
     assert _ids(core_client.get("/api/scripts")) == desc
+
+
+def test_sort_by_recent_usage_count(core_client) -> None:
+    never = _create(core_client, "从未运行")
+    old_heavy = _create(core_client, "很久以前常用")
+    recent_light = _create(core_client, "最近偶尔用")
+    recent_heavy = _create(core_client, "最近最常用")
+    now = datetime.now(UTC)
+
+    def stamp(days_ago: int) -> str:
+        return (now - timedelta(days=days_ago)).isoformat(timespec="milliseconds")
+
+    # 窗口外（40 天前）的运行次数不计入最近常用。
+    for index in range(5):
+        _insert_run(100 + index, old_heavy["id"], "succeeded", started_at=stamp(40))
+    _insert_run(110, recent_light["id"], "succeeded", started_at=stamp(10))
+    _insert_run(111, recent_heavy["id"], "succeeded", started_at=stamp(1))
+    _insert_run(112, recent_heavy["id"], "failed", started_at=stamp(2))
+
+    usage = _ids(core_client.get("/api/scripts", params={"sort": "usage_desc"}))
+    assert usage == [recent_heavy["id"], recent_light["id"], old_heavy["id"], never["id"]]
+
+    # 同次数按最近运行时间倒序：同为 1 次时，越新越靠前。
+    tie_a = _create(core_client, "同次数较旧")
+    tie_b = _create(core_client, "同次数较新")
+    _insert_run(120, tie_a["id"], "succeeded", started_at=stamp(5))
+    _insert_run(121, tie_b["id"], "succeeded", started_at=stamp(1))
+    usage_ties = _ids(core_client.get("/api/scripts", params={"sort": "usage_desc"}))
+    assert usage_ties.index(tie_b["id"]) < usage_ties.index(tie_a["id"])
+
+    # usage_desc 也在分页之前生效；与 enabled 等筛选叠加。
+    page = core_client.get(
+        "/api/scripts",
+        params={"sort": "usage_desc", "enabled": "true", "limit": 1, "offset": 0},
+    )
+    assert page.status_code == 200, page.text
+    assert page.json()["items"][0]["id"] == recent_heavy["id"]
+    assert page.json()["total"] == 6
 
 
 # ---------------------------------------------------------------- facets

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -830,3 +831,68 @@ def test_create_run_rejects_variable_cycles(api_client, runner_env, monkeypatch)
     assert "循环引用" in error["message"]
     assert started == []
     assert runner_env.acquisitions == []
+
+
+# ---------------------------------------------------------------- 区间统计
+def test_run_stats_aggregates_range(api_client) -> None:
+    def add(run_id: int, script_id: str, status: str, started_at: str, **extra) -> None:
+        with db.session_scope() as session:
+            session.add(
+                models.Run(
+                    id=run_id,
+                    script_id=script_id,
+                    script_name=script_id,
+                    device_serial="fake-1",
+                    status=status,
+                    started_at=started_at,
+                    created_at=started_at,
+                    ended_at=extra.pop("ended_at", None),
+                    summary=extra.pop("summary", None),
+                )
+            )
+
+    start = datetime(2026, 12, 21, 0, 0, tzinfo=UTC)
+    end = datetime(2026, 12, 22, 0, 0, tzinfo=UTC)
+    in_day = datetime(2026, 12, 21, 10, 0, tzinfo=UTC)
+    add(1, "s1", "succeeded", in_day.isoformat(), summary={"duration_ms": 60000})
+    add(2, "s1", "failed", in_day.isoformat(), summary={"duration_ms": 30000})
+    add(3, "s2", "succeeded", in_day.isoformat(), summary={"duration_ms": 30000})
+    add(4, "s3", "running", in_day.isoformat())
+    # 区间外（昨天 / 明天）的运行不计入
+    add(5, "s2", "succeeded", datetime(2026, 12, 20, 12, 0, tzinfo=UTC).isoformat())
+    add(6, "s2", "succeeded", datetime(2026, 12, 22, 1, 0, tzinfo=UTC).isoformat())
+
+    since = start.isoformat().replace("+00:00", "Z")
+    until = end.isoformat().replace("+00:00", "Z")
+    response = api_client.get("/api/runs/stats", params={"since": since, "until": until})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["runs"] == 4
+    assert body["scripts"] == 3
+    assert body["finished"] == 3
+    assert body["succeeded"] == 2
+    assert body["success_rate"] == 66.7
+    assert body["average_duration_ms"] == 40000
+
+    # 空区间：成功率与平均耗时返回 null，前端显示 —。
+    empty = api_client.get(
+        "/api/runs/stats",
+        params={
+            "since": "2026-01-01T00:00:00Z",
+            "until": "2026-01-02T00:00:00Z",
+        },
+    )
+    assert empty.status_code == 200, empty.text
+    assert empty.json()["runs"] == 0
+    assert empty.json()["success_rate"] is None
+    assert empty.json()["average_duration_ms"] is None
+
+    # 非法时间 / 区间倒置 → 400 INVALID_ARGUMENT
+    bad = api_client.get("/api/runs/stats", params={"since": "not-a-time", "until": until})
+    assert bad.status_code == 400
+    assert bad.json()["error"]["code"] == "INVALID_ARGUMENT"
+    reversed_range = api_client.get(
+        "/api/runs/stats", params={"since": until, "until": since}
+    )
+    assert reversed_range.status_code == 400
+    assert reversed_range.json()["error"]["code"] == "INVALID_ARGUMENT"
