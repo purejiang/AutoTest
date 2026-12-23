@@ -115,6 +115,95 @@
         "title": "ArtifactOut",
         "type": "object"
       },
+      "CaptureChannelOut": {
+        "additionalProperties": true,
+        "description": "运行采集通道状态；不同通道的计数字段按需出现（其余字段透传）。",
+        "properties": {
+          "active": {
+            "default": false,
+            "title": "Active",
+            "type": "boolean"
+          },
+          "domain_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Domain Count"
+          },
+          "enabled": {
+            "default": false,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "lines": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lines"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          },
+          "record_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Record Count"
+          },
+          "requested": {
+            "default": false,
+            "title": "Requested",
+            "type": "boolean"
+          },
+          "samples": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Samples"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size"
+          }
+        },
+        "title": "CaptureChannelOut",
+        "type": "object"
+      },
       "CleanupRequest": {
         "additionalProperties": false,
         "properties": {
@@ -959,6 +1048,38 @@
           "ids"
         ],
         "title": "RunBulkDeleteRequest",
+        "type": "object"
+      },
+      "RunCaptureOut": {
+        "additionalProperties": true,
+        "description": "GET /api/runs/{run_id}/capture：三采集通道的实时/最近状态。",
+        "properties": {
+          "active": {
+            "default": false,
+            "title": "Active",
+            "type": "boolean"
+          },
+          "channels": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CaptureChannelOut"
+            },
+            "title": "Channels",
+            "type": "object"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "integer"
+          },
+          "serial": {
+            "default": "",
+            "title": "Serial",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "title": "RunCaptureOut",
         "type": "object"
       },
       "RunCreateRequest": {
@@ -4218,6 +4339,94 @@
         ]
       }
     },
+    "/api/devices/{serial}/state": {
+      "get": {
+        "description": "该设备最近一次样本（可为运行采样或手动采样）；无样本时 sample=null。",
+        "operationId": "get_device_state_api_devices__serial__state_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "serial",
+            "required": true,
+            "schema": {
+              "title": "Serial",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Get Device State Api Devices  Serial  State Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Device State",
+        "tags": [
+          "devices"
+        ]
+      },
+      "post": {
+        "description": "手动单次只读采样；不写 artifact，只更新该设备最近样本。",
+        "operationId": "sample_device_state_api_devices__serial__state_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "serial",
+            "required": true,
+            "schema": {
+              "title": "Serial",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Sample Device State Api Devices  Serial  State Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Sample Device State",
+        "tags": [
+          "devices"
+        ]
+      }
+    },
     "/api/devices/{serial}/swipe": {
       "post": {
         "operationId": "swipe_api_devices__serial__swipe_post",
@@ -6098,6 +6307,49 @@
           }
         },
         "summary": "Get Run",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/api/runs/{run_id}/capture": {
+      "get": {
+        "description": "运行三通道采集状态：运行中实时，结束后取最近摘要/artifact，不触发采集。",
+        "operationId": "get_run_capture_api_runs__run_id__capture_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunCaptureOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Run Capture",
         "tags": [
           "runs"
         ]

@@ -147,6 +147,23 @@
 - [ ] 报告/运行详情展示三类新事件摘要；边界截图与步骤 error 的 `artifact_id` 一致，无重复失败截图
 - [ ] 边界处理耗时计入 `max_total_ms`、不计入 `max_steps`；`off` 脚本耗时无可测变化
 
+## 8.1 运行期采集与设备状态报告（v0.5.0）
+
+- [ ] 至少一台 Android 12+ 与一台 HarmonyOS/EMUI：解析设备型号/Android/SDK、`/data` 存储总量/已用/可用、当前网络类型、飞行模式/移动数据/代理、电量；字段缺失时报告显示「—」而不报错
+- [ ] 打开全局采集（`capture.device_state.enabled` 默认开）与脚本「设备状态采样」跑含失败节点的脚本：运行中约每 10s 一次采样，开始/结束/失败均有记录；产物 `artifacts/device_state/device_state_<serial>_<ts>.jsonl` 为合法 JSONL
+- [ ] 关闭设备状态总开关或脚本开关复跑：不产生 `device_state` artifact、不执行额外设备状态 adb 采样、运行与报告正常
+- [ ] 同时启用设备状态 + logcat + 域名抓包：运行结束有三类运行级 artifact 与 `capture_summary` 事件；`GET /api/runs/{id}/capture` 运行中为实时状态、结束后可查路径/计数
+- [ ] 手动 logcat/网络采集活跃时启动运行：run 不抢占手动会话，run 结束后手动采集仍在继续
+- [ ] 跑动中切换 Wi‑Fi/蜂窝或开关飞行模式：环境摘要与时间线出现网络切换事件；报告有起始/结束网络类型、飞行模式/断网提示
+- [ ] 报告「运行环境」：设备型号/Android、存储起始→结束/最低剩余及时间/变化量、内联 SVG 存储曲线、采样次数/间隔；网络切换最多列 10 条并提示剩余数
+- [ ] 节点明细展示节点内设备状态变化与「状态 N」计数；失败节点有红色失败时刻快照；`junit.xml` 失败节点 `<system-out>` 含 `--- device state（失败时刻）---`；`steps.json` 含顶层 `environment` 与每节点 `timeline.device_state`
+- [ ] 运行结束自动生成报告（`report.auto_generate` 默认开）：前端报告列表在 `run_finished` 后立即出现新报告，zip 不含视频；关闭自动报告后跑完不生成，手动「生成报告」仍可用
+- [ ] 自动报告失败隔离：临时让报告生成失败（或超过 `report_max_mb`）时 run 终态不变、设备已释放、事件流有 `report_failed {code,message}`、`run_finished` 仍发出
+- [ ] 报告离线打开无外部 JS/CSS/字体/图片请求；完整 `device_state/...jsonl` 在 zip 内且内容为全量样本
+- [ ] 域名抓包成功/被拒/超时记录分别带 `result=connected/failed/timeout` 与合理 `duration_ms`；旧版四字段 JSONL 仍能在报告中展示
+- [ ] 手动 `POST /api/devices/{serial}/state` 返回最新样本；`GET` 在无样本时 `sample=null`；关闭总开关后 POST 返回 400 `UNSUPPORTED`、GET 仍可读最近样本
+- [ ] 设置→镜像/采集或执行/采集中可见设备状态总开关/间隔、抓包模式（仅 domain）与自动报告开关；`capture.network.mode=http` 保存时校验拒绝
+
 ## 9. 已知限制（不是 bug，验收时确认文案有说明）
 
 - 密码框输入无法回读校验（u2 限制），只标"未校验"

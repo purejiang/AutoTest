@@ -57,8 +57,13 @@ backend/app/
     builder.py         [be-report] 报告生成（zip: index.html/junit.xml/steps.json/screenshots/evidence/logs/network）
     templates/report.html [be-report]
   capture/
-    logcat.py          [be-report] logcat 采集（运行期 + 手动）
-    network.py         [be-report] 域名抓包（stdlib 代理，不抓正文）
+    collector.py       [be-report] RunCollector / CaptureSource（运行级采集编排）
+    sources/
+      logcat.py        [be-report] logcat 采集（运行期 + 手动）
+      network.py       [be-report] 域名抓包（stdlib 代理，不抓正文）
+      device_state.py  [be-report] 设备存储/当前网络/电量只读采样
+    logcat.py          [be-report] 兼容 shim（re-export sources.logcat）
+    network.py         [be-report] 兼容 shim（re-export sources.network）
 frontend/src/
   main.ts / App.vue / router/index.ts / navigation.ts / layouts/AppLayout.vue / composables/useTheme.ts [fe-core]
   api/client.ts / api/<域>.ts / api/useRunEventsWs.ts / api/useRecordingEventsWs.ts [fe-core]
@@ -122,13 +127,17 @@ recording_events/reports，索引见 models.py。
   - `partial`（部分通过）：运行正常跑完，存在失败节点但都按 `on_fail=continue/goto` 或子脚本 `handled` 处理；`Run.error` 保留最后一次已处理错误并带 `handled=true`，节点仍为 `failed`。
 - step_results.status：`passed|failed|skipped|error`
 - recording.status：`recording|paused|stopped`
-- artifact.kind：`screenshot|video|logcat|hierarchy|report|screenrecord|network`
+- artifact.kind：`screenshot|video|logcat|hierarchy|report|screenrecord|network|device_state`
 - 失败节点会按需写两类证据 artifact（`step_result_id` 关联）：
   - `kind=logcat`：节点失败时的活跃 logcat 采集尾部（未开启采集则跳过，不额外等 adb dump）；
   - `kind=network`：节点开始时间窗内的域名记录（需网络抓包处于活跃状态）。
   当 run 自己启动了全量采集时，节点切片与运行级 artifact 重叠，**不再重复写**节点文件；
   由运行级 artifact + 报告时间线按节点时间窗归类。采集来自手动/别的 run 时才写节点切片，
   `meta.derived=true`、`meta.capture_owner="manual"`。两种情况下都不会额外 adb dump/重新抓包。
+  - 运行级 `kind=device_state`：只读采样运行级 JSONL（见 §7.3/§7.5）；节点失败时在运行文件中追加
+    `trigger="step_fail"` 样本（带 `step_id/node_address/step_result_id`），不另写节点切片；仅当
+    run 未拥有设备状态采集且全局+脚本开关均开启时，才即时采样并写 `reason=step_failure` 的节点切片。
+  - 采集器在运行结束收尾后发 `capture_summary` 事件；手动/运行采集互不抢占，run 结束只停本 run 的采集。
 
 ### 2.1 v0.2 数据库与来源字段（不兼容 v0.1.x）
 
@@ -219,6 +228,9 @@ goto 目标、sub_script 存在性 warning）用 `schemas.validate_script()`。
   `retry/delay_before_ms/delay_after_ms/timeout_ms/on_fail/screenshot_on_fail/when/enabled` 作用于
   **整段子脚本调用**（`retry` 会让子脚本从第一步重跑，运行时不受 `rerun_safety` 保护）；运行级 logcat/
   域名采集按根脚本设置挂载，子脚本的采集开关在嵌套调用时不会重新挂载。
+- 运行采集脚本开关（v0.5.0）：`settings.logcat`（默认 false）、`settings.network_capture`（默认 false）、
+  `settings.device_state`（bool，默认 **true**；缺失/null 按 true）。三者均为「全局总开关 + 脚本开关」双开；
+  根脚本设置决定整次运行，子脚本开关不重复挂载。旧脚本缺 `device_state` 字段按开启处理；显式 `false` 关闭。
 - 节点停顿 `delay_before_ms` / `delay_after_ms`：动作之外的节奏停顿，不计入节点超时。
   **0 = 跟随脚本默认**（`settings.default_delay_before_ms` / `settings.default_delay_after_ms`，默认 0 即不停顿），
   **非 0 = 该节点自定义**（覆盖默认，不叠加）。录制转换把真实操作间隔还原进节点 `delay_before_ms`
@@ -374,6 +386,8 @@ goto 目标、sub_script 存在性 warning）用 `schemas.validate_script()`。
 | popup_detected | {step_id, node_address, package, activity, rule_id\|null, matched_text?}；检测到越界或规则命中时发一次（pending 阶段同签名去重） |
 | popup_handled | {step_id, node_address, rule_id, package_before, package_after, activity_after, action, duration_ms, rule_handled_count, run_handled_count}；验证通过后发 |
 | boundary_violation | {step_id, node_address, code, reason, package?, activity?, rule_id?, artifact_id?}；终止前发；随后现有 error 事件带同一错误码/详情 |
+| capture_summary | {run_id, serial, channels: {logcat: {started, artifact_id, lines, started_at, ended_at, path, size, error}, network: {started, artifact_id, record_count, domain_count, started_at, ended_at, path, size, error}, device_state: {started, artifact_id, samples, started_at, ended_at, path, size, error}}, errors: [{source, message}]}；运行采集器 shutdown 结束时必发（即使全部通道未启用或失败）；仅观测，不改变 run 终态 |
+| report_failed | {code, message}；运行结束自动生成报告失败时发；不改变 run 终态，run_finished 仍照常发出 |
 seq：同一 run 单调递增，由 `SELECT MAX(seq)+1` 在短事务内分配，`(run_id, seq)` 唯一约束兜底（冲突重试≤3）。
 WS 订阅者从内存 pubsub 收实时事件；断线用 `?since_seq=n` 从 DB 补。
 
@@ -450,11 +464,23 @@ GET /api/devices/{serial}/screenrecord/status → {active,pending,name,time_limi
 POST /api/devices/{serial}/network/start|stop；GET /api/devices/{serial}/network/status
 （start 在总开关关闭时→UNSUPPORTED；stop/status 不受限，status 带 `enabled`）。
 域名模式：本机 stdlib 代理 + 设备 http_proxy + adb reverse，
-只记录 host/port/scheme，不安装 CA、不抓 Header/正文；同一时间只允许一台设备抓包；
+记录 `{ts, host, port, scheme, result?, duration_ms?}`，不安装 CA、不抓 Header/正文；同一时间只允许一台设备抓包；
 停止时恢复设备原 http_proxy。
+`result`（v0.5.0 P1，additive）为 `connected | failed | timeout`，`duration_ms` 为建立上游连接
+（含失败/超时）的耗时；旧记录缺这两个字段仍可被时间线与报告读取。
 `capture.network.enabled` 是总开关；脚本 `settings.network_capture`（bool，默认 false）决定本次运行是否抓：
 两者同时为 true 才在运行中自动启停并关联 run_id；手动抓包还需总开关打开，且不会被运行结束误停。
-旧配置键 `capture.network.mode`（off|manual|run）在读取时映射为 enabled（off=false，其余=true）。
+`capture.network.mode`（v0.5.0，默认 `domain`）仅接受 `domain`；`http` 为 P2 预留，本期设置保存校验拒绝、
+手动/自动抓包均不启用（fail-closed）。旧配置键值 `off|manual|run` 在读取时仍映射为 enabled（off=false，其余=true）。
+
+设备状态采样（v0.5.0）：
+POST /api/devices/{serial}/state → `{ok: true, serial, enabled: true, sample: DeviceStateRecord}`；
+  手动单次只读采样，不落 artifact；`capture.device_state.enabled=false` → 400 UNSUPPORTED；设备不可用/采样失败 → 503 DEVICE_UNAVAILABLE。
+GET /api/devices/{serial}/state → `{ok: true, serial, enabled, sample: DeviceStateRecord | null}`；
+  返回该设备最近一次样本（可为运行中样本或最近手动样本），不要求总开关开启；无样本时 `sample=null`。
+DeviceStateRecord 与 artifact JSONL 行同构：
+`{ts, trigger, storage: {total_kb, used_kb, free_kb, use_pct}|null, network: {type, airplane, mobile_data, proxy}, battery: {level, charging}, device?: {model, android, sdk}, step_id?, node_address?, step_result_id?}`；
+设备状态只读取存储/当前网络/飞行模式/移动数据/代理/电量/型号版本，不采 SSID、应用列表或内容，不改设备设置。
 POST /api/devices/{serial}/mirror/start|stop；GET /api/devices/{serial}/mirror/status；
 POST /api/devices/{serial}/mirror/diag：浏览器每 5s 上报一条诊断采样（渲染 fps/绘制耗时/解码队列/丢帧），
 落盘 `<data_dir>/diag/mirror-YYYYMMDD.jsonl`（`source=client`；后端每 10s 的 perf 打点为 `source=server`），
@@ -570,6 +596,15 @@ GET /api/runs/stats?since=<iso8601>&until=<iso8601>（区间 `[since, until)` �
 用于回查运行参数；
 DELETE /api/runs/{id}（只允许终态，或没有活跃 future 的 stopping 僵尸；queued/running/paused 与
 active stopping → 409 CONFLICT，需先停止并等终态）；GET /api/runs/{id}/events?since_seq=&limit=；
+GET /api/runs/{id}/capture（v0.5.0）→ `{run_id, serial, active, channels: {logcat: {enabled, requested, active, lines, path, size, ...}, network: {enabled, requested, active, domain_count, record_count, path, size, ...}, device_state: {enabled, requested, active, samples, path, size, ...}}}`：
+  运行中返回实时状态；结束后返回内存最近摘要或按最新 artifact 行还原（重启后仍可查），run 未采集时各通道
+  `requested=false` 且计数为 0/路径为空；run 不存在 → 404 NOT_FOUND。该接口只读，不影响采集生命周期。
+
+自动报告（v0.5.0）：`report.auto_generate=true`（默认）时，引擎在采集收尾、写入 run 终态、`release(serial, "run", ...)`
+之后、发 `run_finished` 之前同步调用 `build_report(run_id, include_video=False)`；所有终态
+（succeeded/partial/failed/stopped）均尝试。成功时前端收到 `run_finished` 即可查到报告；失败（含超过
+`report_max_mb`）只记 `report_failed` 事件（code/message）与日志，不改变 run 终态，也不阻塞设备释放。
+`report.auto_generate=false` 时仅保留手动 `POST /api/runs/{id}/report`，旧行为不变。
 
 GET /api/runs/active?serial=（前端刷新控制台时恢复运行监控用）：返回该设备最新的活跃运行
 （`queued|running|paused|stopping`）。会**跳过并顺手收尾历史僵尸**——`ended_at` 已写、
@@ -675,18 +710,39 @@ POST /api/maintenance/orphans {dry_run?}；POST /api/maintenance/vacuum。
 报告 zip：`index.html` / `junit.xml` / `steps.json` / `screenshots/` /（可选）`videos/`；
 节点证据按 `artifact.step_result_id` 关联：失败节点的 logcat 与域名清单进 `evidence/`，并在
 `index.html` 节点详情的「失败现场文件」、`steps.json[].evidence`、junit `<system-out>` 中呈现；
-运行级 logcat / 域名采集分别放 `logs/`、`network/`。
+运行级 logcat / 域名 / 设备状态采集分别放 `logs/`、`network/`、`device_state/`（`device_state/` 为运行级全量 JSONL）。
 时间线：运行级 logcat（`adb logcat -v time`，设备本地时间）、域名 JSONL 的 `ts` 与
-`run_events`（操作/状态事件）按 `StepResult.started_at/ended_at` 归入节点；`index.html` 以
+`run_events`（操作/状态事件）、设备状态 JSONL 的 `ts` 按 `StepResult.started_at/ended_at` 归入节点；设备状态
+条目 kind=`device_state`，含 `{at, ts, trigger, storage, network, battery, device?, text, raw, step_id?...}`；
+非法/缺失 ts 的行跳过；`steps.json[].timeline.device_state` 保留节点窗口内全量条目。
+`index.html` 以
 **单个可展开的「节点」列表**为主视图：折叠行显示状态/耗时/时间窗（同日只显示 HH:MM:SS）与
 证据计数，展开后看末尾 80 行 logcat / 50 条域名、操作事件摘要、截图与失败现场；每个节点只渲染
 一次（不再有第二份「节点详情」），节点生命周期事件（step_started/finished 等）不重复展示，
 `sub_script` 的目标脚本名只标在容器行上。列表表头固定、行内滚动。落在所有窗口外的记录折叠为
-「节点外记录」辅助排查；`steps.json[].timeline` 仍带节点窗口内的全量 logcat/network/events
+「节点外记录」辅助排查（含 `device_state`，标签「设备状态」）；`steps.json[].timeline` 仍带节点窗口内的全量 logcat/network/events/device_state
 条目。设备时区需与后端一致，否则 logcat 时间线整体偏移（原始文件仍在 zip 内）。
 请求表当前展示域名/端口/HTTP 类型；若域名 JSONL 带可选 `method`/`path`/`status`（仅未来
 明文 HTTP 采集可能提供），报告自动增加方法/接口/状态列。域名模式 HTTPS 不解密，因此没有
 接口、方法、成功状态。
+设备状态聚合（v0.5.0，additive）：
+- `read_device_state(path)` 解析 JSONL；`build_timeline(..., device_state_paths)` 将条目按节点时间窗归类。
+- `steps.json` 顶层为 `{steps: [...], environment: {...}|null}`；每个步骤保留既有字段，`timeline.device_state`
+  为节点窗口内全量条目（`timeline` 其余键不变），`evidence` 等字段保持兼容。
+- `environment` 摘要字段：
+  `{device: {model, android, sdk}|null, storage: {start_used_kb, start_free_kb, end_used_kb, end_free_kb,
+  total_kb, delta_used_kb, min_free_kb, min_free_at, samples}, network: {start_type, end_type,
+  transitions: [{ts, from, to}], airplane_ever, disconnected_samples}, samples, interval_s, started_at?, ended_at?}`。
+  无设备状态样本时 `environment=null`，报告不渲染环境卡/曲线，但正常生成其余内容。
+- `index.html` 头部 KPI 下方新增「运行环境」区块：设备型号/Android 版本、存储起始→结束/最低剩余与变化量、
+  网络起始→结束/切换次数/飞行模式与断网提示、采样次数/间隔；存储曲线用内联 SVG（`viewBox="0 0 420 80"`，无外部资源），
+  仅展示变化点与末尾预览；网络切换列表最多 10 条（超出提示见 steps.json）。无样本不渲染该卡。
+- 节点明细新增「设备状态（本节点内变化）」：相邻去重后最多 50 条，仅变化点与最后一条；失败节点固定保留
+  失败时刻快照（`trigger=step_fail` 或窗口内最后一条）并标 `is_failure`；折叠行 meta 显示「状态 N」计数。
+  运行级预览末尾 30 条；完整 JSONL 全在 `device_state/`。
+- `junit.xml` 失败/错误节点的 `<system-out>` 在日志/域名后追加
+  `--- device state（失败时刻）---` 与一行可读摘要；节点无样本时不影响既有输出。
+- 报告说明文字追加设备状态为采样值（间隔 `interval_s` 秒、失败节点展示失败时刻快照）。
 
 ### 7.6 设置（be-core）
 GET /api/settings → {effective, sources, schema, config_file}
@@ -886,6 +942,18 @@ v0.2.5 手势回放补充：
   `AUTOTEST_CONFIG` 只用于选配置文件路径，不参与值合并；
   `AUTOTEST_VARIABLES` 只用于选根变量文件路径（默认与 config.json 同目录的 `variables.json`），不参与值合并。
 
+**v0.5.0 新增配置键**（均可在设置页查看/保存并即时生效，无需重启）：
+
+| key | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `capture.device_state.enabled` | bool | `true` | 设备状态采集总开关；关闭后运行与手动采样都不执行额外 adb 采样 |
+| `capture.device_state.interval_s` | int | `10` | 设备状态后台采样间隔秒；范围 0–600，0 = 仅在开始/结束/失败时采样 |
+| `report.auto_generate` | bool | `true` | 运行结束自动生成报告（`include_video=false`）；失败只记 `report_failed` |
+| `capture.network.mode` | enum | `domain` | 抓包模式；本期只接受 `domain`，`http` 为 P2 预留（保存校验拒绝，手动/自动抓包 fail-closed） |
+
+旧 `capture.network.mode` 值 `off|manual|run` 在读取时映射为 `capture.network.enabled` 并移除旧值；
+新值 `domain|http` 不再移除。`SETTINGS_SCHEMA` 同步登记上述 4 项及默认值/范围/说明。
+
 **启动项（bootstrap，`config.BOOTSTRAP_KEYS`）**：打开数据库之前就要确定的值——
 `runtime.data_dir`、`runtime.artifacts_dir`、`runtime.frontend_dir`、`server.host`、`server.port`。
 
@@ -1051,4 +1119,3 @@ def build_report(run_id: int, include_video: bool = False) -> dict   # {report_i
 - main.py（be-core）用动态路由发现：遍历 app.api 包内模块，把 `router`（HTTP，可带 `/api` prefix）与 `ws_router`（WS，挂根路径）自动 include；新增模块不要再用绝对 `/api/...` 路径，也不要让 WS 走 `/api` 前缀；
 - 每人只跑自己的测试：`uv run pytest tests/test_<域>_*.py -q`；全量 pytest 由 Lead 在集成时跑；
 - 完成后向 Lead 发消息：改动文件清单 + 测试结果 + 已知坑。
-

@@ -160,6 +160,67 @@ describe('run events', () => {
   })
 })
 
+describe('capture / report events (v0.5.0)', () => {
+  it('labels and tones', () => {
+    expect(runEventLabel('capture_summary')).toBe('采集概览')
+    expect(runEventLabel('report_failed')).toBe('报告生成失败')
+    expect(runEventTone('capture_summary')).toBe('blue')
+    expect(runEventTone('report_failed')).toBe('red')
+  })
+
+  it('summarizes capture_summary with enabled channels, samples and error count', () => {
+    const summary = summarizeRunEvent({
+      type: 'capture_summary',
+      payload: {
+        run_id: 3,
+        serial: 'fake-1',
+        channels: {
+          logcat: { started: true, lines: 120 },
+          network: { started: true, record_count: 8, domain_count: 5 },
+          device_state: { started: true, samples: 12 },
+        },
+        errors: [{ source: 'network', message: 'proxy failed' }],
+      },
+    })
+    expect(summary).toContain('logcat 120 行')
+    expect(summary).toContain('抓包 8 条记录')
+    expect(summary).toContain('设备状态 12 个样本')
+    expect(summary).toContain('错误 1')
+  })
+
+  it('capture_summary shows only started channels and zero errors when clean', () => {
+    const summary = summarizeRunEvent({
+      type: 'capture_summary',
+      payload: {
+        channels: {
+          logcat: { started: false },
+          network: { started: false, record_count: 0 },
+          device_state: { started: true, samples: 3 },
+        },
+        errors: [],
+      },
+    })
+    expect(summary).toContain('设备状态 3 个样本')
+    expect(summary).not.toContain('logcat')
+    expect(summary).not.toContain('抓包')
+    expect(summary).toContain('错误 0')
+
+    const none = summarizeRunEvent({ type: 'capture_summary', payload: { channels: {}, errors: [] } })
+    expect(none).toContain('无启用通道')
+    expect(none).toContain('错误 0')
+  })
+
+  it('summarizes report_failed with code and message', () => {
+    const summary = summarizeRunEvent({
+      type: 'report_failed',
+      payload: { code: 'REPORT_TOO_LARGE', message: 'report exceeds 500 MB' },
+    })
+    expect(summary).toContain('报告生成失败')
+    expect(summary).toContain('REPORT_TOO_LARGE')
+    expect(summary).toContain('report exceeds 500 MB')
+  })
+})
+
 describe('misc formatters', () => {
   it('formats short dates defensively', () => {
     expect(formatShortDateTime()).toBe('—')

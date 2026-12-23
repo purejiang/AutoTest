@@ -163,6 +163,8 @@ def test_events_to_script_is_valid_and_one_node_per_event() -> None:
     assert script["settings"]["default_rerun_safety"] == "safe"
     assert script["settings"]["logcat_scope"] == "device"
     assert script["settings"]["network_capture"] is False
+    # v0.5.0：设备状态只读采样默认开启（仍需全局 capture.device_state.enabled=true）
+    assert script["settings"]["device_state"] is True
     # 一事件一节点：两个 tap 不合并
     assert script["steps"][0]["params"]["target"] == _node_target()
     assert script["steps"][1]["params"]["duration_ms"] == 900

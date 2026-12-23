@@ -10,7 +10,7 @@ import {
 } from './settingsGroups'
 import { isSettingsTab } from './settingsTabs'
 
-// 与后端 backend/app/config.py SETTINGS_SCHEMA 对齐的 34 个 key。
+// 与后端 backend/app/config.py SETTINGS_SCHEMA 对齐的 38 个 key（v0.5.0 新增 4 个）。
 const SCHEMA_KEYS = [
   'adb.path',
   'adb.connect_timeout_s',
@@ -42,8 +42,12 @@ const SCHEMA_KEYS = [
   'capture.logcat_auto_attach',
   'capture.network.enabled',
   'capture.network.port',
+  'capture.network.mode',
+  'capture.device_state.enabled',
+  'capture.device_state.interval_s',
   'retention.days',
   'retention.report_exclude_video',
+  'report.auto_generate',
   'retention.report_max_mb',
   'security.token',
 ]
@@ -65,20 +69,37 @@ describe('settingsGroups', () => {
     expect(placementOf('unknown.key')).toBeNull()
   })
 
-  it('每个表单分组都映射到合法 tab，且五个 tab 都至少有内容', () => {
+  it('v0.5.0 新 key 落位：采集配置落 capture，自动报告开关落 storage', () => {
+    expect(SCHEMA_KEYS).toHaveLength(38)
+    for (const key of [
+      'capture.device_state.enabled',
+      'capture.device_state.interval_s',
+      'capture.network.mode',
+    ]) {
+      expect(placementOf(key)).toBe('capture')
+    }
+    expect(placementOf('report.auto_generate')).toBe('storage')
+    // 自动报告开关与报告排除视频同处「存储与保留」分组
+    expect(GROUP_KEYS.storage).toContain('report.auto_generate')
+    expect(GROUP_KEYS.storage).toContain('retention.report_exclude_video')
+  })
+
+  it('每个表单分组都映射到合法 tab，镜像画质与表单分组分别落位', () => {
     for (const key of Object.keys(GROUP_TAB) as Array<keyof typeof GROUP_TAB>) {
       expect(isSettingsTab(GROUP_TAB[key])).toBe(true)
       expect(GROUP_KEYS[key].length).toBeGreaterThan(0)
     }
     const tabs = new Set(Object.values(GROUP_TAB))
-    // general/mirror/tools/data 有表单分组；about 只有只读信息
-    expect([...tabs].sort()).toEqual(['data', 'general', 'mirror', 'tools'])
+    // general/capture/tools/data 有表单分组；mirror 由 MirrorConfigCard + 触控开关组成，about 只读
+    expect([...tabs].sort()).toEqual(['capture', 'data', 'general', 'tools'])
+    expect(isSettingsTab('mirror')).toBe(true)
+    expect(MIRROR_QUALITY_KEYS.length).toBeGreaterThan(0)
     // 通用 = 运行默认值 + 访问安全
     expect(GROUP_TAB.engine).toBe('general')
     expect(GROUP_TAB.security).toBe('general')
-    // 镜像与性能 = 录制 + 采集（画质卡单独渲染）
-    expect(GROUP_TAB.recording).toBe('mirror')
-    expect(GROUP_TAB.capture).toBe('mirror')
+    // 录制与采集 = 录制 + 采集（v0.5.0 从镜像与性能拆出）
+    expect(GROUP_TAB.recording).toBe('capture')
+    expect(GROUP_TAB.capture).toBe('capture')
     expect(GROUP_TAB.adb).toBe('tools')
     expect(GROUP_TAB.scrcpyJar).toBe('tools')
     expect(GROUP_TAB.storage).toBe('data')

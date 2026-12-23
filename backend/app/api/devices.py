@@ -1241,9 +1241,59 @@ def network_status(serial: str) -> dict[str, Any]:
         body.update(payload)
     else:  # pragma: no cover - 模块契约保证 dict
         body["capture"] = payload
-    # 用当前开关覆盖旧 _LAST 里可能过期的 enabled。
-    body["enabled"] = bool(config.get("capture.network.enabled"))
+    # 用当前开关覆盖旧 _LAST 里可能过期的 enabled；与抓包实际可用性一致（非 domain fail-closed）。
+    from ..capture import network as network_mod
+
+    body["enabled"] = bool(network_mod.available())
     return body
+
+
+# ---------------------------------------------------------------- 设备状态（v0.5.0）
+@router.post("/{serial}/state")
+def sample_device_state(
+    serial: str,
+    driver: Driver = Depends(get_driver_or_503),
+) -> dict[str, Any]:
+    """手动单次只读采样；不写 artifact，只更新该设备最近样本。"""
+    from ..capture.sources import device_state
+
+    if not device_state.enabled():
+        raise ApiError(
+            "UNSUPPORTED",
+            "device state capture is disabled (capture.device_state.enabled=false)",
+            {"setting": "capture.device_state.enabled"},
+        )
+    try:
+        alive = bool(driver.alive())
+    except ApiError:
+        raise
+    except Exception as exc:
+        raise device_unavailable(f"device {serial} unavailable: {exc}", {"serial": serial}) from exc
+    if not alive:
+        raise device_unavailable(f"device {serial} is not available", {"serial": serial})
+    try:
+        sample = device_state.sample_once(serial)
+    except ApiError:
+        raise
+    except Exception as exc:
+        raise device_unavailable(f"device state sampling failed: {exc}", {"serial": serial}) from exc
+    if not isinstance(sample, dict):
+        raise device_unavailable("device state sampling failed", {"serial": serial})
+    return {"ok": True, "serial": serial, "enabled": True, "sample": sample}
+
+
+@router.get("/{serial}/state")
+def get_device_state(serial: str) -> dict[str, Any]:
+    """该设备最近一次样本（可为运行采样或手动采样）；无样本时 sample=null。"""
+    from ..capture.sources import device_state
+
+    sample = device_state.latest(serial)
+    return {
+        "ok": True,
+        "serial": serial,
+        "enabled": bool(device_state.enabled()),
+        "sample": sample if isinstance(sample, dict) else None,
+    }
 
 
 __all__ = ["router"]

@@ -14,7 +14,6 @@
 
 from __future__ import annotations
 
-import json
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -25,8 +24,7 @@ from sqlalchemy import select, update
 
 from .. import config
 from ..annotate import marks_from_step_output, marks_from_step_params
-from ..artifacts import artifact_row, safe_artifact_name
-from ..capture import logcat, network
+from ..capture import collector, logcat
 from ..db import session_scope
 from ..errors import ApiError
 from ..events import RunEventBus
@@ -206,10 +204,17 @@ def _run(run_id: int) -> None:
     )
     _safe_emit(run_id, "run_state", {"status": "running", "step_index": 0})
 
-    # 运行生命周期挂接：logcat 需总开关 + settings.logcat；域名抓包需总开关 + settings.network_capture。
-    # 只 attach 本 run 拥有的会话；停止时也只停本 run 启动的采集（手动采集不误停）。
-    _attach_run_logcat(run_id, snapshot)
-    _attach_run_network(run_id, snapshot)
+    # 运行生命周期统一交给采集器：device_state → logcat → network 启动，结束逆序收尾；
+    # 采集全部失败隔离，手动采集不抢占/不误停。任何异常都不能拖垮运行。
+    try:
+        collector.attach(
+            run_id,
+            serial,
+            snapshot.settings,
+            logcat_packages=_logcat_packages(snapshot),
+        )
+    except Exception:
+        logger.exception("run %s failed to attach run collector", run_id)
     summary: dict[str, Any] = {}
     status = "failed"
     error: dict[str, Any] | None = None
@@ -231,9 +236,12 @@ def _run(run_id: int) -> None:
         summary = getattr(exc, "summary", None) or summary
         error = {"code": "INTERNAL", "message": f"{type(exc).__name__}: {exc}"}
     finally:
-        # 先收尾采集（写 artifact + artifacts 行），再落运行终态；异常/stop 也走这里。
-        _stop_run_network(run_id, serial)
-        _stop_run_logcat(run_id, serial)
+        # 先收尾采集（network → logcat → device_state，写 artifact + artifacts 行 + capture_summary），
+        # 再落运行终态；异常/stop 也走这里。采集失败不能阻断最终状态。
+        try:
+            collector.shutdown(run_id, serial)
+        except Exception:
+            logger.exception("run %s failed to shut down run collector", run_id)
         ended_at = now_iso()
         duration_ms = ctx.active_elapsed_ms()
         final_summary = {
@@ -256,6 +264,18 @@ def _run(run_id: int) -> None:
         # partial 的 error 是“已忽略失败”的说明，不当作运行级错误事件推送。
         if error is not None and status != "partial":
             _safe_emit(run_id, "error", error)
+        # 先释放设备占用，再自动生成报告（不含视频）；报告失败只记事件，不改 run 终态。
+        try:
+            release(serial, "run", str(run_id))
+        except Exception:  # 释放占用失败不能影响最终状态
+            logger.exception("run %s failed to release device %s", run_id, serial)
+        if bool(config.get("report.auto_generate")) and status in {
+            "succeeded",
+            "partial",
+            "failed",
+            "stopped",
+        }:
+            _auto_generate_report(run_id)
         _safe_emit(
             run_id,
             "run_finished",
@@ -270,10 +290,6 @@ def _run(run_id: int) -> None:
             },
         )
         _safe_emit(run_id, "run_state", {"status": status})
-        try:
-            release(serial, "run", str(run_id))
-        except Exception:  # 释放占用失败不能影响最终状态
-            logger.exception("run %s failed to release device %s", run_id, serial)
         controls.cleanup(run_id)
 
 
@@ -299,55 +315,17 @@ def _logcat_packages(snapshot: RunSnapshot) -> list[str]:
     return packages
 
 
-def _attach_run_logcat(run_id: int, snapshot: RunSnapshot) -> None:
-    """自动 attach logcat；采集失败绝不能拖垮运行。"""
+def _auto_generate_report(run_id: int) -> None:
+    """运行收尾自动生成报告；任何失败只记 report_failed 事件与日志。"""
     try:
-        capture = logcat.attach_if_needed(
-            run_id, snapshot.settings, packages=_logcat_packages(snapshot)
-        )
-        if capture is not None:
-            logger.info("run %s attached logcat capture (serial=%s)", run_id, capture.serial)
-    except Exception:
-        logger.exception("run %s failed to attach logcat capture", run_id)
+        from ..report.builder import build_report  # 局部导入避免启动期循环依赖
 
-
-def _stop_run_logcat(run_id: int, serial: str) -> None:
-    """停止本 run 启动的 logcat 并保存 artifact；幂等且不误停手动采集。"""
-    try:
-        path = logcat.stop_run_capture(run_id, serial)
-        if path is not None:
-            logger.info("run %s saved logcat artifact: %s", run_id, path)
-    except Exception:
-        logger.exception("run %s failed to stop logcat capture", run_id)
-
-
-def _attach_run_network(run_id: int, snapshot: RunSnapshot) -> None:
-    """按总开关 + 脚本 settings.network_capture 开启域名抓包；失败绝不能拖垮运行。"""
-    try:
-        capture = network.attach_if_needed(run_id, snapshot.settings)
-        if capture is not None:
-            logger.info(
-                "run %s attached network capture (serial=%s port=%s)",
-                run_id,
-                capture.serial,
-                capture.port,
-            )
-    except Exception:
-        logger.exception("run %s failed to attach network capture", run_id)
-
-
-def _stop_run_network(run_id: int, serial: str) -> None:
-    """只停止本 run 自动启动的域名抓包，不误停手动采集。"""
-    try:
-        result = network.stop_run_capture(run_id, serial)
-        if result is not None:
-            logger.info(
-                "run %s saved network artifact: %s",
-                run_id,
-                result.get("path"),
-            )
-    except Exception:
-        logger.exception("run %s failed to stop network capture", run_id)
+        build_report(run_id, include_video=False)
+    except Exception as exc:  # noqa: BLE001 - 报告失败绝不影响运行终态
+        logger.exception("run %s auto report generation failed", run_id)
+        code = str(getattr(exc, "code", "") or "INTERNAL")
+        message = str(getattr(exc, "message", "") or str(exc) or type(exc).__name__)
+        _safe_emit(run_id, "report_failed", {"code": code, "message": message})
 
 
 def _finish_early_failure(
@@ -1686,14 +1664,6 @@ def _record_attempt(
     return step_result_id
 
 
-def _run_owns_capture(capture: Any, run_id: int) -> bool:
-    return bool(
-        capture is not None
-        and getattr(capture, "started_by_run", False)
-        and getattr(capture, "run_id", None) == int(run_id)
-    )
-
-
 def _save_failure_evidence(
     ctx: RunContext,
     step: Any,
@@ -1701,11 +1671,9 @@ def _save_failure_evidence(
     started_iso: str,
     address: str,
 ) -> None:
-    """失败现场快照：按需保存节点时间窗的 logcat 尾部与域名清单。
+    """失败现场统一入口：由采集器为 logcat/network 生成节点切片、为 device_state 采失败快照。
 
-    run 自己拥有全量采集时，节点切片与运行级 artifact 内容重叠：这里直接跳过，
-    由运行级 artifact + 报告时间线提供；手动采集时才写节点切片并标记 derived。
-    任何采集/落盘失败都不能影响运行结束。
+    产生的 Artifact 行由这里沿用引擎事务边界统一落库；采集/落盘失败都不能影响运行结束。
     """
     try:
         with session_scope() as session:
@@ -1713,67 +1681,16 @@ def _save_failure_evidence(
             serial = str(run.device_serial or "") if run is not None else ""
         if not serial:
             return
-        run_dir = config.artifacts_dir() / f"run_{ctx.run_id}"
-        run_dir.mkdir(parents=True, exist_ok=True)
-        stamp = int(time.time() * 1000)
-        safe_step = safe_artifact_name(f"{address}_{step.id}", "step")
-        artifacts: list[Artifact] = []
-
-        logcat_capture = logcat.active_capture(serial)
-        if not _run_owns_capture(logcat_capture, ctx.run_id):
-            lines = logcat.recent(serial, 300, active_only=True)
-            if lines:
-                path = run_dir / f"{stamp}_step{step_result_id}_{safe_step}_fail.log"
-                path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-                artifacts.append(
-                    artifact_row(
-                        run_id=ctx.run_id,
-                        step_result_id=step_result_id or None,
-                        kind="logcat",
-                        name=safe_artifact_name(f"{address}_{step.id}-fail-logcat", "fail-logcat"),
-                        path=path,
-                        size=path.stat().st_size,
-                        meta={
-                            "reason": "step_failure",
-                            "step_id": step.id,
-                            "node_address": address,
-                            "lines": len(lines),
-                            "window": "tail",
-                            "derived": logcat_capture is not None,
-                            "capture_owner": "manual" if logcat_capture is not None else "none",
-                        },
-                    )
-                )
-
-        network_capture = network.active_capture(serial)
-        if not _run_owns_capture(network_capture, ctx.run_id):
-            records = network.recent_records(serial, limit=200, since_iso=started_iso)
-            if records:
-                path = run_dir / f"{stamp}_step{step_result_id}_{safe_step}_fail_domains.jsonl"
-                path.write_text(
-                    "\n".join(json.dumps(record, ensure_ascii=False) for record in records) + "\n",
-                    encoding="utf-8",
-                )
-                artifacts.append(
-                    artifact_row(
-                        run_id=ctx.run_id,
-                        step_result_id=step_result_id or None,
-                        kind="network",
-                        name=safe_artifact_name(f"{address}_{step.id}-fail-domains", "fail-domains"),
-                        path=path,
-                        size=path.stat().st_size,
-                        meta={
-                            "reason": "step_failure",
-                            "step_id": step.id,
-                            "node_address": address,
-                            "records": len(records),
-                            "window_since": started_iso,
-                            "derived": network_capture is not None,
-                            "capture_owner": "manual" if network_capture is not None else "none",
-                        },
-                    )
-                )
-
+        artifacts = collector.on_step_failure(
+            ctx.run_id,
+            serial,
+            collector.StepFailureContext(
+                step=step,
+                step_result_id=int(step_result_id or 0),
+                started_iso=started_iso,
+                address=address,
+            ),
+        )
         if artifacts:
             with session_scope() as session:
                 session.add_all(artifacts)

@@ -1,30 +1,51 @@
 import { mount } from '@vue/test-utils'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ScriptData } from '@/types/api'
 
 import { normalizeDraft } from './nodeDefaults'
 import ScriptSettingsForm from './ScriptSettingsForm.vue'
 
-// 全局采集开关都关闭：脚本里的两个采集开关必须置灰。
+// 全局采集开关默认状态：logcat / 抓包关闭；设备状态（v0.5.0）接口未返回时按默认开启处理。
+const settingsMock = vi.hoisted(() => ({
+  effective: {} as Record<string, unknown>,
+}))
+const DEFAULT_EFFECTIVE: Record<string, unknown> = {
+  'capture.logcat_auto_attach': false,
+  'capture.network.enabled': false,
+}
+
 vi.mock('@/api/settings', () => ({
   useSettings: () => ({
     data: {
       value: {
-        effective: {
-          'capture.logcat_auto_attach': false,
-          'capture.network.enabled': false,
-        },
+        effective: settingsMock.effective,
       },
     },
   }),
 }))
 
+beforeEach(() => {
+  settingsMock.effective = { ...DEFAULT_EFFECTIVE }
+})
+
 const passthrough = { template: '<div><slot /></div>' }
+const formItemStub = {
+  name: 'ElFormItem',
+  props: { label: { type: String, default: '' } },
+  template:
+    '<div class="fake-form-item"><span v-if="label" class="fake-label">{{ label }}</span><slot /></div>',
+}
+const routerLinkStub = { template: '<a class="router-link"><slot /></a>' }
 const switchStub = {
   name: 'ElSwitch',
-  props: { disabled: { type: Boolean, default: false } },
-  template: '<button class="fake-switch" :data-disabled="String(disabled)" />',
+  props: {
+    disabled: { type: Boolean, default: false },
+    modelValue: { type: Boolean, default: false },
+  },
+  emits: ['update:modelValue'],
+  template:
+    '<button class="fake-switch" :data-disabled="String(disabled)" :data-checked="String(Boolean(modelValue))" @click="$emit(\'update:modelValue\', !modelValue)" />',
 }
 
 function mountForm(
@@ -36,14 +57,14 @@ function mountForm(
     global: {
       stubs: {
         'el-form': passthrough,
-        'el-form-item': passthrough,
+        'el-form-item': formItemStub,
         'el-input': true,
         'el-input-number': true,
         'el-select': true,
         'el-option': true,
         'el-switch': switchStub,
         KeyValueEditor: true,
-        RouterLink: true,
+        RouterLink: routerLinkStub,
         HelpTip: { props: ['text'], template: '<span class="help-tip" :data-text="text" />' },
         ...(options.stubs ?? {}),
       },
@@ -63,13 +84,56 @@ describe('ScriptSettingsForm 采集开关', () => {
   it('全局关闭时 logcat / 抓包开关置灰，其它开关不受影响', () => {
     const wrapper = mountForm(normalizeDraft({ steps: [] }))
 
-    expect(wrapper.findAll('.fake-switch')).toHaveLength(5)  // 失败截图 + 逐节点截图各一个
+    // 失败截图 + 逐节点截图 + 重试 + logcat + 抓包 + 设备状态，共 6 个
+    expect(wrapper.findAll('.fake-switch')).toHaveLength(6)
     expect(wrapper.find('[data-test="capture-logcat"]').attributes('data-disabled')).toBe('true')
     expect(wrapper.find('[data-test="capture-network"]').attributes('data-disabled')).toBe('true')
     expect(wrapper.find('[data-test="script-screenshot"]').attributes('data-disabled')).toBe('false')
     expect(wrapper.find('[data-test="script-retry"]').attributes('data-disabled')).toBe('false')
     // 作用域说明已收进「执行默认值」旁的 HelpTip
     expect(helpText(wrapper)).toContain('不会继承这里的默认')
+  })
+
+  it('设备状态采样开关默认渲染为开启，采集分组提示包含设备状态', () => {
+    const wrapper = mountForm(normalizeDraft({ steps: [] }))
+    const sw = wrapper.find('[data-test="capture-device-state"]')
+    expect(sw.exists()).toBe(true)
+    expect(sw.attributes('data-disabled')).toBe('false')
+    expect(sw.attributes('data-checked')).toBe('true')
+    const text = wrapper.text()
+    expect(text).toContain('logcat / 抓包 / 设备状态')
+    expect(text).toContain('设备状态采样（存储/网络，每 10s）')
+    expect(text).toContain('本次运行只读采样存储、当前网络与电量，默认开启')
+  })
+
+  it('切换设备状态采样开关会触发 change，并正确写入 settings.device_state', async () => {
+    const on = mountForm(normalizeDraft({ steps: [] }))
+    await on.find('[data-test="capture-device-state"]').trigger('click')
+    const offChange = on.emitted('change')?.at(-1)?.[0] as ScriptData | undefined
+    expect(offChange?.settings.device_state).toBe(false)
+    // 其它设置不被覆盖
+    expect(offChange?.settings.logcat).toBe(false)
+    expect(offChange?.settings.network_capture).toBe(false)
+
+    const data = normalizeDraft({ steps: [], settings: { device_state: false } as ScriptData['settings'] })
+    const off = mountForm(data)
+    const sw = off.find('[data-test="capture-device-state"]')
+    expect(sw.attributes('data-checked')).toBe('false')
+    await sw.trigger('click')
+    const onChange = off.emitted('change')?.at(-1)?.[0] as ScriptData | undefined
+    expect(onChange?.settings.device_state).toBe(true)
+  })
+
+  it('全局设备状态采集关闭时开关置灰（值为 false）并提示去设置打开', () => {
+    settingsMock.effective = { ...DEFAULT_EFFECTIVE, 'capture.device_state.enabled': false }
+    const wrapper = mountForm(normalizeDraft({ steps: [] }))
+    const sw = wrapper.find('[data-test="capture-device-state"]')
+    expect(sw.attributes('data-disabled')).toBe('true')
+    expect(sw.attributes('data-checked')).toBe('false')
+    const text = wrapper.text()
+    expect(text).toContain('全局未开启')
+    expect(text).toContain('允许采集设备状态')
+    expect(text).toContain('设置 → 录制与采集 → 采集')
   })
 })
 

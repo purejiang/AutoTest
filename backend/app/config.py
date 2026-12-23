@@ -120,7 +120,14 @@ DEFAULTS: dict[str, Any] = {
     "capture.logcat_auto_attach": False,
     "capture.logcat_max_lines": 5000,
     "capture.network.enabled": False,
+    # v0.5.0 P2 预留：本期只接受/支持 domain，http 保存校验拒绝且抓包 fail-closed。
+    "capture.network.mode": "domain",
     "capture.network.port": 8080,
+    # v0.5.0：运行期设备状态只读采样（总开关 + 脚本 settings.device_state 双开）。
+    "capture.device_state.enabled": True,
+    "capture.device_state.interval_s": 10,
+    # v0.5.0：运行结束自动生成报告（不含视频）。
+    "report.auto_generate": True,
     "retention.days": 30,
     "retention.report_exclude_video": True,
     "retention.report_max_mb": 500,
@@ -381,6 +388,30 @@ SETTINGS_SCHEMA: list[dict[str, Any]] = [
         "help": "默认 8080；被占用时修改。",
     },
     {
+        "key": "capture.network.mode",
+        "type": "enum",
+        "title": "抓包模式",
+        "options": [{"label": "域名模式（domain）", "value": "domain"}],
+        "desc": "本期仅支持域名模式",
+        "help": "域名模式只记录 host/port/scheme 与连接结果/耗时，不解密 HTTPS；全量 HTTP 抓包（http）为后续版本预留，本期不可用。",
+    },
+    {
+        "key": "capture.device_state.enabled",
+        "type": "bool",
+        "title": "允许采集设备状态",
+        "desc": "总开关；只读采样存储/当前网络/电量",
+        "help": "默认开启。关闭后脚本的设备状态开关置灰，运行与手动采样都不执行额外 adb 采样。",
+    },
+    {
+        "key": "capture.device_state.interval_s",
+        "type": "int",
+        "title": "设备状态采样间隔（秒）",
+        "min": 0,
+        "max": 600,
+        "desc": "0 = 仅在开始/结束/失败时采样",
+        "help": "默认每 10 秒一次批量只读 adb shell；上一次未返回则跳过本轮，单次超时 4 秒。",
+    },
+    {
         "key": "retention.days",
         "type": "int",
         "title": "运行保留天数",
@@ -394,6 +425,13 @@ SETTINGS_SCHEMA: list[dict[str, Any]] = [
         "title": "报告中排除视频",
         "desc": "减小报告体积",
         "help": "报告 zip 里不包含录屏视频。",
+    },
+    {
+        "key": "report.auto_generate",
+        "type": "bool",
+        "title": "运行结束后自动生成报告",
+        "desc": "默认开启；自动报告不含视频",
+        "help": "在设备释放后同步生成（不含视频）；生成失败只记录 report_failed 事件，不影响运行终态与设备释放。",
     },
     {
         "key": "retention.report_max_mb",
@@ -486,8 +524,14 @@ def load_file_layer(path: Path | None = None) -> dict[str, Any]:
 def _migrate_legacy_keys(layer: dict[str, Any]) -> dict[str, Any]:
     """把旧的三态抓包开关映射成新 bool；新键已存在时以新键为准。"""
     mode = layer.pop("capture.network.mode", None)
-    if mode is not None and "capture.network.enabled" not in layer:
-        layer["capture.network.enabled"] = str(mode).strip().lower() != "off"
+    if mode is not None:
+        normalized = str(mode).strip().lower()
+        if normalized in {"off", "manual", "run"}:
+            # 旧三态 mode（off/manual/run）→ enabled；新 mode（domain/http）原样保留。
+            if "capture.network.enabled" not in layer:
+                layer["capture.network.enabled"] = normalized != "off"
+        else:
+            layer["capture.network.mode"] = str(mode)
     return layer
 
 
@@ -574,8 +618,16 @@ def write_file_values(values: dict[str, Any]) -> Path:
         raw = _read_config_raw()
         for key, value in values.items():
             if key == "capture.network.enabled":
-                # 新开关一旦被保存/清除，就不再保留旧 mode，避免删除后旧值把开关重新点亮。
-                _delete_dotted(raw, "capture.network.mode")
+                # 新开关一旦被保存/清除，就不再保留旧三态 mode，避免删除后旧值把开关重新点亮；
+                # v0.5.0 的抓包模式（domain/http）是独立配置，不能被顺手删除。
+                current_mode = (
+                    raw.get("capture", {}).get("network", {}).get("mode")
+                    if isinstance(raw.get("capture"), dict)
+                    and isinstance(raw.get("capture", {}).get("network"), dict)
+                    else None
+                )
+                if str(current_mode or "").strip().lower() in {"off", "manual", "run"}:
+                    _delete_dotted(raw, "capture.network.mode")
             if value is None:
                 _delete_dotted(raw, key)
             else:

@@ -17,12 +17,14 @@ from sqlalchemy import delete, func, select, update
 from .. import config
 from ..api_schemas import (
     RunBulkDeleteRequest,
+    RunCaptureOut,
     RunCreateRequest,
     RunDebugRequest,
     RunDetailOut,
     RunListOut,
     RunRangeStatsOut,
 )
+from ..capture import collector
 from ..db import session_scope
 from ..errors import ApiError
 from ..events import RunEventBus
@@ -456,6 +458,13 @@ def list_run_events(
         "total": len(items),
         "last_seq": RunEventBus.last_seq(run_id),
     }
+
+
+@router.get("/{run_id}/capture", response_model=RunCaptureOut)
+def get_run_capture(run_id: int) -> dict[str, Any]:
+    """运行三通道采集状态：运行中实时，结束后取最近摘要/artifact，不触发采集。"""
+    _get_run_or_404(run_id)
+    return collector.status(int(run_id))
 
 
 # ---------------------------------------------------------------- 控制

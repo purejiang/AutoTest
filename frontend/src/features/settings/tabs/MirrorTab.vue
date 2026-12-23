@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// 设置 → 镜像与性能：画质预设/帧率（MirrorConfigCard）、触控与同步本地开关、
-// 录制与采集参数。镜像头「显示」菜单与本页开关共用同一组 localStorage key。
+// 设置 → 镜像与性能：画质预设/帧率（MirrorConfigCard）、触控与同步本地开关。
+// 镜像头「显示」菜单与本页开关共用同一组 localStorage key。
 import { usePersistentFlag } from '@/composables/usePersistentFlag'
 import {
   DISPLAY_PREF_DEFAULTS,
@@ -12,23 +12,12 @@ import Notice from '@/components/Notice.vue'
 
 import MirrorConfigCard from '../MirrorConfigCard.vue'
 import PrefRow from '../PrefRow.vue'
-import SettingField from '../SettingField.vue'
 import SettingsSection from '../SettingsSection.vue'
 import { DISPLAY_SWITCHES, type DisplaySwitchId } from '../lib/displaySwitches'
 import { useSettingsDraftContext } from '../useSettingsDraft'
 
-const {
-  values,
-  sources,
-  schemaByKey,
-  entriesFor,
-  sourceOf,
-  configFile,
-  setValue,
-  deleteOverride,
-  clearKey,
-  scrcpyVersion,
-} = useSettingsDraftContext()
+const { values, sources, schemaByKey, setValue, clearKey, scrcpyVersion } =
+  useSettingsDraftContext()
 
 // 每个开关在 setup 顶层显式创建，key/默认值都来自 displayPrefs（与镜像头共用）。
 const prefFlags: Record<DisplaySwitchId, ReturnType<typeof usePersistentFlag>> = {
@@ -83,37 +72,6 @@ function setFlag(id: DisplaySwitchId, value: boolean): void {
           @update:model-value="setFlag(def.id, $event)"
         />
       </PrefRow>
-    </SettingsSection>
-
-    <SettingsSection title="录制" desc="影响新的网页镜像录制与录屏；已有录制不受影响。">
-      <SettingField
-        v-for="entry in entriesFor('recording')"
-        :key="entry.key"
-        :entry="entry"
-        :model-value="values[entry.key]"
-        :source="sourceOf(entry)"
-        :readonly="entry.layer === 'bootstrap'"
-        :config-file="configFile"
-        @update:model-value="setValue(entry.key, $event)"
-        @clear="deleteOverride(entry)"
-      />
-    </SettingsSection>
-
-    <SettingsSection
-      title="采集"
-      desc="logcat 进入运行产物；网络抓包只记录域名，并可在失败节点保存证据。"
-    >
-      <SettingField
-        v-for="entry in entriesFor('capture')"
-        :key="entry.key"
-        :entry="entry"
-        :model-value="values[entry.key]"
-        :source="sourceOf(entry)"
-        :readonly="entry.layer === 'bootstrap'"
-        :config-file="configFile"
-        @update:model-value="setValue(entry.key, $event)"
-        @clear="deleteOverride(entry)"
-      />
     </SettingsSection>
   </div>
 </template>

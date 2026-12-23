@@ -103,6 +103,8 @@ const effective = computed<Record<string, unknown>>(
 )
 const logcatAvailable = computed(() => effective.value['capture.logcat_auto_attach'] === true)
 const networkAvailable = computed(() => effective.value['capture.network.enabled'] === true)
+// 设备状态采样全局默认开启：接口未返回该 key 时按可用处理，只有显式 false 才置灰。
+const deviceStateAvailable = computed(() => effective.value['capture.device_state.enabled'] !== false)
 
 const flow = computed(() =>
   describeFailureFlow({
@@ -284,7 +286,7 @@ function applyVariables(value: Record<string, string>, requiredKeys: string[]): 
       @update:open="open.capture = $event"
     >
       <template #actions>
-        <span class="hint">logcat / 抓包</span>
+        <span class="hint">logcat / 抓包 / 设备状态</span>
       </template>
       <div class="form-grid">
         <el-form-item label="运行采集 logcat">
@@ -298,7 +300,7 @@ function applyVariables(value: Record<string, string>, requiredKeys: string[]): 
             />
             <span v-if="!logcatAvailable" class="hint">
               全局未开启：先到
-              <RouterLink to="/settings?tab=execution">设置 → 执行 → 采集</RouterLink>
+              <RouterLink to="/settings?tab=capture">设置 → 录制与采集 → 采集</RouterLink>
               打开「允许采集 logcat」
             </span>
             <span v-else class="hint">本次运行把 logcat 收进产物</span>
@@ -347,10 +349,28 @@ function applyVariables(value: Record<string, string>, requiredKeys: string[]): 
             />
             <span v-if="!networkAvailable" class="hint">
               全局未开启：先到
-              <RouterLink to="/settings?tab=execution">设置 → 执行 → 采集</RouterLink>
+              <RouterLink to="/settings?tab=capture">设置 → 录制与采集 → 采集</RouterLink>
               打开「允许网络域名抓包」
             </span>
             <span v-else class="hint">只记录 host/port，不含 Header 与正文</span>
+          </div>
+        </el-form-item>
+        <el-form-item label="设备状态采样（存储/网络，每 10s）">
+          <div class="capture-field">
+            <el-switch
+              data-test="capture-device-state"
+              :model-value="deviceStateAvailable && settings.device_state"
+              :disabled="!deviceStateAvailable"
+              size="small"
+              aria-label="是否采样设备状态（存储/当前网络/电量）"
+              @update:model-value="patchSettings({ device_state: Boolean($event) })"
+            />
+            <span v-if="!deviceStateAvailable" class="hint">
+              全局未开启：先到
+              <RouterLink to="/settings?tab=capture">设置 → 录制与采集 → 采集</RouterLink>
+              打开「允许采集设备状态」
+            </span>
+            <span v-else class="hint">本次运行只读采样存储、当前网络与电量，默认开启</span>
           </div>
         </el-form-item>
       </div>

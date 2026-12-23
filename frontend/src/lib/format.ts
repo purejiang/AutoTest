@@ -330,6 +330,8 @@ const EVENT_TONE: Record<string, Tone> = {
   run_resumed: 'amber',
   manual_intervention: 'amber',
   run_finished: 'green',
+  capture_summary: 'blue',
+  report_failed: 'red',
   error: 'red',
   when_started: 'cyan',
   when_result: 'green',
@@ -367,6 +369,8 @@ const EVENT_LABEL: Record<string, string> = {
   popup_detected: '弹窗检测',
   popup_handled: '弹窗处理',
   boundary_violation: '边界终止',
+  capture_summary: '采集概览',
+  report_failed: '报告生成失败',
 }
 
 export function runEventLabel(type: string): string {
@@ -433,6 +437,50 @@ export function summarizeRunEvent(event: { type: string; payload?: Record<string
       return `人工介入 ${str(pick(payload, 'kind'))}`
     case 'run_finished':
       return `结束：${str(pick(payload, 'status'))} · 通过 ${str(pick(payload, 'passed_steps'))} / 失败 ${str(pick(payload, 'failed_steps'))} / 跳过 ${str(pick(payload, 'skipped_steps'))} · ${str(pick(payload, 'duration_ms'))}ms`
+    case 'capture_summary': {
+      const rawChannels = pick(payload, 'channels')
+      const channels =
+        rawChannels && typeof rawChannels === 'object' && !Array.isArray(rawChannels)
+          ? (rawChannels as Record<string, unknown>)
+          : {}
+      const channelOf = (key: string): Record<string, unknown> | null => {
+        const value = channels[key]
+        return value && typeof value === 'object' && !Array.isArray(value)
+          ? (value as Record<string, unknown>)
+          : null
+      }
+      const parts: string[] = []
+      const logcat = channelOf('logcat')
+      if (logcat?.started) {
+        const lines = pick(logcat, 'lines')
+        parts.push(
+          lines === undefined || lines === null ? 'logcat' : `logcat ${numberText(lines)} 行`,
+        )
+      }
+      const network = channelOf('network')
+      if (network?.started) {
+        const records = pick(network, 'record_count')
+        parts.push(
+          records === undefined || records === null
+            ? '抓包'
+            : `抓包 ${numberText(records)} 条记录`,
+        )
+      }
+      const deviceState = channelOf('device_state')
+      if (deviceState?.started) {
+        const samples = pick(deviceState, 'samples')
+        parts.push(
+          samples === undefined || samples === null
+            ? '设备状态'
+            : `设备状态 ${numberText(samples)} 个样本`,
+        )
+      }
+      const errors = pick(payload, 'errors')
+      const errorCount = Array.isArray(errors) ? errors.length : 0
+      return `采集：${parts.length > 0 ? parts.join('、') : '无启用通道'} · 错误 ${errorCount}`
+    }
+    case 'report_failed':
+      return `报告生成失败：${str(pick(payload, 'code'))}: ${str(pick(payload, 'message'))}`
     case 'error':
       return `${str(pick(payload, 'code'))}: ${str(pick(payload, 'message'))}`
     case 'when_started': {

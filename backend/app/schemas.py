@@ -541,6 +541,9 @@ class ScriptSettings(LooseModel):
     logcat_package: str = Field(default="", max_length=200)
     # 域名抓包：本次运行是否启用；还要求全局 capture.network.enabled=true。
     network_capture: bool = False
+    # 设备状态只读采样（存储/当前网络/可选电量）：默认开启；还要求全局
+    # capture.device_state.enabled=true。旧脚本缺字段/null 按 true 处理。
+    device_state: bool = True
     retry: Retry | None = None
     screenshot_on_fail: bool = True
     # 运行监听：每个节点执行完补一张截图（自动圈出点击位置）。默认关：
@@ -555,6 +558,11 @@ class ScriptSettings(LooseModel):
     @classmethod
     def _default_boundary(cls, value: Any) -> Any:
         return {} if value is None else value
+
+    @field_validator("device_state", mode="before")
+    @classmethod
+    def _default_device_state(cls, value: Any) -> Any:
+        return True if value is None else value
 
 
 class ScriptDefaults(LooseModel):

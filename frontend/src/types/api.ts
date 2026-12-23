@@ -249,6 +249,11 @@ export interface ScriptSettings {
   logcat_package: string
   /** 本次运行是否抓取域名；还要求全局 `capture.network.enabled=true`，否则编辑器置灰。 */
   network_capture: boolean
+  /**
+   * 本次运行是否采样设备存储/当前网络/电量；还要求全局 `capture.device_state.enabled=true`。
+   * 默认 true；旧脚本缺省/null 按 true 处理，显式 false 才关闭。
+   */
+  device_state: boolean
   retry: Retry | null
   screenshot_on_fail: boolean
   /** 运行监听：每个节点执行完补一张截图（自动圈出点击位置）。默认关，每步多一次 screencap。 */

@@ -34,9 +34,21 @@ export const GROUP_KEYS: Record<KeyGroup, readonly string[]> = {
     'recording.video_max_minutes',
     'recording.video_min_free_mb',
   ],
-  capture: ['capture.logcat_auto_attach', 'capture.network.enabled', 'capture.network.port'],
+  capture: [
+    'capture.logcat_auto_attach',
+    'capture.network.enabled',
+    'capture.network.mode',
+    'capture.network.port',
+    'capture.device_state.enabled',
+    'capture.device_state.interval_s',
+  ],
   security: ['security.token'],
-  storage: ['retention.days', 'retention.report_exclude_video', 'retention.report_max_mb'],
+  storage: [
+    'retention.days',
+    'retention.report_exclude_video',
+    'report.auto_generate',
+    'retention.report_max_mb',
+  ],
 }
 
 /** 由 MirrorConfigCard 单独渲染的画质项（预设批量填的就是前三个）。 */
@@ -55,8 +67,8 @@ export const BOOTSTRAP_KEYS = ['runtime.data_dir'] as const
 export const GROUP_TAB: Record<KeyGroup, SettingsTab> = {
   engine: 'general',
   security: 'general',
-  recording: 'mirror',
-  capture: 'mirror',
+  recording: 'capture',
+  capture: 'capture',
   adb: 'tools',
   scrcpyJar: 'tools',
   storage: 'data',

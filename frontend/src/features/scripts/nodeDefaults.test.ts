@@ -27,6 +27,24 @@ describe('脚本采集设置', () => {
     expect(on.settings.network_capture).toBe(true)
     expect(off.settings.network_capture).toBe(false)
   })
+
+  it('device_state 默认开启：缺省 / null 归一为 true', () => {
+    expect(DEFAULT_SCRIPT_SETTINGS.device_state).toBe(true)
+    expect(normalizeDraft({ steps: [] }).settings.device_state).toBe(true)
+    expect(
+      normalizeDraft({ settings: { device_state: null } as unknown as ScriptSettings }).settings
+        .device_state,
+    ).toBe(true)
+  })
+
+  it('device_state 只有显式 false 才关闭，显式 true 保持 true', () => {
+    expect(normalizeDraft({ settings: { device_state: false } as ScriptSettings }).settings.device_state).toBe(
+      false,
+    )
+    expect(normalizeDraft({ settings: { device_state: true } as ScriptSettings }).settings.device_state).toBe(
+      true,
+    )
+  })
 })
 
 describe('脚本默认重试来源折叠', () => {

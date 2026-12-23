@@ -942,6 +942,8 @@ def events_to_script(
             "logcat_scope": "device",
             "logcat_package": "",
             "network_capture": False,
+            # v0.5.0：设备状态只读采样默认开启（仍需全局 capture.device_state.enabled=true）。
+            "device_state": True,
             "retry": None,
             "screenshot_on_fail": True,
             "default_rerun_safety": "safe",

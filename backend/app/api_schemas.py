@@ -89,6 +89,29 @@ class RunDetailOut(RunOut):
     script_missing: bool = False
 
 
+class CaptureChannelOut(OutModel):
+    """运行采集通道状态；不同通道的计数字段按需出现（其余字段透传）。"""
+
+    enabled: bool = False
+    requested: bool = False
+    active: bool = False
+    lines: int | None = None
+    domain_count: int | None = None
+    record_count: int | None = None
+    samples: int | None = None
+    path: str | None = None
+    size: int | None = None
+
+
+class RunCaptureOut(OutModel):
+    """GET /api/runs/{run_id}/capture：三采集通道的实时/最近状态。"""
+
+    run_id: int
+    serial: str = ""
+    active: bool = False
+    channels: dict[str, CaptureChannelOut] = Field(default_factory=dict)
+
+
 class RunRangeStatsOut(OutModel):
     """GET /api/runs/stats：时间区间内的运行聚合（控制台今日概览用）。"""
 

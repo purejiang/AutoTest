@@ -459,6 +459,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/devices/{serial}/state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Device State
+         * @description 该设备最近一次样本（可为运行采样或手动采样）；无样本时 sample=null。
+         */
+        get: operations["get_device_state_api_devices__serial__state_get"];
+        put?: never;
+        /**
+         * Sample Device State
+         * @description 手动单次只读采样；不写 artifact，只更新该设备最近样本。
+         */
+        post: operations["sample_device_state_api_devices__serial__state_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/devices/{serial}/swipe": {
         parameters: {
             query?: never;
@@ -1067,6 +1091,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/runs/{run_id}/capture": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Run Capture
+         * @description 运行三通道采集状态：运行中实时，结束后取最近摘要/artifact，不触发采集。
+         */
+        get: operations["get_run_capture_api_runs__run_id__capture_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/runs/{run_id}/debug": {
         parameters: {
             query?: never;
@@ -1657,6 +1701,41 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * CaptureChannelOut
+         * @description 运行采集通道状态；不同通道的计数字段按需出现（其余字段透传）。
+         */
+        CaptureChannelOut: {
+            /**
+             * Active
+             * @default false
+             */
+            active: boolean;
+            /** Domain Count */
+            domain_count?: number | null;
+            /**
+             * Enabled
+             * @default false
+             */
+            enabled: boolean;
+            /** Lines */
+            lines?: number | null;
+            /** Path */
+            path?: string | null;
+            /** Record Count */
+            record_count?: number | null;
+            /**
+             * Requested
+             * @default false
+             */
+            requested: boolean;
+            /** Samples */
+            samples?: number | null;
+            /** Size */
+            size?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** CleanupRequest */
         CleanupRequest: {
             /**
@@ -2025,6 +2104,30 @@ export interface components {
         RunBulkDeleteRequest: {
             /** Ids */
             ids: number[];
+        };
+        /**
+         * RunCaptureOut
+         * @description GET /api/runs/{run_id}/capture：三采集通道的实时/最近状态。
+         */
+        RunCaptureOut: {
+            /**
+             * Active
+             * @default false
+             */
+            active: boolean;
+            /** Channels */
+            channels?: {
+                [key: string]: components["schemas"]["CaptureChannelOut"];
+            };
+            /** Run Id */
+            run_id: number;
+            /**
+             * Serial
+             * @default
+             */
+            serial: string;
+        } & {
+            [key: string]: unknown;
         };
         /** RunCreateRequest */
         RunCreateRequest: {
@@ -3741,6 +3844,72 @@ export interface operations {
             };
         };
     };
+    get_device_state_api_devices__serial__state_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                serial: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    sample_device_state_api_devices__serial__state_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                serial: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     swipe_api_devices__serial__swipe_post: {
         parameters: {
             query?: never;
@@ -5010,6 +5179,37 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_run_capture_api_runs__run_id__capture_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunCaptureOut"];
                 };
             };
             /** @description Validation Error */

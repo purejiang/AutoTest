@@ -3,6 +3,7 @@
 import { useQueryClient } from '@tanstack/vue-query'
 import { computed, toValue, watch, type MaybeRefOrGetter } from 'vue'
 
+import { reportKeys } from '@/api/reports'
 import { runKeys, useRun } from '@/api/runs'
 import { useScript } from '@/api/scripts'
 import { useRunEventsWs } from '@/api/useRunEventsWs'
@@ -47,7 +48,17 @@ export function useLiveRun(options: LiveRunOptions) {
   const isPaused = computed(() => liveStatus.value === 'paused')
   const isRunning = computed(() => liveStatus.value === 'running' || liveStatus.value === 'queued')
 
-  // 运行中每完成/开始一个节点都刷新详情；WS 终态再刷新一次、并把运行列表失效。
+  const lastEvent = computed(() => ws.events.value.at(-1) ?? null)
+
+  /** 运行终态：失效运行列表与报告列表（自动报告已先于 run_finished 生成）。 */
+  function invalidateOnTerminal(): void {
+    void queryClient.invalidateQueries({ queryKey: runKeys.all })
+    void queryClient.invalidateQueries({ queryKey: reportKeys.all })
+  }
+
+  // 运行中每完成/开始一个节点都刷新详情；WS 终态再刷新一次、并把运行列表与报告列表失效。
+  // run_finished 事件可能和状态变更同批到达（由下方事件 watcher 统一失效，这里跳过避免重复）；
+  // 若只收到终态 state 帧而没有 run_finished 事件，仍在这里兜底失效报告。
   watch(
     () => ws.status.value,
     (status) => {
@@ -55,20 +66,20 @@ export function useLiveRun(options: LiveRunOptions) {
       if (runId.value !== null) {
         void queryClient.invalidateQueries({ queryKey: runKeys.detail(runId.value) })
       }
-      if (isTerminalRunStatus(status)) {
-        void queryClient.invalidateQueries({ queryKey: runKeys.all })
+      if (isTerminalRunStatus(status) && lastEvent.value?.type !== 'run_finished') {
+        invalidateOnTerminal()
       }
     },
   )
-  const lastEvent = computed(() => ws.events.value.at(-1) ?? null)
   watch(
-    () => lastEvent.value?.seq,
-    () => {
-      const event = lastEvent.value
+    () => lastEvent.value,
+    (event) => {
       if (!event) return
       if (event.type.startsWith('step_') || event.type === 'run_state') {
         void runQuery.refetch()
       }
+      // run_finished 必触发：即使 ws.status 已是终态（终态不重复变更）也刷新报告与运行列表。
+      if (event.type === 'run_finished') invalidateOnTerminal()
     },
   )
 

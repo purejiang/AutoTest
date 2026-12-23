@@ -119,6 +119,7 @@ const DEFAULT_SETTINGS: ScriptSettings = {
   logcat_scope: 'device',
   logcat_package: '',
   network_capture: false,
+  device_state: true,
   retry: null,
   screenshot_on_fail: true,
   screenshot_each_step: false,
@@ -151,6 +152,8 @@ export function normalizeDraft(raw: Partial<ScriptData>): ScriptData {
     ...(raw.settings ?? {}),
     // 旧脚本可能没有该字段或存过 null；统一按关闭处理。
     network_capture: Boolean(raw.settings?.network_capture),
+    // 设备状态采样默认开启：缺省/null 按 true，只有显式 false 才关闭（与 network_capture 不同）。
+    device_state: raw.settings?.device_state !== false,
     screenshot_each_step: Boolean(raw.settings?.screenshot_each_step),
     logcat_scope: raw.settings?.logcat_scope === 'app' ? 'app' : 'device',
     logcat_package: String(raw.settings?.logcat_package ?? ''),

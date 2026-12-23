@@ -446,7 +446,10 @@ def test_proxy_records_only_hosts_for_http_and_connect(
     lines = [json.loads(line) for line in raw.splitlines() if line.strip()]
     assert len(lines) == 2
     for line in lines:
-        assert set(line) == {"ts", "host", "port", "scheme"}
+        assert set(line) == {"ts", "host", "port", "scheme", "result", "duration_ms"}
+        assert line["result"] == "connected"
+        assert isinstance(line["duration_ms"], int) and not isinstance(line["duration_ms"], bool)
+        assert line["duration_ms"] >= 0
     assert {(line["host"], line["port"], line["scheme"]) for line in lines} == {
         ("localhost", upstream_http, "http"),
         ("127.0.0.1", echo_tcp, "https"),
@@ -615,3 +618,117 @@ def test_api_network_start_device_failure_is_api_error(core_net, monkeypatch) ->
     response = client.post("/api/devices/missing-device/network/start")
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "DEVICE_UNAVAILABLE"
+
+# ---------------------------------------------------------------- P1 连接结果 / 耗时
+
+
+def test_proxy_records_result_and_duration_for_failed_and_timeout(
+    net_env, monkeypatch
+) -> None:
+    """CONNECT 与普通 HTTP 的上游连接失败/超时都记录 result 与 duration_ms。"""
+    _enable()
+    runtime = _RunningProxy(monkeypatch, serial="fake-p1-fail")
+    real_create = socket.create_connection
+
+    def fake_create(address, *args, **kwargs):
+        host, _port = address[0], int(address[1])
+        if host == "refused.test":
+            raise ConnectionRefusedError("connection refused")
+        if host == "slow.test":
+            raise TimeoutError("timed out")
+        return real_create(address, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "create_connection", fake_create)
+
+    # 普通 HTTP：连接被拒（failed）与超时（timeout）都回 502。
+    for host in ("refused.test", "slow.test"):
+        conn = http.client.HTTPConnection("127.0.0.1", runtime.port, timeout=5)
+        conn.request("GET", f"http://{host}:80/private?token=secret")
+        response = conn.getresponse()
+        assert response.status == 502
+        response.read()
+        conn.close()
+
+    # CONNECT 隧道：同样记录 failed / timeout。
+    for host in ("refused.test", "slow.test"):
+        tunnel = socket.create_connection(("127.0.0.1", runtime.port), timeout=5)
+        tunnel.sendall(
+            f"CONNECT {host}:443 HTTP/1.1\r\nHost: {host}:443\r\n\r\n".encode()
+        )
+        data = b""
+        while b"\r\n\r\n" not in data:
+            chunk = tunnel.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+        assert data.startswith(b"HTTP/1.1 502")
+        tunnel.close()
+
+    stopped = network.stop("fake-p1-fail")
+    raw = Path(str(stopped["path"])).read_text(encoding="utf-8")
+    lines = [json.loads(line) for line in raw.splitlines() if line.strip()]
+    assert len(lines) == 4
+    seen: dict[tuple[str, str], dict[str, Any]] = {}
+    for line in lines:
+        assert set(line) == {"ts", "host", "port", "scheme", "result", "duration_ms"}
+        assert isinstance(line["duration_ms"], int) and line["duration_ms"] >= 0
+        seen[(line["scheme"], line["host"])] = line
+    assert seen[("http", "refused.test")]["result"] == "failed"
+    assert seen[("http", "slow.test")]["result"] == "timeout"
+    assert seen[("https", "refused.test")]["result"] == "failed"
+    assert seen[("https", "slow.test")]["result"] == "timeout"
+    # 不落 path/query/header
+    for forbidden in ("private", "token", "secret"):
+        assert forbidden not in raw
+
+
+def test_capture_record_accepts_only_valid_result_and_duration(net_env, monkeypatch) -> None:
+    """NetworkCapture.record 只保留合法 result 与非负 int duration_ms（bool 视为非法）。"""
+    _enable()
+    runtime = _RunningProxy(monkeypatch, serial="fake-p1-validate")
+    capture = network.active_capture("fake-p1-validate")
+    assert capture is not None
+    capture.record(
+        {"host": "ok.test", "port": 443, "scheme": "https", "result": "connected", "duration_ms": 12}
+    )
+    capture.record(
+        {"host": "bad-result.test", "port": 80, "scheme": "http", "result": "weird", "duration_ms": 5}
+    )
+    capture.record(
+        {"host": "bad-duration.test", "port": 80, "scheme": "http", "result": "failed", "duration_ms": -1}
+    )
+    capture.record(
+        {"host": "bool-duration.test", "port": 80, "scheme": "http", "duration_ms": True}
+    )
+    stopped = network.stop("fake-p1-validate")
+    assert stopped["record_count"] == 4
+    raw = Path(str(stopped["path"])).read_text(encoding="utf-8")
+    lines = {item["host"]: item for item in (json.loads(line) for line in raw.splitlines())}
+    assert lines["ok.test"]["result"] == "connected"
+    assert lines["ok.test"]["duration_ms"] == 12
+    assert "result" not in lines["bad-result.test"]
+    assert lines["bad-result.test"]["duration_ms"] == 5
+    assert lines["bad-duration.test"]["result"] == "failed"
+    assert "duration_ms" not in lines["bad-duration.test"]
+    assert set(lines["bool-duration.test"]) == {"ts", "host", "port", "scheme"}
+    assert runtime.info["path"] == stopped["path"]
+
+
+def test_network_mode_other_than_domain_fails_closed(net_env, monkeypatch) -> None:
+    """手改配置 capture.network.mode=http（或非法值）时抓包 fail-closed 不可用。"""
+    config.set_file_layer(
+        {
+            "runtime.data_dir": str(config.data_dir()),
+            "capture.network.enabled": True,
+            "capture.network.port": 0,
+            "capture.network.mode": "http",
+        }
+    )
+    monkeypatch.setattr(network, "_adb_module", lambda: _StubAdb())
+    assert network.enabled() is False
+    assert network.available() is False
+    assert network.attach_if_needed(1, {"network_capture": True}) is None
+    with pytest.raises(ApiError) as excinfo:
+        network.start("fake-http-mode")
+    assert excinfo.value.code == "UNSUPPORTED"
+    assert network.status("fake-http-mode")["enabled"] is False

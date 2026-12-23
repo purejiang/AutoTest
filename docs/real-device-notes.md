@@ -305,6 +305,28 @@ v0.3.x 补上（契约 §3 `settings.screenshot_each_step` + §「截图标注�
 
 真机验证待补：新参数下 age 分布（预期 p90 ≤1s）；同时观察更密的采样对无线 ADB 录制稳定性的影响。
 
+## 3.10 运行期统一采集与设备状态（v0.5.0）
+
+本期实现了运行级统一采集器（`capture/collector.py`）：
+
+- 启动顺序 `device_state → logcat → network`，停止逆序 `network → logcat → device_state`；
+  设备状态结束后采样发生在网络代理恢复之后，避免代理状态污染结束样本。
+- `device_state` 使用一次批量只读 `adb shell`（`getprop` / `df -k /data` /
+  `settings get global` / `dumpsys connectivity` / `dumpsys battery`，echo 标记分段），
+  默认每 10s 一次，开始/结束/节点失败固定采样，后台 daemon 线程单飞不排队；
+  任意字段缺失或 ROM 输出差异都降级为空值/`unknown`，采样失败不会改变运行终态或阻塞设备释放。
+- 设备状态 JSONL 写主机 UTC 时间（与域名记录一致）；logcat 时间线仍依赖设备与后端同时区。
+  设备状态只读采集存储、当前网络类型、飞行模式/移动数据/代理、电量与型号版本，不采 SSID/内容。
+- 报告按节点时间窗归类设备状态，头部展示环境概要与内联 SVG 存储曲线，节点明细只展示变化点，
+  失败节点保留失败时刻快照；完整 JSONL 放 zip 的 `device_state/`。域名记录 P1 追加
+  `result`（connected/failed/timeout）与 `duration_ms`（不含后续流量耗时）。
+- 自动报告默认开启（`report.auto_generate=true`），在设备释放后、`run_finished` 前同步生成
+  （不含视频）；失败只记 `report_failed`，不改变 run 终态。
+
+**验收状态**：解析器、采集器、引擎接入、报告聚合、前端开关与自动刷新均由单元测试/FakeDriver
+覆盖（见 `docs/device-testing-checklist.md` §8.1）；真机 Android 12+ 与 HarmonyOS/EMUI 的
+`dumpsys connectivity`/`df`/电量输出、运行中切换 Wi‑Fi/蜂窝与失败快照仍需按清单实测后回填本节。
+
 ## 4. 脚本编写最佳实践（真机踩出来的）
 
 1. **断言优先用前台包名**判断"是否在目标页面"（稳、快）；页面内容断言挑**唯一且稳定**的文案

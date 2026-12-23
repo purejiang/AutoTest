@@ -157,6 +157,9 @@ def test_build_report_zip_contents_and_db_row(report_env, tmp_path) -> None:
         assert "登录测试" in html
         assert "点击登录" in html
         assert "找不到登录按钮" in html
+        assert 'class="error-detail"' in html
+        assert "Traceback: x" in html
+        assert "失败截图" in html  # 截图卡片显示可读名称而非 zip 路径
         assert "screenshots/" in html  # 失败截图缩略图
         assert "重试 1 次" in html  # 失败节点 attempts=2
         # 列表与明细合并：不再有第二份“节点详情”，也不再产生无效锚点。
@@ -167,10 +170,14 @@ def test_build_report_zip_contents_and_db_row(report_env, tmp_path) -> None:
         assert junit.count("<testcase") == 3
         assert "<failure" in junit
         assert "<skipped" in junit
-        steps = json.loads(archive.read("steps.json").decode("utf-8"))
+        payload = json.loads(archive.read("steps.json").decode("utf-8"))
+        assert set(payload) == {"environment", "steps"}
+        assert payload["environment"] is None
+        steps = payload["steps"]
         assert [item["step_id"] for item in steps] == ["s1", "s2", "s3"]
         assert steps[1]["status"] == "failed"
         assert steps[1]["screenshots"]
+        assert steps[0]["timeline"]["device_state"] == []
 
     with session_scope() as db:
         report = db.get(Report, result["report_id"])
@@ -251,7 +258,7 @@ def test_build_report_includes_step_logcat_and_domains(report_env, tmp_path) -> 
         junit = archive.read("junit.xml").decode("utf-8")
         assert "<system-out>" in junit
         assert "FATAL EXCEPTION" in junit
-        steps = json.loads(archive.read("steps.json").decode("utf-8"))
+        steps = json.loads(archive.read("steps.json").decode("utf-8"))["steps"]
         failed_step = next(item for item in steps if item["step_id"] == "s2")
         assert {item["kind"] for item in failed_step["evidence"]} == {"logcat", "network"}
         assert failed_step["evidence"][0]["preview"]
@@ -314,7 +321,7 @@ def test_build_report_timeline_groups_run_logcat_by_step(report_env, tmp_path) -
         # 已归到节点的记录只在节点明细里出现一次，不再复制进全局时间线。
         assert "全局时间线" not in html
         assert html.count("step one") == 1
-        steps = json.loads(archive.read("steps.json").decode("utf-8"))
+        steps = json.loads(archive.read("steps.json").decode("utf-8"))["steps"]
         assert steps[0]["timeline"]["logcat"][0]["text"] == "step one"
         assert steps[1]["timeline"]["logcat"][0]["text"] == "step two"
 
@@ -624,7 +631,7 @@ def test_build_report_partial_status_and_node_address(report_env, tmp_path) -> N
     result = build_report(12)
     with zipfile.ZipFile(result["path"]) as archive:
         html = archive.read("index.html").decode("utf-8")
-        steps = json.loads(archive.read("steps.json").decode("utf-8"))
+        steps = json.loads(archive.read("steps.json").decode("utf-8"))["steps"]
     assert "部分通过" in html
     assert steps[0]["node_address"] == "1-1"
     assert steps[0]["handled"] is True

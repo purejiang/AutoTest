@@ -1,7 +1,7 @@
 <script setup lang="ts">
-// 设置页容器：五分组 tab 与 URL 同步、草稿状态（provide 给各 tab）、页头、未保存操作条、
+// 设置页容器：六分组 tab 与 URL 同步、草稿状态（provide 给各 tab）、页头、未保存操作条、
 // 快捷键 / 离开确认。各 tab 的界面在 ./tabs/ 下，共用 ./settings.css。
-// 分组：通用 / 镜像与性能 / 工具链 / 数据与危险区 / 关于；旧 ?tab= key 自动映射。
+// 分组：通用 / 镜像与性能 / 录制与采集 / 工具链 / 数据与危险区 / 关于；旧 ?tab= key 自动映射。
 import { Check, MoreFilled, Refresh, RefreshLeft } from '@element-plus/icons-vue'
 import { ElMessageBox } from 'element-plus'
 import { computed, defineComponent, h, onBeforeUnmount, onMounted, watch, type Component } from 'vue'
@@ -15,6 +15,7 @@ import StatusTag from '@/components/StatusTag.vue'
 import type { SignalIconName } from '@/components/icons'
 
 import AboutTab from './tabs/AboutTab.vue'
+import CaptureTab from './tabs/CaptureTab.vue'
 import DataTab from './tabs/DataTab.vue'
 import GeneralTab from './tabs/GeneralTab.vue'
 import MirrorTab from './tabs/MirrorTab.vue'
@@ -28,6 +29,7 @@ import './settings.css'
 const TAB_ICON_NAMES: Record<SettingsTab, SignalIconName> = {
   general: 'grid',
   mirror: 'phone',
+  capture: 'record',
   tools: 'cpu',
   data: 'alert',
   about: 'user',
@@ -75,7 +77,7 @@ const activeTab = computed<SettingsTab>({
 })
 
 // 旧深链（?tab=execution / toolchain / storage）规范化成新 key，
-// 跨页面已有的「设置 → 执行 → 采集」链接不需要改也能落到正确分组。
+// 跨页面旧的「设置 → 执行 → 采集」链接仍落到「录制与采集 → 采集」。
 watch(
   () => route.query.tab,
   (raw) => {
@@ -196,6 +198,7 @@ onBeforeRouteLeave(async () => {
       <div class="settings-main" :class="{ 'has-unsaved': showSavebar }">
         <GeneralTab v-show="activeTab === 'general'" />
         <MirrorTab v-show="activeTab === 'mirror'" />
+        <CaptureTab v-show="activeTab === 'capture'" />
         <ToolchainTab v-show="activeTab === 'tools'" />
         <DataTab v-show="activeTab === 'data'" />
         <AboutTab v-show="activeTab === 'about'" />

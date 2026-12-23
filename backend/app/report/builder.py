@@ -1,8 +1,9 @@
 """运行报告生成（契约 §7.5 / §14.5）。
 
-产物为 zip：`index.html`（汇总 + 步骤表 + 节点时间线/合并时间线）、`junit.xml`
-（每 step 一个 testcase，整体一个 testsuite；节点证据写 `<system-out>`）、`steps.json`、
-截图 / 视频、`evidence/`（失败节点的 logcat 与域名清单）、`logs/` + `network/`（运行级采集）。
+产物为 zip：`index.html`（汇总 + 运行环境 + 节点明细/时间线）、`junit.xml`
+（每 step 一个 testcase，整体一个 testsuite；节点证据写 `<system-out>`）、`steps.json`
+（`{environment, steps}` 信封）、截图 / 视频、`evidence/`（失败节点的 logcat / 域名 / 设备状态切片）、
+`logs/` + `network/` + `device_state/`（运行级采集）。
 视频默认排除（`retention.report_exclude_video` 由 API 层决定默认值）；
 zip 超过 `retention.report_max_mb` 时删文件并抛 `ApiError("INVALID_ARGUMENT")`。
 报告落 `config.reports_dir()`，并 insert `reports` 行。
@@ -29,7 +30,16 @@ from ..logs import logger
 from ..models import Artifact, Report, Run, RunEvent, StepResult, now_iso
 from ..run_status import RUN_STATUS_LABELS
 from .node_tree import ordered_steps
-from .timeline import build_timeline
+from .timeline import (
+    as_number,
+    build_timeline,
+    device_state_text,
+    format_kb,
+    format_pct,
+    network_label,
+    read_device_state,
+    storage_text,
+)
 
 _TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
 _ENV = Environment(
@@ -40,10 +50,15 @@ _ENV = Environment(
 )
 
 _VIDEO_KINDS = {"video", "screenrecord"}
+# 运行级 artifact 只把 logcat/network 当失败节点证据来源；device_state 单独处理：
+# step_result_id 为空（正常情况）时进 run_evidence 的 device_state/ 目录。
 _EVIDENCE_KINDS = {"logcat", "network"}
 _FAILED_STATUSES = {"failed", "error"}
 _PREVIEW_LOG_LINES = 80
 _PREVIEW_NETWORK_RECORDS = 50
+_RUN_DEVICE_STATE_PREVIEW_RECORDS = 30
+_STEP_DEVICE_STATE_LIMIT = 50
+_NETWORK_TRANSITIONS_PREVIEW = 10
 # 报告里每个节点默认只放末尾固定行数；完整文件仍在 zip 内。
 _STEP_LOG_PREVIEW_LINES = 80
 _STEP_NETWORK_PREVIEW_RECORDS = 50
@@ -69,6 +84,8 @@ _EVENT_LABELS = {
     "popup_detected": "弹窗检测",
     "popup_handled": "弹窗处理",
     "boundary_violation": "边界终止",
+    "capture_summary": "采集概览",
+    "report_failed": "报告生成失败",
 }
 _HIDDEN_NODE_EVENTS = {
     "step_started",
@@ -79,12 +96,24 @@ _HIDDEN_NODE_EVENTS = {
     "run_finished",
     "run_state",
 }
-_KIND_LABELS = {"logcat": "日志", "network": "域名", "event": "操作"}
+_KIND_LABELS = {"logcat": "日志", "network": "域名", "event": "操作", "device_state": "设备状态"}
+_TRIGGER_LABELS = {"start": "开始", "end": "结束", "interval": "定时", "step_fail": "失败时刻"}
 
 
 # ================================================================ 小工具
 def _safe_filename(name: str, fallback: str) -> str:
     return safe_artifact_name(name, fallback)
+
+
+def _screenshot_caption(arcname: str) -> str:
+    """截图卡片标题：去掉 zip 目录、序号前缀和扩展名，保留可读名称。"""
+    name = str(arcname or "").rsplit("/", 1)[-1]
+    if "." in name:
+        name = name.rsplit(".", 1)[0]
+    prefix, sep, rest = name.partition("_")
+    if sep and prefix.isdigit() and rest:
+        name = rest
+    return name or str(arcname or "")
 
 
 def _iso_seconds(value: str | None) -> float:
@@ -191,6 +220,33 @@ def _node_event_view(item: dict[str, Any]) -> dict[str, Any]:
         if payload.get("artifact_id") is not None:
             parts.append(f"截图 #{payload.get('artifact_id')}")
         text = "边界终止：" + " · ".join(parts)
+    elif event_type == "capture_summary":
+        channels = payload.get("channels") if isinstance(payload.get("channels"), dict) else {}
+        parts = []
+        logcat = channels.get("logcat") if isinstance(channels.get("logcat"), dict) else {}
+        network = channels.get("network") if isinstance(channels.get("network"), dict) else {}
+        state = (
+            channels.get("device_state")
+            if isinstance(channels.get("device_state"), dict)
+            else {}
+        )
+        parts.append(f"日志 {logcat.get('lines', 0)} 行" if logcat.get("started") else "日志 未启用")
+        parts.append(
+            f"域名 {network.get('domain_count', 0)} 个 / {network.get('record_count', 0)} 条"
+            if network.get("started")
+            else "域名 未启用"
+        )
+        parts.append(f"状态 {state.get('samples', 0)} 条" if state.get("started") else "状态 未启用")
+        errors = payload.get("errors")
+        error_count = len(errors) if isinstance(errors, list) else 0
+        if error_count:
+            parts.append(f"错误 {error_count} 个")
+        text = "采集完成：" + " · ".join(parts)
+    elif event_type == "report_failed":
+        code = str(payload.get("code") or "")
+        message = str(payload.get("message") or "")
+        detail = "：".join(part for part in (code, message) if part)
+        text = f"报告生成失败：{detail}" if detail else "报告生成失败"
     else:
         text = str(item.get("text") or "")
     text = " ".join(text.split())
@@ -216,6 +272,10 @@ def _unassigned_view(item: dict[str, Any]) -> dict[str, Any]:
             if part not in (None, "")
         )
         text = f"{target} {extra}".strip()
+    elif kind == "device_state":
+        text = str(item.get("text") or "") or device_state_text(item)
+        if item.get("trigger") == "step_fail":
+            text = f"失败时刻 · {text}"
     else:
         view = _node_event_view(item)
         text = f"{view['label']} {view['text']}"
@@ -379,8 +439,95 @@ def _read_network(path: Path) -> tuple[list[dict[str, Any]], int]:
     return records[-_PREVIEW_NETWORK_RECORDS:], len(records)
 
 
+# ================================================================ 设备状态 / 运行环境
+def _format_signed_kb(value: Any) -> str:
+    """变化量文案：正数带 +、负数带 -；未知返回「—」。"""
+    number = as_number(value)
+    if number is None:
+        return "—"
+    if number == 0:
+        return "0 KB"
+    sign = "+" if number > 0 else "-"
+    return f"{sign}{format_kb(abs(number))}"
+
+
+def _network_env_label(value: Any) -> str:
+    key = str(value or "").strip().lower()
+    if not key:
+        return "—"
+    return network_label(key)
+
+
+_ENV.filters["kb"] = format_kb
+_ENV.filters["signed_kb"] = _format_signed_kb
+_ENV.filters["clock"] = _clock_text
+_ENV.filters["netlabel"] = _network_env_label
+
+
+def _entry_at(item: dict[str, Any]) -> float:
+    try:
+        return float(item.get("at"))
+    except (TypeError, ValueError):
+        return _iso_seconds(item.get("ts"))
+
+
+def _field(obj: Any, key: str, default: Any = None) -> Any:
+    """兼容 ORM 对象 / SimpleNamespace / dict（测试可直接传摘要输入）。"""
+    if isinstance(obj, dict):
+        return obj.get(key, default)
+    return getattr(obj, key, default)
+
+
+def _utc_iso_ms(value: Any) -> str | None:
+    parsed = _parse_dt(value)
+    if parsed is None:
+        return None
+    return parsed.astimezone(UTC).isoformat(timespec="milliseconds")
+
+
+def _device_state_view(item: dict[str, Any], *, is_failure: bool) -> dict[str, Any]:
+    """把一条设备状态原始条目转成报告展示用的视图（节点表格 / 证据预览共用）。"""
+    storage = item.get("storage") if isinstance(item.get("storage"), dict) else None
+    network = item.get("network") if isinstance(item.get("network"), dict) else None
+    battery = item.get("battery") if isinstance(item.get("battery"), dict) else None
+    trigger = str(item.get("trigger") or "")
+    free_kb = as_number(storage.get("free_kb")) if storage else None
+    pct = as_number(storage.get("use_pct")) if storage else None
+    if free_kb is not None:
+        free_text = format_kb(free_kb) + (f" ({format_pct(pct)})" if pct is not None else "")
+    elif storage is not None:
+        free_text = storage_text(storage)
+    else:
+        free_text = "—"
+    network_type = str(network.get("type") or "").strip().lower() if network else ""
+    if network is None:
+        label = "—"
+    elif not network_type or network_type == "unknown":
+        label = "网络未知"
+    else:
+        label = network_label(network_type)
+    if network is not None and network.get("airplane") is True:
+        label = f"{label} · 飞行模式" if label != "—" else "飞行模式"
+    return {
+        "ts": item.get("ts"),
+        "ts_short": _clock_text(item.get("ts")),
+        "trigger": trigger,
+        "trigger_label": "失败时刻" if is_failure else _TRIGGER_LABELS.get(trigger, trigger or "—"),
+        "text": str(item.get("text") or "") or device_state_text(item),
+        "storage": storage,
+        "storage_text": storage_text(storage) if storage is not None else "—",
+        "free_kb": free_kb,
+        "free_text": free_text,
+        "network": network,
+        "network_type": network_type or "unknown",
+        "network_label": label,
+        "battery": battery,
+        "is_failure": bool(is_failure),
+    }
+
+
 def _evidence_view(artifact: Artifact, source: Path, arcname: str) -> dict[str, Any]:
-    """把 logcat / 域名抓包转成报告里可预览、可下载的证据条目。"""
+    """把 logcat / 域名抓包 / 设备状态转成报告里可预览、可下载的证据条目。"""
     entry: dict[str, Any] = {
         "kind": artifact.kind,
         "name": artifact.name or source.name,
@@ -391,6 +538,16 @@ def _evidence_view(artifact: Artifact, source: Path, arcname: str) -> dict[str, 
         preview, total = _read_logcat(source)
         entry["lines"] = total
         entry["preview"] = preview
+    elif artifact.kind == "device_state":
+        entries = read_device_state(source)
+        total = len(entries)
+        preview = entries[-_RUN_DEVICE_STATE_PREVIEW_RECORDS:]
+        entry["records"] = total
+        entry["samples"] = total
+        entry["preview"] = [
+            _device_state_view(item, is_failure=item.get("trigger") == "step_fail")
+            for item in preview
+        ]
     else:
         preview, total = _read_network(source)
         entry["records"] = total
@@ -400,14 +557,329 @@ def _evidence_view(artifact: Artifact, source: Path, arcname: str) -> dict[str, 
     return entry
 
 
+def _failure_device_state(entries: list[dict[str, Any]] | None) -> dict[str, Any] | None:
+    """失败时刻快照：优先节点窗口内最后一条 trigger=step_fail，否则窗口内最后一条。"""
+    items = [item for item in entries or [] if isinstance(item, dict)]
+    if not items:
+        return None
+    for item in reversed(items):
+        if item.get("trigger") == "step_fail":
+            return item
+    return items[-1]
+
+
+def _device_state_junit_line(entry: dict[str, Any]) -> str:
+    trigger = str(entry.get("trigger") or "")
+    label = "失败时刻" if trigger == "step_fail" else "窗口末条"
+    text = str(entry.get("text") or "") or device_state_text(entry)
+    return f"{_clock_text(entry.get('ts'))} {label} · {text}"
+
+
+def _device_state_fingerprint(item: dict[str, Any]) -> tuple[Any, ...]:
+    """相邻去重指纹：只看存储（used/free/use_pct）、网络类型与电量，忽略 ts/trigger/step 元数据。"""
+    storage = item.get("storage") if isinstance(item.get("storage"), dict) else {}
+    network = item.get("network") if isinstance(item.get("network"), dict) else {}
+    battery = item.get("battery") if isinstance(item.get("battery"), dict) else {}
+    return (
+        as_number(storage.get("used_kb")),
+        as_number(storage.get("free_kb")),
+        as_number(storage.get("use_pct")),
+        str(network.get("type") or "").strip().lower(),
+        as_number(battery.get("level")),
+    )
+
+
+def _step_device_states(entries: list[dict[str, Any]], *, failed: bool) -> list[dict[str, Any]]:
+    """节点内设备状态：相邻去重（仅保留变化点与最后一条），失败节点保留失败快照，最多 50 条。"""
+    items = [item for item in entries or [] if isinstance(item, dict)]
+    if not items:
+        return []
+    failure_snapshot = _failure_device_state(items) if failed else None
+    selected: list[dict[str, Any]] = []
+    prev_fp: tuple[Any, ...] | None = None
+    for index, item in enumerate(items):
+        fp = _device_state_fingerprint(item)
+        trigger_fail = item.get("trigger") == "step_fail"
+        is_last = index == len(items) - 1
+        failure_row = failed and failure_snapshot is not None and item is failure_snapshot
+        if index == 0 or fp != prev_fp or is_last or trigger_fail or failure_row:
+            is_failure = bool(trigger_fail or failure_row)
+            selected.append(
+                {
+                    "view": _device_state_view(item, is_failure=is_failure),
+                    "is_failure": is_failure,
+                    "is_last": is_last,
+                }
+            )
+        prev_fp = fp
+    if len(selected) > _STEP_DEVICE_STATE_LIMIT:
+        # 上限 50：必须保留失败行与最后一条，其余名额从最近的变化点向前补。
+        must = [
+            index
+            for index, info in enumerate(selected)
+            if info["is_failure"] or info["is_last"]
+        ]
+        chosen = set(must[-_STEP_DEVICE_STATE_LIMIT:])
+        remaining = _STEP_DEVICE_STATE_LIMIT - len(chosen)
+        if remaining > 0:
+            for index in range(len(selected) - 1, -1, -1):
+                if index in chosen:
+                    continue
+                chosen.add(index)
+                remaining -= 1
+                if remaining == 0:
+                    break
+        selected = [selected[index] for index in sorted(chosen)]
+    return [info["view"] for info in selected]
+
+
+def _environment_summary(
+    device_state_entries: list[dict[str, Any]] | None,
+    run: Run,
+    artifacts: list[Artifact] | None,
+) -> dict[str, Any] | None:
+    """聚合运行环境摘要；没有任何设备状态样本时返回 None。
+
+    - `samples` 为全部有效设备状态条目数；`storage.samples` 只统计带可用存储数值的条目；
+      `network.disconnected_samples` 统计 `network.type == "none"` 的条目。
+    - 网络切换忽略缺失/`unknown` 类型的样本（不影响起止类型、不产生切换）；
+      连续相同类型合并，仅保留 `from -> to` 变化点。
+    - `started_at` / `ended_at` 为首末样本时间；异常缺失时回退 run 的起止时间。
+    """
+    entries = sorted(
+        [item for item in device_state_entries or [] if isinstance(item, dict)],
+        key=_entry_at,
+    )
+    if not entries:
+        return None
+
+    device_info: dict[str, Any] | None = None
+    start_device = next(
+        (
+            item.get("device")
+            for item in entries
+            if item.get("trigger") == "start" and isinstance(item.get("device"), dict)
+        ),
+        None,
+    )
+    if start_device is None:
+        start_device = next(
+            (item.get("device") for item in entries if isinstance(item.get("device"), dict)),
+            None,
+        )
+    if isinstance(start_device, dict) and any(
+        start_device.get(key) is not None for key in ("model", "android", "sdk")
+    ):
+        device_info = {
+            "model": start_device.get("model"),
+            "android": start_device.get("android"),
+            "sdk": start_device.get("sdk"),
+        }
+    # 兼容旧/精简 JSONL 未内嵌 device 的情况：运行级 artifact.meta 通常会保存 start 的设备信息。
+    if device_info is None:
+        for artifact in artifacts or []:
+            if str(_field(artifact, "kind", "") or "") != "device_state":
+                continue
+            meta = _field(artifact, "meta", {}) or {}
+            meta_device = meta.get("device") if isinstance(meta, dict) else None
+            if isinstance(meta_device, dict) and any(
+                meta_device.get(key) is not None for key in ("model", "android", "sdk")
+            ):
+                device_info = {
+                    "model": meta_device.get("model"),
+                    "android": meta_device.get("android"),
+                    "sdk": meta_device.get("sdk"),
+                }
+                break
+
+    storage_samples = [
+        item
+        for item in entries
+        if isinstance(item.get("storage"), dict)
+        and any(
+            as_number(item["storage"].get(key)) is not None
+            for key in ("used_kb", "free_kb", "total_kb")
+        )
+    ]
+    storage_summary: dict[str, Any] = {
+        "start_used_kb": None,
+        "start_free_kb": None,
+        "end_used_kb": None,
+        "end_free_kb": None,
+        "total_kb": None,
+        "delta_used_kb": None,
+        "min_free_kb": None,
+        "min_free_at": None,
+        "samples": len(storage_samples),
+    }
+    if storage_samples:
+        first_storage = storage_samples[0]["storage"]
+        last_storage = storage_samples[-1]["storage"]
+        start_used = as_number(first_storage.get("used_kb"))
+        start_free = as_number(first_storage.get("free_kb"))
+        end_used = as_number(last_storage.get("used_kb"))
+        end_free = as_number(last_storage.get("free_kb"))
+        total = as_number(last_storage.get("total_kb"))
+        if total is None:
+            total = as_number(first_storage.get("total_kb"))
+        if total is None:
+            total = next(
+                (
+                    as_number(item["storage"].get("total_kb"))
+                    for item in reversed(storage_samples)
+                    if as_number(item["storage"].get("total_kb")) is not None
+                ),
+                None,
+            )
+        delta_used = (
+            end_used - start_used
+            if start_used is not None and end_used is not None
+            else None
+        )
+        min_free: int | float | None = None
+        min_free_at: str | None = None
+        for item in storage_samples:
+            free = as_number(item["storage"].get("free_kb"))
+            if free is None:
+                continue
+            if min_free is None or free < min_free:
+                min_free = free
+                min_free_at = _utc_iso_ms(item.get("ts"))
+        storage_summary.update(
+            {
+                "start_used_kb": start_used,
+                "start_free_kb": start_free,
+                "end_used_kb": end_used,
+                "end_free_kb": end_free,
+                "total_kb": total,
+                "delta_used_kb": delta_used,
+                "min_free_kb": min_free,
+                "min_free_at": min_free_at,
+            }
+        )
+
+    network_entries = [item for item in entries if isinstance(item.get("network"), dict)]
+    typed_network: list[tuple[dict[str, Any], str]] = []
+    disconnected_samples = 0
+    for item in network_entries:
+        network = item["network"]
+        raw_type = str(network.get("type") or "").strip().lower()
+        if raw_type == "none":
+            disconnected_samples += 1
+        if not raw_type or raw_type == "unknown":
+            continue
+        typed_network.append((item, raw_type))
+    transitions: list[dict[str, Any]] = []
+    if typed_network:
+        previous_type = typed_network[0][1]
+        for item, current_type in typed_network[1:]:
+            if current_type == previous_type:
+                continue
+            transitions.append(
+                {
+                    "ts": _utc_iso_ms(item.get("ts")),
+                    "from": previous_type,
+                    "to": current_type,
+                }
+            )
+            previous_type = current_type
+    network_summary: dict[str, Any] = {
+        "start_type": typed_network[0][1] if typed_network else None,
+        "end_type": typed_network[-1][1] if typed_network else None,
+        "transitions": transitions,
+        "airplane_ever": any(item["network"].get("airplane") is True for item in network_entries),
+        "disconnected_samples": disconnected_samples,
+    }
+
+    interval_s = 10
+    for artifact in artifacts or []:
+        if _field(artifact, "kind") != "device_state":
+            continue
+        meta = _field(artifact, "meta")
+        if not isinstance(meta, dict):
+            continue
+        value = as_number(meta.get("interval_s"))
+        if value is not None and value >= 0:
+            interval_s = int(value)
+            break
+
+    started_at = _utc_iso_ms(entries[0].get("ts")) or _field(run, "started_at")
+    ended_at = _utc_iso_ms(entries[-1].get("ts")) or _field(run, "ended_at")
+    return {
+        "device": device_info,
+        "storage": storage_summary,
+        "network": network_summary,
+        "samples": len(entries),
+        "interval_s": interval_s,
+        "started_at": started_at,
+        "ended_at": ended_at,
+    }
+
+
+def _storage_curve(device_state_entries: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """存储剩余空间曲线点集（SVG viewBox 0 0 420 80 坐标）；仅变化点、失败样本与最后一条。"""
+    items: list[tuple[dict[str, Any], int | float]] = []
+    for item in device_state_entries or []:
+        if not isinstance(item, dict):
+            continue
+        storage = item.get("storage")
+        if not isinstance(storage, dict):
+            continue
+        free = as_number(storage.get("free_kb"))
+        if free is None:
+            continue
+        items.append((item, free))
+    if not items:
+        return []
+    items.sort(key=lambda pair: _entry_at(pair[0]))
+    deduped: list[tuple[dict[str, Any], int | float, bool]] = []
+    prev_free: int | float | object = object()
+    last_index = len(items) - 1
+    for index, (item, free) in enumerate(items):
+        is_failure = item.get("trigger") == "step_fail"
+        if index == 0 or free != prev_free or is_failure or index == last_index:
+            deduped.append((item, free, is_failure))
+        prev_free = free
+    times = [_entry_at(item) for item, _free, _fail in deduped]
+    time_min, time_max = min(times), max(times)
+    frees = [float(free) for _item, free, _fail in deduped]
+    free_min, free_max = min(frees), max(frees)
+    x_start, x_span = 8.0, 404.0
+    y_top, y_bottom = 8.0, 68.0
+    points: list[dict[str, Any]] = []
+    for (item, free, is_failure), at in zip(deduped, times, strict=True):
+        if time_max > time_min:
+            x = x_start + (at - time_min) / (time_max - time_min) * x_span
+        else:
+            x = x_start + x_span / 2
+        if free_max > free_min:
+            y = y_bottom - (float(free) - free_min) / (free_max - free_min) * (y_bottom - y_top)
+        else:
+            y = (y_top + y_bottom) / 2
+        points.append(
+            {
+                "ts": _utc_iso_ms(item.get("ts")),
+                "ts_short": _clock_text(item.get("ts")),
+                "free_kb": free,
+                "trigger": str(item.get("trigger") or ""),
+                "is_failure": is_failure,
+                "x": round(x, 1),
+                "y": round(y, 1),
+            }
+        )
+    return points
+
+
 # ================================================================ junit.xml
 def _junit_xml(
     run: Run,
     steps: list[StepResult],
     summary: dict[str, Any],
     evidence_map: dict[int, list[dict[str, Any]]] | None = None,
+    device_state_map: dict[int, list[dict[str, Any]]] | None = None,
 ) -> bytes:
     evidence_map = evidence_map or {}
+    device_state_map = device_state_map or {}
     address_by_id = {
         int(step.id): address for step, _depth, _target, address in ordered_steps(steps)
     }
@@ -441,21 +913,33 @@ def _junit_xml(
         elif step.status == "skipped":
             ET.SubElement(case, "skipped", {"message": _error_message(step.error) or "skipped"})
         evidence = evidence_map.get(step.id)
-        if evidence:
-            lines: list[str] = []
-            for item in evidence:
-                if item["kind"] == "logcat":
-                    lines.append(f"--- logcat（共 {item.get('lines', 0)} 行，末尾预览）---")
-                    lines.extend(str(line) for line in item.get("preview", []))
-                else:
-                    lines.append(f"--- network domains（共 {item.get('records', 0)} 条，末尾预览）---")
-                    for record in item.get("preview", []):
-                        lines.append(
-                            f"{record.get('ts', '')} {record.get('host', '')}:"
-                            f"{record.get('port', '')} {record.get('scheme', '')}".strip()
-                        )
-            if lines:
-                ET.SubElement(case, "system-out").text = "\n".join(lines)
+        lines: list[str] = []
+        for item in evidence or []:
+            if item["kind"] == "logcat":
+                lines.append(f"--- logcat（共 {item.get('lines', 0)} 行，末尾预览）---")
+                lines.extend(str(line) for line in item.get("preview", []))
+            elif item["kind"] == "network":
+                lines.append(f"--- network domains（共 {item.get('records', 0)} 条，末尾预览）---")
+                for record in item.get("preview", []):
+                    lines.append(
+                        f"{record.get('ts', '')} {record.get('host', '')}:"
+                        f"{record.get('port', '')} {record.get('scheme', '')}".strip()
+                    )
+            elif item["kind"] == "device_state":
+                lines.append(
+                    f"--- device state（共 {item.get('records', 0)} 条，末尾预览）---"
+                )
+                for record in item.get("preview", []):
+                    lines.append(
+                        f"{record.get('ts_short', '')} {record.get('text', '')}".strip()
+                    )
+        if step.status in _FAILED_STATUSES:
+            snapshot = _failure_device_state(device_state_map.get(step.id))
+            if snapshot is not None:
+                lines.append("--- device state（失败时刻）---")
+                lines.append(_device_state_junit_line(snapshot))
+        if lines:
+            ET.SubElement(case, "system-out").text = "\n".join(lines)
     ET.indent(suite, space="  ")
     return ET.tostring(suite, encoding="utf-8", xml_declaration=True)
 
@@ -467,7 +951,8 @@ def _steps_payload(
     screenshot_map: dict[int, list[str]],
     evidence_map: dict[int, list[dict[str, Any]]],
     timeline_map: dict[int, dict[str, list[dict[str, Any]]]] | None = None,
-) -> list[dict[str, Any]]:
+    environment: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     timeline_map = timeline_map or {}
     address_by_id = {
         int(step.id): address for step, _depth, _target, address in ordered_steps(steps)
@@ -502,10 +987,11 @@ def _steps_payload(
                     "logcat": timeline_map.get(int(step.id), {}).get("logcat", []),
                     "network": timeline_map.get(int(step.id), {}).get("network", []),
                     "events": timeline_map.get(int(step.id), {}).get("event", []),
+                    "device_state": timeline_map.get(int(step.id), {}).get("device_state", []),
                 },
             }
         )
-    return payload
+    return {"environment": environment, "steps": payload}
 
 
 # ================================================================ 报告主流程
@@ -546,6 +1032,7 @@ def build_report(run_id: int, include_video: bool = False) -> dict[str, Any]:
     run_evidence: list[dict[str, Any]] = []
     timeline_logcat_paths: list[Path] = []
     timeline_network_paths: list[Path] = []
+    timeline_device_state_paths: list[Path] = []
     for artifact in artifacts:
         if artifact.kind == "screenshot":
             source = _resolve_artifact_path(artifact)
@@ -567,7 +1054,7 @@ def build_report(run_id: int, include_video: bool = False) -> dict[str, Any]:
                 f"{_safe_filename(artifact.name, fallback)}{_artifact_extension(source, '.mp4')}"
             )
             video_entries.append((artifact, source, f"videos/{filename}"))
-        elif artifact.kind in _EVIDENCE_KINDS:
+        elif artifact.kind in _EVIDENCE_KINDS or artifact.kind == "device_state":
             source = _resolve_artifact_path(artifact)
             if source is None:
                 continue
@@ -588,15 +1075,25 @@ def build_report(run_id: int, include_video: bool = False) -> dict[str, Any]:
                 evidence_map.setdefault(step.id, []).append(
                     _evidence_view(artifact, source, arcname)
                 )
+                if artifact.kind == "device_state":
+                    # 节点级 device_state 切片（run 未拥有全量采集时才产生）也进入时间线，
+                    # 让失败节点状态块 / junit 失败时刻快照与运行级样本走同一套聚合。
+                    timeline_device_state_paths.append(source)
             else:
-                folder = "logs" if artifact.kind == "logcat" else "network"
+                folder = {
+                    "logcat": "logs",
+                    "network": "network",
+                    "device_state": "device_state",
+                }[artifact.kind]
                 arcname = f"{folder}/{filename}"
                 run_evidence_files.append((source, arcname))
                 run_evidence.append(_evidence_view(artifact, source, arcname))
                 if artifact.kind == "logcat":
                     timeline_logcat_paths.append(source)
-                else:
+                elif artifact.kind == "network":
                     timeline_network_paths.append(source)
+                else:
+                    timeline_device_state_paths.append(source)
 
     screenshot_map: dict[int, list[str]] = {}
     for artifact, _source, arcname in screenshot_entries:
@@ -610,14 +1107,31 @@ def build_report(run_id: int, include_video: bool = False) -> dict[str, Any]:
         run.started_at,
         run.ended_at,
         run_events,
+        device_state_paths=timeline_device_state_paths,
     )
     timeline_steps = timeline["steps"]
+    device_state_entries = [
+        item for item in timeline["timeline"] if item.get("kind") == "device_state"
+    ]
+    environment = _environment_summary(device_state_entries, run, artifacts)
+    storage_curve = _storage_curve(device_state_entries)
+    network_transitions = (
+        list(environment["network"]["transitions"])[:_NETWORK_TRANSITIONS_PREVIEW]
+        if environment
+        else []
+    )
 
     steps_view: list[dict[str, Any]] = []
+    device_state_map: dict[int, list[dict[str, Any]]] = {}
     for step, depth, sub_script_name, node_address in ordered_steps(steps):
         step_timeline = timeline_steps.get(int(step.id), {})
         step_logcat = step_timeline.get("logcat", [])
         step_network = step_timeline.get("network", [])
+        step_device_state_raw = step_timeline.get("device_state", [])
+        device_state_map[int(step.id)] = step_device_state_raw
+        step_device_states = _step_device_states(
+            step_device_state_raw, failed=step.status in _FAILED_STATUSES
+        )
         node_events = [
             item
             for item in step_timeline.get("event", [])
@@ -625,6 +1139,10 @@ def build_report(run_id: int, include_video: bool = False) -> dict[str, Any]:
         ]
         screenshots = screenshot_map.get(step.id, [])
         evidence = evidence_map.get(step.id, [])
+        error_text = _error_message(step.error)
+        error_detail = _error_detail(step.error)
+        if error_detail == error_text:
+            error_detail = ""
         logcat_preview = [
             {**item, "ts_short": _clock_ms(item.get("ts"))}
             for item in step_logcat[-_STEP_LOG_PREVIEW_LINES:]
@@ -652,8 +1170,13 @@ def build_report(run_id: int, include_video: bool = False) -> dict[str, Any]:
                 "duration_text": _duration_text(step.duration_ms),
                 "time_window": _time_window(step.started_at, step.ended_at),
                 "attempts": step.attempts,
-                "error": _error_message(step.error),
+                "error": error_text,
+                "error_detail": error_detail,
                 "screenshots": screenshots,
+                "screenshot_items": [
+                    {"file": file, "label": _screenshot_caption(file)}
+                    for file in screenshots
+                ],
                 "evidence": evidence,
                 "timeline_logcat": logcat_preview,
                 "timeline_logcat_count": len(step_logcat),
@@ -661,8 +1184,16 @@ def build_report(run_id: int, include_video: bool = False) -> dict[str, Any]:
                 "timeline_network_count": len(step_network),
                 "timeline_events": [_node_event_view(item) for item in node_events[-50:]],
                 "timeline_events_count": len(node_events),
+                "device_states": step_device_states,
+                "device_state_count": len(step_device_state_raw),
                 "has_detail": bool(
-                    step_logcat or step_network or node_events or screenshots or evidence
+                    step_logcat
+                    or step_network
+                    or node_events
+                    or screenshots
+                    or evidence
+                    or step_device_state_raw
+                    or bool(step.error)
                 ),
             }
         )
@@ -673,6 +1204,9 @@ def build_report(run_id: int, include_video: bool = False) -> dict[str, Any]:
     run_network_file = next(
         (item["file"] for item in run_evidence if item.get("kind") == "network"), None
     )
+    run_device_state_file = next(
+        (item["file"] for item in run_evidence if item.get("kind") == "device_state"), None
+    )
     network_http_meta = any(
         (item.get("method") or item.get("path") or item.get("status") is not None)
         for step in steps_view
@@ -681,6 +1215,11 @@ def build_report(run_id: int, include_video: bool = False) -> dict[str, Any]:
     # 域名模式的解释只出现一次（之前每个有请求的节点都重复一遍）。
     network_domain_mode = (
         any(step["timeline_network_count"] for step in steps_view) and not network_http_meta
+    )
+    network_result_meta = any(
+        item.get("result") not in (None, "") or item.get("duration_ms") is not None
+        for per_step in timeline_steps.values()
+        for item in per_step.get("network", [])
     )
     # 节点生命周期事件（step_started/finished 等）已由节点行表达，不再在“节点外记录”里重复。
     unassigned_entries = [
@@ -707,14 +1246,21 @@ def build_report(run_id: int, include_video: bool = False) -> dict[str, Any]:
         run_evidence=run_evidence,
         run_logcat_file=run_logcat_file,
         run_network_file=run_network_file,
+        run_device_state_file=run_device_state_file,
         network_http_meta=network_http_meta,
+        network_result_meta=network_result_meta,
         network_domain_mode=network_domain_mode,
+        environment=environment,
+        storage_curve=storage_curve,
+        network_transitions=network_transitions,
         unassigned=[_unassigned_view(item) for item in unassigned_entries[:300]],
         unassigned_total=len(unassigned_entries),
     )
-    junit = _junit_xml(run, steps, summary, evidence_map)
+    junit = _junit_xml(run, steps, summary, evidence_map, device_state_map)
     steps_json = json.dumps(
-        _steps_payload(run, steps, screenshot_map, evidence_map, timeline_steps),
+        _steps_payload(
+            run, steps, screenshot_map, evidence_map, timeline_steps, environment
+        ),
         ensure_ascii=False,
         indent=2,
     )
