@@ -108,8 +108,25 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             logger.info("marked %d leftover active run(s) as interrupted", recovered)
     except Exception:  # 清理失败不能阻塞启动
         logger.exception("failed to recover interrupted runs")
+    # 上个进程硬杀/崩溃可能把抓包的全局 http_proxy 留在设备上（手机设置里去不掉）：
+    # 启动时把指向本工具代理端口的残留值清成 :0，用户自配的其他代理不动。
+    try:
+        from .capture.sources import network as network_capture
+
+        cleaned = network_capture.cleanup_stale_device_proxies()
+        if cleaned:
+            logger.info("cleaned stale device http_proxy: %s", ", ".join(cleaned))
+    except Exception:  # 清理失败不能阻塞启动
+        logger.exception("failed to clean stale device proxies")
     logger.info("AutoTest backend ready (version %s, data_dir=%s)", __version__, config.data_dir())
     yield
+    # 优雅退出兜底：停掉还开着的抓包会话，恢复设备 http_proxy 并清理 reverse。
+    try:
+        from .capture.sources import network as network_capture
+
+        network_capture.shutdown_all()
+    except Exception:  # pragma: no cover - 关闭路径只告警
+        logger.exception("failed to shutdown network capture on exit")
     logger.info("AutoTest backend stopped")
 
 

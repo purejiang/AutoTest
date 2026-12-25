@@ -9,8 +9,12 @@
   ``result``（connected/failed/timeout）与 ``duration_ms``（上游连接建立耗时），绝不写
   header、请求体、响应体、URL path/query。
 - **设备侧代理**：``adb reverse tcp:<port> tcp:<port>`` + ``settings put global
-  http_proxy 127.0.0.1:<port>``；开始前保存设备原 ``http_proxy``，停止/失败时恢复
-  （无原值写 ``:0``）并清理 reverse。所有 adb 命令都带 ``-s <serial>``，只影响目标设备。
+  http_proxy 127.0.0.1:<port>``；开始前保存设备原 ``http_proxy``（本工具自己残留的
+  ``127.0.0.1:<capture 端口>`` 视为无原值），停止/失败时恢复（无原值写 ``:0``）并清理
+  reverse。所有 adb 命令都带 ``-s <serial>``，只影响目标设备。
+- **残留清理**：后端进程被硬杀/崩溃时设备侧代理来不及恢复；启动时对所有在线设备执行
+  ``cleanup_stale_device_proxies()``，凡指向本工具代理端口且无活跃会话的 ``http_proxy``
+  清成 ``:0`` 并移除 reverse；优雅退出经 lifespan 调 ``shutdown_all()`` 恢复。
 - **进程内单例**：一个代理 listener 服务采集会话；会话各自写自己的 JSONL。
   当前只允许一台设备同时抓包，避免 adb reverse 共享端口导致域名归属不清；
   停止最后一个会话时关闭 listener 与连接。
@@ -130,6 +134,49 @@ def _normalize_proxy_value(value: str | None) -> str | None:
     if text.lower() in ("", "null", "none", "undefined"):
         return None
     return text
+
+
+_OWN_PROXY_HOSTS = frozenset({"127.0.0.1", "localhost"})
+
+
+def _parse_proxy_endpoint(value: Any) -> tuple[str, int] | None:
+    """把 ``settings get global http_proxy`` 的值解析成 (host, port)；空/``:0``/非法返回 None。"""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    if "://" in text:  # 防御：个别 ROM 的 get 输出可能带 scheme
+        try:
+            split = urlsplit(text)
+        except ValueError:
+            return None
+        host = (split.hostname or "").lower()
+        port_text = str(split.port) if split.port else ""
+    else:
+        host, sep, port_text = text.rpartition(":")
+        host = host.strip("[]").lower()
+        if not sep or not host:  # ``:0``（清空值）或无 host
+            return None
+    try:
+        port = int(port_text)
+    except ValueError:
+        return None
+    if not 0 < port <= 65535:
+        return None
+    return host, port
+
+
+def _own_proxy_ports() -> set[int]:
+    """本工具会写入设备的代理端口集合；``capture.network.port=0``（系统分配）时无法预知，返回空。"""
+    configured = _configured_port()
+    return {configured} if configured else set()
+
+
+def _is_own_proxy_value(value: Any, ports: set[int]) -> bool:
+    """判断设备 http_proxy 值是否指向本工具代理（``127.0.0.1:<capture 端口>``）。"""
+    if not ports:
+        return False
+    endpoint = _parse_proxy_endpoint(value)
+    return endpoint is not None and endpoint[0] in _OWN_PROXY_HOSTS and endpoint[1] in ports
 
 
 def _device_settings(serial: str, *parts: str) -> list[str]:
@@ -697,6 +744,17 @@ class NetworkCapture:
                 {"serial": self.serial},
             )
         self.original_proxy = _normalize_proxy_value(getattr(original, "stdout", ""))
+        # 上个进程崩溃/硬杀会把本工具自己的代理值留在设备上；当"原值"保存会在停止时
+        # 原样写回，形成永远清不掉的死循环 —— 一律视为无原值（停止时写 :0）。
+        if self.original_proxy is not None and _is_own_proxy_value(
+            self.original_proxy, _own_proxy_ports() | {int(port)}
+        ):
+            logger.warning(
+                "device %s http_proxy %s is a leftover from previous capture; treat as no original",
+                self.serial,
+                self.original_proxy,
+            )
+            self.original_proxy = None
 
         self._proxy_touched = True
         applied = _run_adb(
@@ -1190,12 +1248,62 @@ class NetworkSource:
 network_source = NetworkSource()
 
 
+def cleanup_stale_device_proxies() -> list[str]:
+    """清理上个进程硬杀/崩溃后遗留在设备上的本工具 http_proxy（启动时调用）。
+
+    只处理指向本工具代理端口（``127.0.0.1:capture.network.port``）的值：写成 ``:0``
+    并尝试移除对应 adb reverse；用户自配的其他代理值（局域网代理等）一律不动。
+    有活跃抓包会话时跳过；adb 不可用/设备离线只告警，不阻塞启动。返回清理过的 serial。
+    """
+    ports = _own_proxy_ports()
+    if not ports:
+        return []
+    with _LOCK:
+        if any(capture.active for capture in _ACTIVE.values()):
+            logger.warning("skip stale proxy cleanup: network capture is active")
+            return []
+    adb = _adb_module()
+    if adb is None:
+        return []
+    try:
+        devices = adb.list_devices() or []
+    except Exception as exc:  # noqa: BLE001 - 启动清理失败不阻塞
+        logger.warning("stale proxy cleanup: adb list_devices failed: %s", exc)
+        return []
+    cleaned: list[str] = []
+    for item in devices:
+        serial = str(item.get("serial") or "")
+        if not serial or str(item.get("state") or "").lower() != "device":
+            continue
+        try:
+            current = _run_adb(
+                _device_settings(serial, "get", "global", "http_proxy"), timeout_s=10
+            )
+            if not _adb_ok(current):
+                continue
+            value = _normalize_proxy_value(getattr(current, "stdout", ""))
+            if value is None or not _is_own_proxy_value(value, ports):
+                continue
+            stale = _parse_proxy_endpoint(value)
+            stale_port = stale[1] if stale else 0
+            _run_adb(_device_settings(serial, "put", "global", "http_proxy", ":0"), timeout_s=10)
+            _run_adb(["-s", serial, "reverse", "--remove", f"tcp:{stale_port}"], timeout_s=10)
+            cleaned.append(serial)
+            logger.warning(
+                "cleaned stale http_proxy %s on %s (leftover from previous process)", value, serial
+            )
+        except Exception as exc:  # noqa: BLE001 - 单台失败不影响其他设备
+            logger.warning("stale proxy cleanup failed for %s: %s", serial, exc)
+    return cleaned
+
+
 __all__ = [
     "NetworkCapture",
     "NetworkRunHandle",
     "NetworkSource",
     "attach_if_needed",
     "available",
+    "cleanup_stale_device_proxies",
     "network_source",
     "recent_records",
     "shutdown_all",

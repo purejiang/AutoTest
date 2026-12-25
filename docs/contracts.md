@@ -491,7 +491,11 @@ POST /api/devices/{serial}/network/start|stop；GET /api/devices/{serial}/networ
 （start 在总开关关闭时→UNSUPPORTED；stop/status 不受限，status 带 `enabled`）。
 域名模式：本机 stdlib 代理 + 设备 http_proxy + adb reverse，
 记录 `{ts, host, port, scheme, result?, duration_ms?}`，不安装 CA、不抓 Header/正文；同一时间只允许一台设备抓包；
-停止时恢复设备原 http_proxy。
+停止时恢复设备原 http_proxy（无原值写 `:0`）。设备原值若指向本工具代理端口
+（`127.0.0.1:capture.network.port`，上个进程硬杀/崩溃的残留）视为无原值，避免残留值被原样写回；
+后端启动时自动把在线设备上这类残留 http_proxy 清成 `:0` 并移除对应 reverse（用户自配的其他代理值不动）；
+后端优雅退出时停止全部抓包会话并恢复设备 http_proxy。`capture.network.port=0`（系统分配端口）时
+无法预知端口，跳过残留识别。
 `result`（v0.5.0 P1，additive）为 `connected | failed | timeout`，`duration_ms` 为建立上游连接
 （含失败/超时）的耗时；旧记录缺这两个字段仍可被时间线与报告读取。
 `capture.network.enabled` 是全局默认值；脚本 `settings.network_capture`（三态，默认 `follow`）决定本次运行是否抓：

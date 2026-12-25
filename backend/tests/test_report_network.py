@@ -399,6 +399,125 @@ def test_proxy_put_failure_rolls_back_proxy_and_reverse(net_env, monkeypatch) ->
     assert not list(directory.glob("*.jsonl"))
 
 
+class _StaleLeftoverStub:
+    """模拟上个进程残留：reverse 成功后 get 返回 127.0.0.1:<本次端口>，put 后联动。"""
+
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+        self.current: str | None = None
+
+    def run_adb(self, args: list[str], timeout_s: float = 15) -> CommandResult:
+        self.calls.append(list(args))
+        if len(args) >= 4 and args[2] == "reverse" and "--remove" not in args:
+            self.current = f"127.0.0.1:{str(args[3]).split(':')[1]}"
+        if "get" in args and "http_proxy" in args:
+            return CommandResult(0, f"{self.current or 'null'}\n", "")
+        if "put" in args and "http_proxy" in args:
+            self.current = str(args[-1])
+        return CommandResult(0, "", "")
+
+
+def test_install_device_proxy_treats_own_leftover_as_no_original(net_env, monkeypatch) -> None:
+    """设备上残留的本工具代理值不能被当原值保存，否则停止时原样写回永远清不掉。"""
+    _enable()
+    stub = _StaleLeftoverStub()
+    monkeypatch.setattr(network, "_adb_module", lambda: stub)
+    info = network.start("fake-stale")
+    network.stop("fake-stale")
+    port = int(info["port"])
+    puts = [call for call in stub.calls if "put" in call]
+    assert puts == [
+        [
+            "-s",
+            "fake-stale",
+            "shell",
+            "settings",
+            "put",
+            "global",
+            "http_proxy",
+            f"127.0.0.1:{port}",
+        ],
+        ["-s", "fake-stale", "shell", "settings", "put", "global", "http_proxy", ":0"],
+    ]
+
+
+class _CleanupStub:
+    """cleanup_stale_device_proxies 用桩：list_devices + 每设备 http_proxy 状态。"""
+
+    def __init__(self, devices: list[dict[str, Any]], proxies: dict[str, str]) -> None:
+        self.devices = devices
+        self.proxies = dict(proxies)
+        self.calls: list[list[str]] = []
+
+    def list_devices(self) -> list[dict[str, Any]]:
+        return [dict(item) for item in self.devices]
+
+    def run_adb(self, args: list[str], timeout_s: float = 15) -> CommandResult:
+        self.calls.append(list(args))
+        if "get" in args and "http_proxy" in args:
+            return CommandResult(0, f"{self.proxies.get(args[1], 'null')}\n", "")
+        if "put" in args and "http_proxy" in args:
+            self.proxies[args[1]] = str(args[-1])
+        return CommandResult(0, "", "")
+
+
+def test_cleanup_stale_device_proxies_clears_only_own_value(net_env, monkeypatch) -> None:
+    _enable(port=18099)  # 只用于识别残留端口，不真正绑定监听
+    stub = _CleanupStub(
+        devices=[
+            {"serial": "dev-stale", "state": "device"},
+            {"serial": "dev-user", "state": "device"},
+            {"serial": "dev-clear", "state": "device"},
+            {"serial": "dev-off", "state": "offline"},
+        ],
+        proxies={
+            "dev-stale": "127.0.0.1:18099",
+            "dev-user": "192.168.1.5:8888",
+            "dev-clear": ":0",
+        },
+    )
+    monkeypatch.setattr(network, "_adb_module", lambda: stub)
+    assert network.cleanup_stale_device_proxies() == ["dev-stale"]
+    assert [
+        "-s",
+        "dev-stale",
+        "shell",
+        "settings",
+        "put",
+        "global",
+        "http_proxy",
+        ":0",
+    ] in stub.calls
+    assert ["-s", "dev-stale", "reverse", "--remove", "tcp:18099"] in stub.calls
+    # 用户自配代理 / 已清空 / 离线设备：不允许被写
+    for serial in ("dev-user", "dev-clear", "dev-off"):
+        assert not any("put" in call and call[1] == serial for call in stub.calls)
+
+
+def test_cleanup_stale_device_proxies_skips_ephemeral_port_and_adb_failure(
+    net_env, monkeypatch
+) -> None:
+    _enable(port=0)  # 系统分配端口：无法预知残留端口 → 不做任何清理
+    stub = _CleanupStub(
+        devices=[{"serial": "dev-1", "state": "device"}],
+        proxies={"dev-1": "127.0.0.1:9999"},
+    )
+    monkeypatch.setattr(network, "_adb_module", lambda: stub)
+    assert network.cleanup_stale_device_proxies() == []
+    assert stub.calls == []
+
+    class _BrokenAdb:
+        def list_devices(self) -> list[dict[str, Any]]:
+            raise ApiError("DEVICE_UNAVAILABLE", "adb down")
+
+        def run_adb(self, args: list[str], timeout_s: float = 15) -> CommandResult:
+            return CommandResult(0, "", "")  # pragma: no cover - 不应被调用
+
+    _enable(port=18099)
+    monkeypatch.setattr(network, "_adb_module", lambda: _BrokenAdb())
+    assert network.cleanup_stale_device_proxies() == []
+
+
 # ---------------------------------------------------------------- 仅域名 JSONL
 
 
