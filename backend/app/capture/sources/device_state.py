@@ -92,10 +92,10 @@ _SECTION_KEYS = (
     "focus",
     "pkg",
     "mem",
-    "gfx",
+    "sf",
 )
 _MARKER_RE = re.compile(
-    r"(?m)^@@(MODEL|RELEASE|SDK|DF|AIRPLANE|MOBILE|PROXY|CONN|BATTERY|FOCUS|PKG|MEM|GFX)\s*$"
+    r"(?m)^@@(MODEL|RELEASE|SDK|DF|AIRPLANE|MOBILE|PROXY|CONN|BATTERY|FOCUS|PKG|MEM|SF)\s*$"
 )
 
 
@@ -390,90 +390,6 @@ def parse_meminfo(text: Any) -> dict[str, int | None]:
         # 旧版/精简 meminfo 没有 App Summary 时，退回明细表的 TOTAL 行首列（Pss Total）。
         pss = _value(r"^\s*TOTAL\s+([\d,]+)\b")
     return {"pss_kb": pss, "rss_kb": rss}
-
-
-def parse_gfxinfo(text: Any) -> dict[str, Any]:
-    """解析 ``dumpsys gfxinfo <package> framestats`` 的帧数/卡顿率与近期 FPS。
-
-    - ``frames``：进程累计渲染帧数，可用于相邻两次采样的差值 FPS；
-    - ``fps_recent``：基于 FrameCompleted 时间戳与 gfxinfo Uptime 的最近约 2s FPS；
-      若没有可用时间戳/上限，返回 None（由采样会话在下一轮用帧数差补齐）。
-    """
-    raw = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
-    frames: int | None = None
-    janky_pct: float | None = None
-    fps_recent: float | None = None
-    frames_match = re.search(r"(?im)^\s*Total\s+frames\s+rendered\s*:\s*(\d+)", raw)
-    if frames_match is not None:
-        frames = int(frames_match.group(1))
-    janky_match = re.search(
-        r"(?im)^\s*Janky\s+frames\s*:\s*\d+\s*\(([\d.]+)%\)", raw
-    )
-    if janky_match is not None:
-        try:
-            janky_pct = round(float(janky_match.group(1)), 2)
-        except ValueError:
-            janky_pct = None
-
-    uptime_ns: int | None = None
-    uptime_match = re.search(r"(?im)^\s*Uptime\s*:\s*(\d+)", raw)
-    if uptime_match is not None:
-        try:
-            uptime_ns = int(uptime_match.group(1)) * 1_000_000
-        except ValueError:
-            uptime_ns = None
-
-    header: list[str] | None = None
-    stamps: list[int] = []
-    for line in raw.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("Flags,"):
-            header = [part.strip() for part in stripped.split(",")]
-            continue
-        if header is None or not stripped or not stripped[0].isdigit():
-            continue
-        parts = [part.strip() for part in stripped.split(",")]
-        if len(parts) < len(header):
-            continue
-        row = dict(zip(header, parts, strict=False))
-        column = next(
-            (
-                name
-                for name in ("FrameCompleted", "IntendedVsync", "Vsync")
-                if name in row and row.get(name)
-            ),
-            None,
-        )
-        if column is None:
-            continue
-        try:
-            stamp = int(row[column].split()[0])
-        except (ValueError, IndexError):
-            continue
-        if 0 < stamp < 9_000_000_000_000_000_000:
-            stamps.append(stamp)
-
-    if stamps:
-        # timestamps 通常随 PROFILEDATA 行递增；排序后取最近窗口，避免乱序/回绕。
-        stamps.sort()
-        if uptime_ns is not None:
-            window_start = uptime_ns - 2_000_000_000
-            recent = [stamp for stamp in stamps if window_start <= stamp <= uptime_ns + 2_000_000_000]
-            if len(recent) >= 2:
-                span_s = (recent[-1] - recent[0]) / 1_000_000_000
-                if span_s > 0:
-                    fps_recent = round(min(1000.0, (len(recent) - 1) / span_s), 1)
-            elif stamps[-1] < window_start:
-                fps_recent = 0.0
-        else:
-            recent = stamps[-90:]
-            if len(recent) >= 2:
-                span_s = (recent[-1] - recent[0]) / 1_000_000_000
-                if span_s > 0:
-                    fps_recent = round(min(1000.0, (len(recent) - 1) / span_s), 1)
-    elif frames == 0:
-        fps_recent = 0.0
-    return {"frames": frames, "janky_pct": janky_pct, "fps_recent": fps_recent}
 
 
 def parse_batch_output(text: Any) -> dict[str, str]:
@@ -1147,7 +1063,6 @@ __all__ = [
     "parse_df",
     "parse_foreground_package",
     "parse_getprop",
-    "parse_gfxinfo",
     "parse_proxy",
     "parse_settings_bool",
     "sample_once",

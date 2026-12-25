@@ -513,11 +513,9 @@ DeviceStateRecord 与 artifact JSONL 行同构：
 - **电池温度**：`battery.temperature_c` 来自同一次 `dumpsys battery` 的 `temperature`（0.1℃ 单位除以 10，合理范围 -20~120℃），
   不增加额外 adb；设备未输出该字段时不写此键（additive）。
 - **应用性能**：`app.package` 取 `mCurrentFocus=Window`（缺失时退回 `mFocusedApp=ActivityRecord`）的当前前台包名；
-  `pss_kb`/`rss_kb` 来自 `dumpsys meminfo <package>` 的 `TOTAL PSS/RSS`（缺 App Summary 时退回明细 `TOTAL` 行）；
-  `frames` 为 `dumpsys gfxinfo <package> framestats` 的 `Total frames rendered` 累计值，`janky_pct` 为卡顿率；
-  `fps` 优先用同一前台应用相邻样本的帧数差 / 实际耗时（区间平均），首样本或应用切换时退回
-  `FrameCompleted` 时间戳相对 gfxinfo `Uptime` 的近期（约 2s）FPS；ROM（如 Impeller/新 SurfaceFlinger）不暴露
-  帧统计或无法解析时对应字段为 `null`，不影响其余采样。`trigger=manual` 的 `fps` 使用近期窗口值。
+  `pss_kb`/`rss_kb` 来自 `dumpsys meminfo <package>` 的 `TOTAL PSS/RSS`（缺 App Summary 时退回明细 `TOTAL` 行）。
+  v0.5.1 起 `device_state.app` 不再写 `frames/janky_pct/fps`（应用渲染帧率由运行级 `metrics` 的 `app_fps`/`app_janky_pct` 提供，见 §7.5.1）；
+  旧运行记录的这些旧字段仍可读，仅作无 `metrics` 产物时的回退。
 POST /api/devices/{serial}/mirror/start|stop；GET /api/devices/{serial}/mirror/status；
 POST /api/devices/{serial}/mirror/diag：浏览器每 5s 上报一条诊断采样（渲染 fps/绘制耗时/解码队列/丢帧），
 落盘 `<data_dir>/diag/mirror-YYYYMMDD.jsonl`（`source=client`；后端每 10s 的 perf 打点为 `source=server`），
@@ -827,7 +825,7 @@ POST /api/maintenance/orphans {dry_run?}；POST /api/maintenance/vacuum。
 （`points` 为空）时不显示缺口列表，避免与上方的「曲线不可用」提示重复误导。
 
 **两类帧率与 `metrics` 产物**：
-- `app_fps`：前台应用渲染帧率，服务端周期读 `dumpsys gfxinfo <pkg> framestats`（默认 5s，`capture.app_fps.interval_s` 控制，0=关闭额外 adb）。同一前台包用相邻 `frames` 差 / 实际耗时，首点或切换应用用 `fps_recent`。
+- `app_fps`：前台应用渲染帧率，服务端周期读 `dumpsys SurfaceFlinger --timestats`（默认 5s，`capture.app_fps.interval_s` 控制，0=关闭额外 adb）：采集开始执行 `--timestats -clear -enable`，每周期取前台包名（`dumpsys window`）与 `--timestats -dump`，按 `layerName` 匹配前台包（如 `SurfaceView[<pkg>/...]`、`VRI-<pkg>/...`）取该层统计；同一层相邻 `totalFrames` 差 / 实际耗时得区间 FPS，首点、切应用、换层或帧数回退用该层 `averageFPS`，真实 0 帧（`totalFrames` 未增长）写 `0`；采集结束执行 `--timestats -disable`。无前台包、无匹配层或层无 `totalFrames`/`averageFPS` → `unsupported`；adb 失败或超时 → `sample_failed`；`source="surfaceflinger"`，`dims` 含 `{package, layer, frames, trigger:"interval"}`。`app_janky_pct` 取匹配层 `present2present` 直方图中 ≥34ms（约低于 30 FPS）桶的帧数 / `totalFrames` × 100（累计占比，无直方图不写）。
 - `mirror_fps`：镜像编码输出帧率，1s 读 `mirror.get_session(serial)` 的 `stats()/status()`（只读内存计数，不操作设备、不依赖浏览器诊断上报或全局诊断日志），附 `session_id / max_fps / width / height / scale_pct / subscribers / dropped`。
 - 两条曲线独立呈现，不合并、不求平均；共用的是**同一运行级 `kind=metrics` 产物（JSONL，一行一个指标点）与同一读取接口**，采样适配器分开。指标点格式：
   `{ts, metric, value(number|null), unit, source, dims{...}, reason?}`；一条曲线只有一个单位；`value=null` 表示缺失（带 `reason`：`unsupported|sample_failed|no_session|not_running|session_changed`），`0` 是有效值。
@@ -1069,7 +1067,7 @@ v0.2.5 手势回放补充：
 
 | key | 类型 | 默认 | 说明 |
 |---|---|---|---|
-| `capture.app_fps.interval_s` | int | `5` | 应用渲染帧率（gfxinfo）采样间隔秒；范围 0–300，0 = 关闭这部分额外 adb；镜像输出帧率仍按 1s 只读内存计数 |
+| `capture.app_fps.interval_s` | int | `5` | 应用渲染帧率（SurfaceFlinger timestats）采样间隔秒；范围 0–300，0 = 关闭这部分额外 adb（不开启/不采样）；镜像输出帧率仍按 1s 只读内存计数 |
 
 旧 `capture.network.mode` 值 `off|manual|run` 在读取时映射为 `capture.network.enabled` 并移除旧值；
 新值 `domain|http` 不再移除。`SETTINGS_SCHEMA` 同步登记上述 4 项及默认值/范围/说明。

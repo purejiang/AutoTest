@@ -336,6 +336,9 @@ v0.3.x 补上（契约 §3 `settings.screenshot_each_step` + §「截图标注�
 **验收状态**：解析器、采集器、引擎接入、报告聚合、前端开关与自动刷新均由单元测试/FakeDriver
 覆盖（见 `docs/device-testing-checklist.md` §8.1）；真机只读 batched shell 已在本机 Android 17 设备上验证
 前台包名/meminfo/电量/存储；运行中切换 Wi‑Fi/蜂窝、应用帧率（HWUI vs Impeller）与失败快照仍需按清单实测后回填本节。
+> v0.5.1 更新：应用渲染帧率改由运行级 `metrics` 源读 `dumpsys SurfaceFlinger --timestats`（采集开始 `-clear -enable`、
+> 周期 `-dump`、结束 `-disable`），不再用 `gfxinfo`；Xiaomi 23127PN0CC / Android 17 实测对 Unity 游戏
+> `com.leniu.yyhstap`（SurfaceView）可得到层 `totalFrames`/`averageFPS`/`present2present` 直方图，`gfxinfo` 对该场景无帧统计。
 
 ## 4. 脚本编写最佳实践（真机踩出来的）
 

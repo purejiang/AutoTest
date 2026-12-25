@@ -129,7 +129,7 @@ DEFAULTS: dict[str, Any] = {
     # v0.5.0：运行期设备状态只读采样（总开关 + 脚本 settings.device_state 双开）。
     "capture.device_state.enabled": True,
     "capture.device_state.interval_s": 10,
-    # v0.5.1：应用渲染帧率（gfxinfo）独立采样间隔；0 = 关闭这部分额外 adb。
+    # v0.5.1：应用渲染帧率（SurfaceFlinger timestats）独立采样间隔；0 = 关闭这部分额外 adb。
     "capture.app_fps.interval_s": 5,
     # v0.5.0：运行结束自动生成报告（不含视频）。
     "report.auto_generate": True,
@@ -437,7 +437,7 @@ SETTINGS_SCHEMA: list[dict[str, Any]] = [
         "min": 0,
         "max": 300,
         "desc": "0 = 关闭这部分额外 adb；镜像输出帧率仍按 1 秒只读内存计数",
-        "help": "默认每 5 秒只读一次 gfxinfo 统计前台应用渲染帧率与卡顿率；与 device_state 同开同关。镜像输出帧率不受此值影响。",
+        "help": "默认每 5 秒读一次 SurfaceFlinger timestats 统计前台应用渲染帧率与慢帧占比（运行开始开启、结束关闭）；与 device_state 同开同关。镜像输出帧率不受此值影响。",
     },
     {
         "key": "retention.days",

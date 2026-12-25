@@ -3,9 +3,11 @@
 两类帧率共用同一份 ``kind=metrics`` JSONL 产物与同一报表读取接口，但采样口径分开：
 
 - ``app_fps`` / ``app_janky_pct``：前台应用渲染帧率，默认每 5s 只读一次
-  ``dumpsys gfxinfo <pkg> framestats``（``capture.app_fps.interval_s``，0 = 关闭额外 adb）。
-  解析与「同包相邻累计帧数差 / 实际耗时；首点或切应用用 fps_recent」沿用
-  ``device_state.parse_gfxinfo`` / ``parse_foreground_package``。
+  ``dumpsys SurfaceFlinger --timestats``（``capture.app_fps.interval_s``，0 = 关闭额外 adb）。
+  采集开始 ``-clear -enable``、每周期取前台包名 + ``-dump``、结束 ``-disable``；按当前前台包名
+  匹配 ``layerName``（``SurfaceView[<pkg>/...]``、``VRI-<pkg>/...`` 等），同层相邻 ``totalFrames``
+  差 / 实际耗时为区间 FPS，首点、切应用、换层或帧数回退用该层 ``averageFPS``；``app_janky_pct``
+  取 ``present2present`` 直方图中 ≥34ms 桶占 ``totalFrames`` 的百分比。
 - ``mirror_fps``：镜像编码输出帧率，每 1s 读 ``mirror.get_session(serial)`` 的内存计数
   （``stats()/status()``），不操作设备，不依赖浏览器诊断上报或全局诊断日志。
 
@@ -18,6 +20,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import threading
 import time
 from pathlib import Path
@@ -35,8 +38,14 @@ MAX_APP_FPS_INTERVAL_S = 300
 MIRROR_FPS_INTERVAL_S = 1
 SAMPLE_TIMEOUT_S = 3.0
 STOP_JOIN_TIMEOUT_S = 2.0
+APP_FPS_SOURCE = "surfaceflinger"
+# present2present 直方图里 ≥34ms 的帧视为慢帧（低于约 30 FPS，对齐 Google 慢帧口径）。
+SLOW_FRAME_MS = 34
+# timestats 约按 1s 聚合；首点前稍等首批层统计，避免刚 enable 时必然无层。
+TIMESTATS_WARMUP_S = 0.5
 
-# 与 device_state 旧批量脚本 gfxinfo 过滤一致，减少传输量。
+_TIMESTATS_ENABLE_SCRIPT = "dumpsys SurfaceFlinger --timestats -clear -enable"
+_TIMESTATS_DISABLE_SCRIPT = "dumpsys SurfaceFlinger --timestats -disable"
 _APP_SCRIPT = "\n".join(
     [
         "FOCUS=$(dumpsys window | grep -E 'mCurrentFocus=Window|mFocusedApp=ActivityRecord' "
@@ -44,10 +53,82 @@ _APP_SCRIPT = "\n".join(
         "PKG=$(echo \"$FOCUS\" | sed -E 's/.* ([A-Za-z0-9_.]+)\\/[^ ]*.*/\\1/')",
         "echo @@FOCUS; echo \"$FOCUS\"",
         "echo @@PKG; echo \"$PKG\"",
-        "echo @@GFX; [ -n \"$PKG\" ] && dumpsys gfxinfo \"$PKG\" framestats "
-        "| grep -E 'Uptime:|Total frames rendered|Janky frames|---PROFILEDATA---|^Flags,|^[0-9]+,'",
+        "echo @@SF; dumpsys SurfaceFlinger --timestats -dump",
     ]
 )
+
+_LAYER_NAME_RE = re.compile(r"(?m)^layerName\s*=\s*(.+?)\s*$")
+_TOTAL_FRAMES_RE = re.compile(r"(?m)^\s*totalFrames\s*=\s*(\d+)")
+_AVERAGE_FPS_RE = re.compile(r"(?m)^\s*averageFPS\s*=\s*([0-9.]+)")
+_PRESENT2PRESENT_RE = re.compile(r"present2present histogram is as below:\s*\n([^\n]*)")
+_HIST_BUCKET_RE = re.compile(r"(\d+)ms=(\d+)")
+
+
+def parse_timestats_layers(text: Any) -> list[dict[str, Any]]:
+    """解析 ``dumpsys SurfaceFlinger --timestats -dump`` 的按层统计。
+
+    每个 ``layerName =`` 块提取 ``totalFrames``（累计）、``averageFPS``（累计平均）与
+    ``present2present`` 直方图 ``{毫秒: 帧数}``；缺失/非法字段为 ``None`` / 空字典。
+    """
+    raw = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    matches = list(_LAYER_NAME_RE.finditer(raw))
+    layers: list[dict[str, Any]] = []
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(raw)
+        block = raw[match.end() : end]
+        frames_match = _TOTAL_FRAMES_RE.search(block)
+        fps_match = _AVERAGE_FPS_RE.search(block)
+        average_fps: float | None = None
+        if fps_match is not None:
+            try:
+                average_fps = float(fps_match.group(1))
+            except ValueError:
+                average_fps = None
+        histogram: dict[int, int] = {}
+        hist_match = _PRESENT2PRESENT_RE.search(block)
+        if hist_match is not None:
+            for ms_text, count_text in _HIST_BUCKET_RE.findall(hist_match.group(1)):
+                count = int(count_text)
+                if count > 0:
+                    histogram[int(ms_text)] = count
+        layers.append(
+            {
+                "layer_name": match.group(1).strip(),
+                "frames": int(frames_match.group(1)) if frames_match else None,
+                "average_fps": average_fps,
+                "histogram": histogram,
+            }
+        )
+    return layers
+
+
+def _layer_matches_package(layer_name: str, package: str) -> bool:
+    pattern = rf"(?<![A-Za-z0-9_.]){re.escape(package)}(?![A-Za-z0-9_.])"
+    return re.search(pattern, layer_name) is not None
+
+
+def select_app_layers(
+    layers: list[dict[str, Any]], package: str | None
+) -> list[dict[str, Any]]:
+    """筛出 layerName 含当前前台包名且有 totalFrames 的层。"""
+    if not package:
+        return []
+    return [
+        layer
+        for layer in layers
+        if layer.get("frames") is not None
+        and _layer_matches_package(str(layer.get("layer_name") or ""), package)
+    ]
+
+
+def slow_frame_pct(layer: dict[str, Any]) -> float | None:
+    """由 present2present 直方图算慢帧占比（≥34ms 桶帧数 / totalFrames × 100）。"""
+    total = layer.get("frames")
+    histogram = layer.get("histogram") or {}
+    if not isinstance(total, int) or total <= 0 or not histogram:
+        return None
+    slow = sum(count for ms, count in histogram.items() if ms >= SLOW_FRAME_MS)
+    return round(slow * 100.0 / total, 2)
 
 _LOCK = threading.RLock()
 _ACTIVE: dict[int, MetricsCapture] = {}
@@ -137,6 +218,7 @@ class MetricsCapture:
         self._errors: list[dict[str, str]] = []
         self._last: dict[str, Any] | None = None
         self._perf: dict[str, Any] | None = None
+        self._timestats_armed = False
         self._mirror_session_id: str | None = None
         self._started_at = now_iso()
         self._ended_at: str | None = None
@@ -248,6 +330,7 @@ class MetricsCapture:
         self._mirror_thread.start()
         # fake-* 为内存 FakeDriver：不启动额外 adb 应用帧率线程。
         if self.app_fps_interval_s > 0 and not _is_fake(self.serial):
+            self._timestats_arm()
             self._app_thread = threading.Thread(
                 target=self._app_loop,
                 name=f"metrics-app-fps-{safe_serial(self.serial)}",
@@ -264,11 +347,37 @@ class MetricsCapture:
         return self
 
     # ------------------------------------------------------------ 应用渲染帧率
+    def _timestats_arm(self) -> None:
+        """开启 SurfaceFlinger timestats 并按本次 run 清空累计统计（失败只记错误，不阻塞启动）。"""
+        self._timestats_armed = True
+        try:
+            _adb_stdout(
+                _run_adb(
+                    ["-s", self.serial, "shell", _TIMESTATS_ENABLE_SCRIPT],
+                    SAMPLE_TIMEOUT_S,
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 - 统计开关失败后续采样自会写缺口
+            self._error("app_fps", f"timestats enable: {exc}")
+
+    def _timestats_disarm(self) -> None:
+        """关闭 SurfaceFlinger timestats（设备级开关，尽力恢复；失败只告警）。"""
+        try:
+            _adb_stdout(
+                _run_adb(
+                    ["-s", self.serial, "shell", _TIMESTATS_DISABLE_SCRIPT],
+                    SAMPLE_TIMEOUT_S,
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 - 清理失败不改 run 终态
+            logger.warning("timestats disable failed for %s: %s", self.serial, exc)
+
     def _app_loop(self) -> None:
         interval = float(self.app_fps_interval_s)
-        while not self._stop_event.wait(0.0):
-            if self._stopped:
-                break
+        # timestats 按约 1s 聚合；稍等首批层统计，避免首个点必然无层。
+        if self._stop_event.wait(min(TIMESTATS_WARMUP_S, interval)):
+            return
+        while not self._stopped:
             if self._app_lock.acquire(blocking=False):
                 try:
                     self._sample_app_fps()
@@ -286,57 +395,99 @@ class MetricsCapture:
         except Exception as exc:  # noqa: BLE001 - adb 失败写缺口点
             self._error("app_fps", str(exc))
             self._append(
-                self._point("app_fps", None, "fps", "gfxinfo", reason="sample_failed")
+                self._point("app_fps", None, "fps", APP_FPS_SOURCE, reason="sample_failed")
             )
             return
         sections = device_state.parse_batch_output(stdout)
         package = device_state.parse_foreground_package(
             sections.get("focus", "")
         ) or device_state.parse_package_name(sections.get("pkg", ""))
-        gfx = device_state.parse_gfxinfo(sections.get("gfx", ""))
-        frames = gfx.get("frames")
-        fps = gfx.get("fps_recent")
+        layers = parse_timestats_layers(sections.get("sf", ""))
+        candidates = select_app_layers(layers, package)
+        mono = time.monotonic()
         previous = self._perf
         elapsed_s: float | None = None
-        mono = time.monotonic()
         if previous is not None and previous.get("monotonic") is not None:
             elapsed_s = max(0.0, mono - float(previous["monotonic"]))
-        if (
-            previous
-            and package
-            and str(previous.get("package") or "") == package
-            and elapsed_s is not None
-            and elapsed_s > 0.2
-            and previous.get("frames") is not None
-            and frames is not None
-            and int(frames) >= int(previous["frames"])
-        ):
-            delta = int(frames) - int(previous["frames"])
-            fps = round(min(1000.0, max(0.0, delta / elapsed_s)), 1)
-        # 缺失/切应用时一并重置累计帧基准，避免下一次误算差值。
-        self._perf = {"package": package, "frames": frames, "monotonic": mono}
+        same_package = bool(
+            previous and package and previous.get("package") == package
+        )
+        prev_layers: dict[str, int] = (
+            dict(previous.get("layers") or {}) if same_package and previous else {}
+        )
+        layer: dict[str, Any] | None = None
+        fps: float | None = None
+        if candidates:
+            current = {str(item["layer_name"]): item for item in candidates}
+            step_s = elapsed_s if elapsed_s is not None and elapsed_s > 0.2 else None
+            # 1) 同层帧数仍在增长：取增长最多的层做区间差值（多窗口/残留层时选活动层）。
+            advancing: list[tuple[int, dict[str, Any]]] = []
+            if same_package and step_s is not None:
+                for name, item in current.items():
+                    prev_frames = prev_layers.get(name)
+                    if prev_frames is not None and int(item["frames"]) > int(prev_frames):
+                        advancing.append((int(item["frames"]) - int(prev_frames), item))
+            if advancing and step_s is not None:
+                delta, layer = max(
+                    advancing, key=lambda pair: (pair[0], int(pair[1]["frames"]))
+                )
+                fps = round(min(1000.0, max(0.0, delta / step_s)), 1)
+            else:
+                # 2) 出现新层（切 Activity/重建）→ 用该层 averageFPS 兜底并重置基准。
+                new_layers = [
+                    item for name, item in current.items() if name not in prev_layers
+                ]
+                prev_name = str(previous.get("layer") or "") if same_package and previous else ""
+                if same_package and new_layers:
+                    layer = max(new_layers, key=lambda item: int(item["frames"]))
+                elif prev_name and prev_name in current:
+                    # 3) 同层帧数未增长：静止画面真实 0 帧；帧数回退则用 averageFPS 兜底。
+                    layer = current[prev_name]
+                    if step_s is not None:
+                        delta = int(layer["frames"]) - int(
+                            prev_layers.get(prev_name, layer["frames"])
+                        )
+                        if delta >= 0:
+                            fps = round(min(1000.0, max(0.0, delta / step_s)), 1)
+                else:
+                    layer = max(current.values(), key=lambda item: int(item["frames"]))
+                if fps is None and layer is not None:
+                    fps = layer.get("average_fps")
+        self._perf = {
+            "package": package,
+            "layers": {
+                str(item["layer_name"]): int(item["frames"])
+                for item in candidates
+                if item.get("frames") is not None
+            },
+            "layer": str(layer["layer_name"]) if layer is not None else None,
+            "monotonic": mono,
+        }
         dims: dict[str, Any] = {
             "package": package,
-            "frames": frames,
+            "layer": str(layer["layer_name"]) if layer is not None else None,
+            "frames": int(layer["frames"]) if layer is not None else None,
             "trigger": "interval",
         }
-        if fps is None or not package:
+        if fps is None or layer is None:
             self._append(
-                self._point("app_fps", None, "fps", "gfxinfo", dims=dims, reason="unsupported")
+                self._point(
+                    "app_fps", None, "fps", APP_FPS_SOURCE, dims=dims, reason="unsupported"
+                )
             )
             return
         self._append(
-            self._point("app_fps", float(fps), "fps", "gfxinfo", dims=dims, ts=ts)
+            self._point("app_fps", float(fps), "fps", APP_FPS_SOURCE, dims=dims, ts=ts)
         )
-        janky = gfx.get("janky_pct")
+        janky = slow_frame_pct(layer)
         if janky is not None:
             self._append(
                 self._point(
                     "app_janky_pct",
                     float(janky),
                     "%",
-                    "gfxinfo",
-                    dims={"package": package},
+                    APP_FPS_SOURCE,
+                    dims={"package": package, "layer": str(layer["layer_name"])},
                     ts=ts,
                 )
             )
@@ -420,6 +571,9 @@ class MetricsCapture:
         for thread in (self._app_thread, self._mirror_thread):
             if thread is not None and thread.is_alive():
                 thread.join(timeout=STOP_JOIN_TIMEOUT_S)
+        if self._timestats_armed:
+            self._timestats_disarm()
+            self._timestats_armed = False
         with self._file_lock:
             handle = self._file
             self._file = None
@@ -584,14 +738,19 @@ metrics_source = MetricsSource()
 
 __all__ = [
     "APP_FPS_INTERVAL_S",
+    "APP_FPS_SOURCE",
     "MIRROR_FPS_INTERVAL_S",
+    "SLOW_FRAME_MS",
     "MetricsCapture",
     "MetricsSource",
     "active_for_run",
     "configured_app_fps_interval_s",
     "enabled",
     "metrics_source",
+    "parse_timestats_layers",
     "script_enabled",
+    "select_app_layers",
     "shutdown_all",
+    "slow_frame_pct",
     "wants_run_capture",
 ]

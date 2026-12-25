@@ -764,18 +764,20 @@ def test_four_real_sources_capture_summary_and_status(cap_env, monkeypatch) -> N
         "_run_adb",
         lambda args, timeout_s=15: SimpleNamespace(code=0, stdout=raw_state, stderr=""),
     )
-    raw_gfx = (
+    raw_sf = (
         "@@FOCUS\nmCurrentFocus=Window{abc u0 com.example.app/.MainActivity}\n"
         "@@PKG\ncom.example.app\n"
-        "@@GFX\nUptime: 100000000\nTotal frames rendered: 600\nJanky frames: 3 (0.50%)\n"
-        "---PROFILEDATA---\nFlags,IntendedVsync,Vsync,FrameCompleted\n"
-        "0,98000000,98000000,99000000\n"
-        "0,100000000,100000000,101000000\n"
+        "@@SF\nSurfaceFlinger TimeStats:\n"
+        "layerName = SurfaceView[com.example.app/.MainActivity](BLAST)#1\n"
+        "totalFrames = 600\n"
+        "averageFPS = 60.000\n"
+        "present2present histogram is as below:\n"
+        "16ms=598 50ms=2\n"
     )
     monkeypatch.setattr(
         metrics,
         "_run_adb",
-        lambda args, timeout_s=3: SimpleNamespace(code=0, stdout=raw_gfx, stderr=""),
+        lambda args, timeout_s=3: SimpleNamespace(code=0, stdout=raw_sf, stderr=""),
     )
 
     settings = SimpleNamespace(logcat=True, network_capture=True, device_state=True)
@@ -799,6 +801,10 @@ def test_four_real_sources_capture_summary_and_status(cap_env, monkeypatch) -> N
     assert collector.owns_capture("network", 30) is True
     assert collector.owns_capture("device_state", 30) is True
     assert collector.owns_capture("metrics", 30) is True
+    _wait_for(
+        lambda: collector.status(30)["channels"]["metrics"]["app_fps_samples"] >= 1,
+        message="metrics app fps sample",
+    )
 
     collector.shutdown(30, "device-1")
     assert collector.active(30) is False

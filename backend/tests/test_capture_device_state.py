@@ -61,11 +61,6 @@ Uptime: 582960118 Realtime: 1136490470
 ** MEMINFO in pid 1234 [com.example.shop] **
  App Summary
            TOTAL PSS:   219911            TOTAL RSS:   170544       TOTAL SWAP PSS:   64098
-@@GFX
-Applications Graphics Acceleration Info:
-Uptime: 999500
-Total frames rendered: 300
-Janky frames: 3 (1.00%)
 """
 
 
@@ -399,52 +394,10 @@ def test_parse_foreground_package_and_meminfo_variants() -> None:
     }
 
 
-def test_parse_gfxinfo_frames_jank_and_recent_fps() -> None:
-    now_ns = 10_000_000_000_000
-    stamps = [now_ns - (9 - i) * 16_666_667 - 100_000_000 for i in range(10)]
-    rows = "\n".join(f"0,{stamp},{stamp},{stamp}" for stamp in stamps)
-    text = (
-        "Applications Graphics Acceleration Info:\n"
-        "Uptime: 10000000 Realtime: 12000000\n"
-        "Total frames rendered: 1200\n"
-        "Janky frames (legacy): 9 (9.00%)\n"
-        "Janky frames: 3 (0.25%)\n"
-        "---PROFILEDATA---\n"
-        "Flags,IntendedVsync,Vsync,FrameCompleted\n"
-        f"{rows}\n"
-        "---PROFILEDATA---\n"
-    )
-    parsed = device_state.parse_gfxinfo(text)
-    assert parsed["frames"] == 1200
-    assert parsed["janky_pct"] == 0.25
-    assert parsed["fps_recent"] == 60.0
-
-    # 应用已静止：时间戳全部落在最近窗口之外 → 当前 FPS 归零。
-    stale = "\n".join(
-        f"0,{now_ns - 5_000_000_000},{now_ns - 5_000_000_000},{now_ns - 5_000_000_000}"
-        for _ in range(4)
-    )
-    assert device_state.parse_gfxinfo(
-        "Uptime: 10000000\nTotal frames rendered: 50\n---PROFILEDATA---\n"
-        "Flags,IntendedVsync,Vsync,FrameCompleted\n" + stale + "\n"
-    )["fps_recent"] == 0.0
-    # 没有 PROFILEDATA 时仅保留累计帧数，交给相邻采样求差。
-    assert device_state.parse_gfxinfo("Total frames rendered: 80\n") == {
-        "frames": 80,
-        "janky_pct": None,
-        "fps_recent": None,
-    }
-    assert device_state.parse_gfxinfo("No process found for: missing") == {
-        "frames": None,
-        "janky_pct": None,
-        "fps_recent": None,
-    }
-
-
 def test_interval_batch_excludes_gfxinfo_and_storage_only_baseline_and_manual(
     ds_env, monkeypatch
 ) -> None:
-    adb = FakeAdb(stdout=RAW.replace("Total frames rendered: 300", "Total frames rendered: 1000"))
+    adb = FakeAdb(stdout=RAW)
     monkeypatch.setattr(device_state, "_run_adb", adb)
     record = device_state._sample_record("device-1", "interval", 4.0)
     assert record is not None
