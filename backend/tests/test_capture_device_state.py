@@ -269,6 +269,34 @@ def test_parse_connectivity_missing_or_truncated_degrades() -> None:
     assert device_state.parse_connectivity(long_text) == "wifi"
 
 
+# Android 17 / HyperOS 4 实机格式：NetworkCapabilities 写作 "Transports: WIFI"，
+# 块内只有 Score 策略行带 TRANSPORT_PRIMARY（非承载类型），旧字面量不存在。
+ANDROID17_WIFI = """Active default network: 156
+NetworkAgentInfo{network{156}  handle{0x9e}  ni{WIFI CONNECTED extra: } created=2026-12-25T01:21:54.037Z Score(Policies : TRANSPORT_PRIMARY&EVER_EVALUATED&IS_UNMETERED&IS_VALIDATED ; KeepConnected : 0)  explicitlySelected  lp{{InterfaceName: wlan0 LinkAddresses: [ 192.168.10.87/24 ] DnsAddresses: [ /192.168.2.252 ]}}  nc{[ Transports: WIFI Capabilities: NOT_METERED&INTERNET&NOT_VPN&VALIDATED LinkUpBandwidth>=27724Kbps Specifier: <WifiNetworkAgentSpecifier [WifiConfiguration=, SSID="LN-JSB_5G"]> SignalStrength: -45 OwnerUid: 1000 SSID: "LN-JSB_5G" UnderlyingNetworks: Null]}  factorySerialNumber=9}
+  Requests: REQUEST:72 LISTEN:113 total:185
+    NetworkRequest [ LISTEN id=5, [ Transports: WIFI Capabilities: INTERNET&NOT_VPN Uid: 1000 ] ]
+"""
+
+ANDROID17_CELLULAR = """Active default network: 200
+NetworkAgentInfo{network{200}  handle{0x1}  ni{CELLULAR}  Score(Policies : TRANSPORT_PRIMARY&IS_VALIDATED)  lp{{InterfaceName: rmnet_data1}}  nc{[ Transports: CELLULAR Capabilities: INTERNET&VALIDATED&NOT_ROAMING]}  factorySerialNumber=9}
+"""
+
+ANDROID17_ETHERNET = """Active default network: 201
+NetworkAgentInfo{network{201}  handle{0x2}  ni{ETH}  nc{[ Transports: ETHERNET Capabilities: INTERNET&VALIDATED]}  factorySerialNumber=9}
+"""
+
+ANDROID17_VPN = """Active default network: 202
+NetworkAgentInfo{network{202}  handle{0x3}  ni{VPN}  Score(Policies : TRANSPORT_PRIMARY)  nc{[ Transports: VPN Capabilities: INTERNET&VALIDATED UnderlyingNetworks: Null]}  factorySerialNumber=9}
+"""
+
+
+def test_parse_connectivity_new_transports_format_android17() -> None:
+    assert device_state.parse_connectivity(ANDROID17_WIFI) == "wifi"
+    assert device_state.parse_connectivity(ANDROID17_CELLULAR) == "mobile"
+    assert device_state.parse_connectivity(ANDROID17_ETHERNET) == "ethernet"
+    assert device_state.parse_connectivity(ANDROID17_VPN) == "other"
+
+
 # ---------------------------------------------------------------- 解析器：其他
 def test_parse_settings_bool_variants() -> None:
     assert device_state.parse_settings_bool("1") is True

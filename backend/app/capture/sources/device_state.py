@@ -256,7 +256,27 @@ def _network_agent_blocks(text: str) -> list[str]:
     return blocks
 
 
+_TRANSPORTS_FIELD_RE = re.compile(r"\bTransports:\s*([A-Z_, ]+)")
+_TRANSPORT_OTHER_TOKENS = frozenset(
+    {"VPN", "BLUETOOTH", "WIFI_AWARE", "LOWPAN", "USB", "SATELLITE", "WIFI_RTT", "THREAD"}
+)
+
+
 def _transport_kind(block: str) -> str | None:
+    # 新版（Android 16+/17、HyperOS）格式：nc{[ Transports: WIFI Capabilities: ...]}。
+    # 字段值会被后面的大写词截断（如 "WIFI C"），按 token 精确匹配；无已知 token 时
+    # 继续尝试旧格式字面量，最后由 parse_connectivity 兜底为 other。
+    field = _TRANSPORTS_FIELD_RE.search(block)
+    if field is not None:
+        tokens = {token for token in re.split(r"[,\s]+", field.group(1)) if token}
+        if "WIFI" in tokens:
+            return "wifi"
+        if "CELLULAR" in tokens:
+            return "mobile"
+        if "ETHERNET" in tokens:
+            return "ethernet"
+        if tokens & _TRANSPORT_OTHER_TOKENS:
+            return "other"
     if "TRANSPORT_WIFI" in block:
         return "wifi"
     if "TRANSPORT_CELLULAR" in block:
@@ -275,7 +295,9 @@ def parse_connectivity(text: Any) -> str:
     """解析 ``dumpsys connectivity`` 的当前默认网络类型。
 
     返回 ``wifi | mobile | ethernet | other | none | unknown``；兼容 Android 10/13/16
-    与 HarmonyOS 的 ``Active default network`` + 跨行 ``NetworkAgentInfo`` 块。
+    与 HarmonyOS 的 ``Active default network`` + 跨行 ``NetworkAgentInfo`` 块（旧格式
+    ``transports: TRANSPORT_WIFI``），以及 Android 16+/17 的 ``nc{[ Transports: WIFI
+    ...]}`` 新格式（HyperOS 4 实测）。匹配不到已知承载时兜底为 ``other``。
     """
     raw_text = str(text or "").replace("\r", "")
     if not raw_text.strip():
