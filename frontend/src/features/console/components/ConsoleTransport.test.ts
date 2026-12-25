@@ -43,7 +43,7 @@ function mountTransport(options: MountOptions = {}) {
 describe('ConsoleTransport', () => {
   it('puts controls on the first row and progress/node on the second', () => {
     const wrapper = mountTransport({ paused: true })
-    expect(wrapper.find('.ttop').text()).toContain('01:01.000')
+    expect(wrapper.find('.ttop').text()).toContain('01:01')
     expect(wrapper.find('.tmeta').text()).toContain('第 1 / 2 节点')
     expect(wrapper.find('.tmeta').text()).toContain('打开登录页')
   })

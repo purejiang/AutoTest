@@ -4,6 +4,7 @@
 import { computed } from 'vue'
 
 import SignalIcon from '@/components/SignalIcon.vue'
+import { formatElapsedClock } from '@/lib/format'
 
 import { useConsoleRunner } from '../lib/consoleContext'
 
@@ -27,14 +28,8 @@ const {
 // paused 单独放行，保证暂停后手动干预时控制条仍在。
 const visible = computed(() => monitorVisible.value && (locked.value || paused.value))
 
-/** 运行计时：mockup 是 mm:ss.mmm（精确到毫秒），暂停时冻结在 useElapsedClock 的 pausedAt。 */
-const timerText = computed(() => {
-  const total = Math.max(0, Math.floor(elapsedMs.value))
-  const minutes = String(Math.floor(total / 60000)).padStart(2, '0')
-  const seconds = String(Math.floor((total % 60000) / 1000)).padStart(2, '0')
-  const millis = String(total % 1000).padStart(3, '0')
-  return `${minutes}:${seconds}.${millis}`
-})
+/** 运行计时：全站统一整秒口径 mm:ss（formatElapsedClock，超 1 小时自动 h:mm:ss）；暂停冻结在 pausedAt。 */
+const timerText = computed(() => formatElapsedClock(elapsedMs.value))
 
 /** 队列衔接窗口没有正在执行的节点，避免继续显示上一项的最后节点。 */
 const progressLabel = computed(() => (advancing.value ? '准备下一个脚本…' : currentStepLabel.value))
