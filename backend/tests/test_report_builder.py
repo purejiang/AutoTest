@@ -706,11 +706,13 @@ def test_build_report_renders_inline_fps_curve_without_external_assets(report_en
     result = build_report(seed["run_id"])
     with zipfile.ZipFile(result["path"]) as archive:
         html = archive.read("index.html").decode("utf-8")
-    assert "帧率曲线" in html
+    # 合并曲线卡默认只画应用渲染帧率（+ 内存）；镜像输出帧率仅作默认关闭标签展示。
+    assert "运行指标与节点" in html
     assert 'stroke="#6a56e0"' in html
-    assert 'stroke="#0b6bcb"' in html
-    # 两类指标各因应用/会话切换产生 2 段，缺口不连线
-    assert html.count("<polyline") == 4
+    assert 'stroke="#0b6bcb"' not in html
+    assert "镜像输出帧率</span>" in html
+    # 应用切换产生 2 段，缺口不连线
+    assert html.count("<polyline") == 2
     assert "<script" not in html
     assert "<link" not in html
 

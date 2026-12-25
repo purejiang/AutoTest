@@ -1056,6 +1056,384 @@ def _fps_curve(
     }
 
 
+_STATUS_TONES = {
+    "succeeded": "green",
+    "failed": "red",
+    "partial": "amber",
+    "running": "blue",
+    "paused": "amber",
+    "stopping": "amber",
+    "queued": "gray",
+    "stopped": "gray",
+    "aborted": "red",
+    "interrupted": "amber",
+}
+
+
+def _fps_stats(
+    metrics_points: list[dict[str, Any]] | None, metric: str
+) -> dict[str, float] | None:
+    values = [
+        float(value)
+        for item in metrics_points or []
+        if item.get("metric") == metric
+        and (value := as_number(item.get("value"))) is not None
+    ]
+    if not values:
+        return None
+    return {
+        "samples": len(values),
+        "avg": sum(values) / len(values),
+        "min": min(values),
+        "max": max(values),
+    }
+
+
+def _report_cards(
+    run: Run | Any,
+    summary: dict[str, Any],
+    metrics_points: list[dict[str, Any]] | None,
+    device_state_entries: list[dict[str, Any]] | None,
+    environment: dict[str, Any] | None,
+) -> list[dict[str, str]]:
+    """离线报告顶部摘要卡：口径与前端 `timeline/lib/summary.ts` 一致。"""
+    total = int(summary.get("total_steps") or 0)
+    passed = int(summary.get("passed_steps") or 0)
+    failed = int(summary.get("failed_steps") or 0) + int(summary.get("error_steps") or 0)
+    skipped = int(summary.get("skipped_steps") or 0)
+    pass_rate = round(passed * 100 / total) if total > 0 else 0
+
+    app = _fps_stats(metrics_points, "app_fps")
+    mirror = _fps_stats(metrics_points, "mirror_fps")
+    if app is None:
+        legacy_fps = [
+            float(value)
+            for item in device_state_entries or []
+            if isinstance(item.get("app"), dict)
+            and (value := as_number(item["app"].get("fps"))) is not None
+        ]
+        if legacy_fps:
+            app = {
+                "samples": len(legacy_fps),
+                "avg": sum(legacy_fps) / len(legacy_fps),
+                "min": min(legacy_fps),
+                "max": max(legacy_fps),
+            }
+    primary = app or mirror
+    fps_hint: list[str] = []
+    if primary is not None:
+        fps_hint.append(f"最低 {primary['min']:.1f}")
+    if app is not None and mirror is not None:
+        fps_hint.append(f"镜像 均 {mirror['avg']:.1f} / 最低 {mirror['min']:.1f}")
+
+    pss_values = [
+        float(value)
+        for item in device_state_entries or []
+        if isinstance(item.get("app"), dict)
+        and (value := as_number(item["app"].get("pss_kb"))) is not None
+    ]
+    memory_avg = sum(pss_values) / len(pss_values) if pss_values else None
+    memory_max = max(pss_values) if pss_values else None
+
+    battery = (
+        environment.get("battery")
+        if isinstance(environment, dict) and isinstance(environment.get("battery"), dict)
+        else {}
+    )
+    levels = [
+        value
+        for key in ("start_level", "end_level")
+        if (value := as_number(battery.get(key))) is not None
+    ]
+    battery_delta = (
+        levels[1] - levels[0]
+        if len(levels) == 2 and battery.get("start_level") is not None
+        and battery.get("end_level") is not None
+        else None
+    )
+
+    cards = [
+        {
+            "key": "duration",
+            "label": "运行时长",
+            "swatch": "",
+            "value": _duration_text(summary.get("duration_ms")),
+            "hint": f"共 {total} 个节点" if total > 0 else "无节点数据",
+        },
+        {
+            "key": "steps",
+            "label": "节点结果",
+            "swatch": "",
+            "value": f"{passed} 通过 / {failed} 失败",
+            "hint": f"通过率 {pass_rate}%" + (f" · 跳过 {skipped}" if skipped > 0 else ""),
+        },
+        {
+            "key": "fps",
+            "label": "帧率 (fps)",
+            "swatch": "app" if app is not None else ("mirror" if mirror is not None else ""),
+            "value": f"平均 {primary['avg']:.1f}" if primary is not None else "—",
+            "hint": " · ".join(fps_hint) if fps_hint else "本次运行无帧率采样",
+        },
+        {
+            "key": "memory",
+            "label": "运存占用 (PSS)",
+            "swatch": "track-memory" if pss_values else "",
+            "value": f"平均 {format_kb(memory_avg)}" if memory_avg is not None else "—",
+            "hint": (
+                f"最大 {format_kb(memory_max)} · {len(pss_values)} 个采样点"
+                if pss_values
+                else "本次运行无内存采样"
+            ),
+        },
+        {
+            "key": "battery",
+            "label": "电量",
+            "swatch": "track-battery" if battery_delta is not None else "",
+            "value": (
+                f"{int(battery['start_level'])}% → {int(battery['end_level'])}%"
+                if battery_delta is not None
+                else "—"
+            ),
+            "hint": (
+                f"变化 {battery_delta:+.0f}%"
+                if battery_delta is not None
+                else "本次运行无电量采样"
+            ),
+        },
+    ]
+    _ = run
+    return cards
+
+
+_CHART_WIDTH = 1000
+_CHART_HEIGHT = 264
+_CHART_LEFT = 56.0
+_CHART_RIGHT = 944.0
+_CHART_TOP = 18.0
+_CHART_BOTTOM = 216.0
+_CHART_LANE_Y = 228.0
+_CHART_LANE_H = 8.0
+
+
+def _chart_domain(
+    run: Run | Any,
+    metrics_points: list[dict[str, Any]] | None,
+    device_state_entries: list[dict[str, Any]] | None,
+    steps: list[StepResult] | None,
+) -> tuple[float, float] | None:
+    started = _parse_dt(getattr(run, "started_at", None))
+    ended = _parse_dt(getattr(run, "ended_at", None))
+    start_s = started.timestamp() if started is not None else None
+    end_s = ended.timestamp() if ended is not None else None
+    stamps: list[float] = []
+    for item in metrics_points or []:
+        parsed = report_query.parse_iso(item.get("ts"))
+        if parsed is not None:
+            stamps.append(parsed.timestamp())
+    for item in device_state_entries or []:
+        stamp = _iso_seconds(item.get("ts"))
+        if stamp > 0:
+            stamps.append(stamp)
+    for step in steps or []:
+        for value in (getattr(step, "started_at", None), getattr(step, "ended_at", None)):
+            stamp = _iso_seconds(value)
+            if stamp > 0:
+                stamps.append(stamp)
+    if start_s is None and stamps:
+        start_s = min(stamps)
+    if end_s is None and stamps:
+        end_s = max(stamps)
+    if start_s is None or end_s is None:
+        return None
+    if end_s <= start_s:
+        end_s = start_s + 1.0
+    return start_s, end_s
+
+
+def _fps_chart_segments(
+    metrics_points: list[dict[str, Any]] | None, metric: str
+) -> list[list[tuple[float, float]]]:
+    series = report_query.build_series(metrics_points or [], metric, interval_s=5)
+    gaps: list[tuple[float, float]] = []
+    for gap in series["gaps"]:
+        start_dt = report_query.parse_iso(gap.get("start"))
+        end_dt = report_query.parse_iso(gap.get("end"))
+        if start_dt is not None and end_dt is not None:
+            gaps.append((start_dt.timestamp(), end_dt.timestamp()))
+    segments: list[list[tuple[float, float]]] = []
+    current: list[tuple[float, float]] = []
+    prev_at: float | None = None
+    for point in series["points"]:
+        parsed = report_query.parse_iso(point.get("ts"))
+        at = parsed.timestamp() if parsed is not None else None
+        value = as_number(point.get("value"))
+        if at is None or value is None:
+            if current:
+                segments.append(current)
+                current = []
+            prev_at = None
+            continue
+        if prev_at is not None and any(
+            lo < hi and prev_at <= lo and at >= hi for lo, hi in gaps
+        ):
+            if current:
+                segments.append(current)
+                current = []
+        current.append((at, float(value)))
+        prev_at = at
+    if current:
+        segments.append(current)
+    return segments
+
+
+def _report_chart(
+    run: Run | Any,
+    steps: list[StepResult],
+    metrics_points: list[dict[str, Any]] | None,
+    device_state_entries: list[dict[str, Any]] | None,
+) -> dict[str, Any] | None:
+    """离线报告合并曲线（应用帧率 + 内存 PSS）与节点色带/泳道，坐标已算好供内联 SVG 使用。"""
+    domain = _chart_domain(run, metrics_points, device_state_entries, steps)
+    if domain is None:
+        return None
+    start_s, end_s = domain
+    span = max(end_s - start_s, 0.001)
+
+    def x_of(stamp: float) -> float:
+        clamped = min(max(stamp, start_s), end_s)
+        return round(_CHART_LEFT + (clamped - start_s) / span * (_CHART_RIGHT - _CHART_LEFT), 1)
+
+    app_raw = _fps_chart_segments(metrics_points, "app_fps")
+    memory_items: list[tuple[float, float | None]] = []
+    for item in sorted(
+        (entry for entry in device_state_entries or [] if isinstance(entry, dict)),
+        key=_entry_at,
+    ):
+        stamp = _iso_seconds(item.get("ts"))
+        if stamp <= 0:
+            continue
+        app = item.get("app") if isinstance(item.get("app"), dict) else {}
+        memory_items.append((stamp, as_number(app.get("pss_kb"))))
+    memory_raw: list[list[tuple[float, float]]] = []
+    current: list[tuple[float, float]] = []
+    for stamp, value in memory_items:
+        if value is None:
+            if current:
+                memory_raw.append(current)
+                current = []
+            continue
+        current.append((stamp, float(value)))
+    if current:
+        memory_raw.append(current)
+
+    if not app_raw and not memory_raw:
+        return None
+
+    app_max = max((value for seg in app_raw for _, value in seg), default=0.0)
+    app_y_max = max(60.0, float(int(app_max // 10 + 1) * 10)) if app_raw else 60.0
+    mem_max = max((value for seg in memory_raw for _, value in seg), default=0.0)
+    mem_y_max = (
+        max(1024.0, float(int(mem_max * 1.15 // 1024 + 1) * 1024)) if memory_raw else 1024.0
+    )
+
+    def map_segments(
+        raw: list[list[tuple[float, float]]], y_max: float
+    ) -> list[list[dict[str, float]]]:
+        mapped: list[list[dict[str, float]]] = []
+        for seg in raw:
+            mapped.append(
+                [
+                    {
+                        "x": x_of(stamp),
+                        "y": round(
+                            _CHART_BOTTOM - min(value, y_max) / y_max * (_CHART_BOTTOM - _CHART_TOP),
+                            1,
+                        ),
+                        "value": round(value, 1),
+                    }
+                    for stamp, value in seg
+                ]
+            )
+        return mapped
+
+    bands: list[dict[str, Any]] = []
+    lanes: list[dict[str, Any]] = []
+    for step, _depth, _sub_script_name, node_address in ordered_steps(steps or []):
+        started = _iso_seconds(step.started_at)
+        ended = _iso_seconds(step.ended_at)
+        if started <= 0:
+            continue
+        before_ms = 0.0
+        timing = (
+            step.output.get("timing") if isinstance(getattr(step, "output", None), dict) else None
+        )
+        if isinstance(timing, dict):
+            raw_before = as_number(timing.get("before_wait_ms"))
+            if raw_before is not None:
+                before_ms = max(0.0, float(raw_before))
+        win_start = started - before_ms / 1000.0
+        win_end = (
+            ended
+            if ended > win_start
+            else started + max(0.001, float(getattr(step, "duration_ms", 0) or 0) / 1000.0)
+        )
+        lo = max(start_s, min(win_start, win_end))
+        hi = min(end_s, max(win_start, win_end))
+        if hi <= lo:
+            continue
+        x1 = x_of(lo)
+        x2 = x_of(hi)
+        status = str(step.status or "")
+        title = (
+            f"{node_address} {step.step_name or step.step_id} · "
+            f"{_STATUS_LABELS.get(status, status)} · {_duration_text(step.duration_ms)}"
+        )
+        bands.append(
+            {
+                "x": x1,
+                "width": round(max(1.0, x2 - x1), 1),
+                "failed": status in _FAILED_STATUSES,
+                "title": title,
+            }
+        )
+        lanes.append(
+            {
+                "x": x1,
+                "width": round(max(1.0, x2 - x1), 1),
+                "tone": "fail" if status in _FAILED_STATUSES else ("warn" if status == "skipped" else "pass"),
+                "title": title,
+            }
+        )
+
+    start_dt = datetime.fromtimestamp(start_s, tz=UTC)
+    end_dt = datetime.fromtimestamp(end_s, tz=UTC)
+    return {
+        "width": _CHART_WIDTH,
+        "height": _CHART_HEIGHT,
+        "plot_left": _CHART_LEFT,
+        "plot_right": _CHART_RIGHT,
+        "plot_top": _CHART_TOP,
+        "plot_mid": round((_CHART_TOP + _CHART_BOTTOM) / 2, 1),
+        "plot_bottom": _CHART_BOTTOM,
+        "lane_y": _CHART_LANE_Y,
+        "lane_h": _CHART_LANE_H,
+        "app": {
+            "has_data": bool(app_raw),
+            "segments": map_segments(app_raw, app_y_max),
+            "y_max": int(app_y_max),
+        },
+        "memory": {
+            "has_data": bool(memory_raw),
+            "segments": map_segments(memory_raw, mem_y_max),
+            "y_max_mb": int(round(mem_y_max / 1024)),
+        },
+        "bands": bands,
+        "lanes": lanes,
+        "start": _clock_text(start_dt.isoformat()),
+        "end": _clock_text(end_dt.isoformat()),
+    }
+
+
 # ================================================================ junit.xml
 def _junit_xml(
     run: Run,
@@ -1304,8 +1682,8 @@ def build_report(run_id: int, include_video: bool = False) -> dict[str, Any]:
     metrics_points = report_query.metrics_points_from_artifacts(artifacts)
     metrics_summary = report_query.metrics_summary_from_artifacts(artifacts)
     environment = _environment_summary(device_state_entries, run, artifacts, metrics_summary)
-    memory_curve = _memory_curve(device_state_entries)
-    fps_curve = _fps_curve(metrics_points, _parse_dt(run.started_at), _parse_dt(run.ended_at))
+    cards = _report_cards(run, summary, metrics_points, device_state_entries, environment)
+    chart = _report_chart(run, steps, metrics_points, device_state_entries)
     network_transitions = (
         list(environment["network"]["transitions"])[:_NETWORK_TRANSITIONS_PREVIEW]
         if environment
@@ -1347,6 +1725,20 @@ def build_report(run_id: int, include_video: bool = False) -> dict[str, Any]:
             {**item, "ts_short": _clock_ms(item.get("ts"))}
             for item in step_network[-_STEP_NETWORK_PREVIEW_RECORDS:]
         ]
+        timing_raw = (
+            step.output.get("timing") if isinstance(getattr(step, "output", None), dict) else None
+        )
+        before_wait_ms: int | None = None
+        exec_ms: int | None = None
+        after_wait_ms: int | None = None
+        if isinstance(timing_raw, dict):
+            before_value = as_number(timing_raw.get("before_wait_ms"))
+            exec_value = as_number(timing_raw.get("exec_ms"))
+            after_value = as_number(timing_raw.get("after_wait_ms"))
+            if before_value is not None and exec_value is not None and after_value is not None:
+                before_wait_ms = int(before_value)
+                exec_ms = int(exec_value)
+                after_wait_ms = int(after_value)
         steps_view.append(
             {
                 "index": step.step_index,
@@ -1365,6 +1757,13 @@ def build_report(run_id: int, include_video: bool = False) -> dict[str, Any]:
                 "duration_ms": step.duration_ms,
                 "duration_text": _duration_text(step.duration_ms),
                 "time_window": _time_window(step.started_at, step.ended_at),
+                "time_window_ms": (
+                    f"{_clock_ms(step.started_at)} → {_clock_ms(step.ended_at)}"
+                ),
+                "has_timing": before_wait_ms is not None,
+                "before_wait_ms": before_wait_ms,
+                "exec_ms": exec_ms,
+                "after_wait_ms": after_wait_ms,
                 "attempts": step.attempts,
                 "error": error_text,
                 "error_detail": error_detail,
@@ -1446,9 +1845,10 @@ def build_report(run_id: int, include_video: bool = False) -> dict[str, Any]:
         network_http_meta=network_http_meta,
         network_result_meta=network_result_meta,
         network_domain_mode=network_domain_mode,
+        cards=cards,
+        chart=chart,
+        run_status_tone=_STATUS_TONES.get(run.status, "gray"),
         environment=environment,
-        memory_curve=memory_curve,
-        fps_curve=fps_curve,
         network_transitions=network_transitions,
         unassigned=[_unassigned_view(item) for item in unassigned_entries[:300]],
         unassigned_total=len(unassigned_entries),

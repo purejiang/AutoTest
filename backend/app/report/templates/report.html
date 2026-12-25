@@ -6,341 +6,330 @@
   <title>AutoTest 运行报告 - {{ run['script_name'] or ('run-' ~ run['id']) }}</title>
   <style>
     :root {
-      --bg: #f3f6fb;
+      color-scheme: light;
+      --bg: #f1f3f6;
       --panel: #ffffff;
-      --panel-2: #f8fafc;
-      --panel-3: #f1f5f9;
-      --text: #172033;
+      --panel-2: #f7f8fa;
+      --panel-3: #eef1f5;
+      --line: #e0e5ec;
+      --line-soft: #edf0f4;
+      --line-strong: #cfd6e0;
+      --ink: #0f1722;
+      --ink-2: #364152;
       --muted: #5b6779;
-      --muted-2: #8a95a6;
-      --border: #e3e9f2;
-      --border-strong: #d5deeb;
-      --accent: #2563eb;
-      --accent-soft: #eaf1ff;
-      --passed: #15803d;
-      --passed-soft: #eaf8ef;
-      --failed: #b91c1c;
-      --failed-soft: #fff1f1;
-      --skipped: #64748b;
-      --skipped-soft: #f1f5f9;
-      --error: #b45309;
-      --error-soft: #fff7e6;
-      --partial: #b45309;
-      --partial-soft: #fff7e6;
-      --radius: 14px;
-      --shadow: 0 1px 2px rgba(15, 23, 42, .04), 0 8px 24px rgba(15, 23, 42, .04);
-      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --muted-2: #7c8798;
+      --accent: #6a56e0;
+      --accent-hover: #5a46d2;
+      --accent-soft: rgba(106, 86, 224, 0.09);
+      --accent-line: rgba(106, 86, 224, 0.28);
+      --pass: #0a8f5c;
+      --pass-soft: rgba(10, 143, 92, 0.09);
+      --warn: #a16207;
+      --warn-soft: rgba(161, 98, 7, 0.1);
+      --fail: #c82b2b;
+      --fail-soft: rgba(200, 43, 43, 0.08);
+      --info: #0b6bcb;
+      --info-soft: rgba(11, 107, 203, 0.08);
+      --r-xs: 4px;
+      --r-sm: 6px;
+      --r-md: 8px;
+      --r-lg: 12px;
+      --shadow-1: 0 1px 2px rgba(16, 24, 40, 0.04);
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+        "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
     }
     * { box-sizing: border-box; }
     html { -webkit-text-size-adjust: 100%; }
     body {
-      max-width: 1180px; margin: 0 auto; padding: 28px 24px 48px;
-      background:
-        radial-gradient(circle at 12% -8%, rgba(37, 99, 235, .08), transparent 34%),
-        var(--bg);
-      color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
-        "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-      font-size: 13px; line-height: 1.65;
+      margin: 0;
+      padding: 20px 24px 40px;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--font);
+      font-size: 13px;
+      line-height: 1.55;
       -webkit-font-smoothing: antialiased;
     }
-    ::selection { background: #dbeafe; }
-    h1 { margin: 0; font-size: 22px; line-height: 1.3; letter-spacing: -.015em; }
+    .page { max-width: 1320px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+    ::selection { background: var(--accent-soft); }
+    h1 { margin: 0; font-size: 17px; line-height: 1.25; font-weight: 650; letter-spacing: 0.1px; }
     h2 {
-      display: flex; align-items: center; gap: 9px; margin: 28px 0 6px;
-      font-size: 15px; line-height: 1.4; color: var(--text); letter-spacing: -.005em;
+      display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px;
+      margin: 8px 0 0; font-size: 14px; line-height: 1.4; font-weight: 650; color: var(--ink);
     }
-    h2::before {
-      content: ""; flex: none; width: 4px; height: 15px; border-radius: 4px;
-      background: linear-gradient(180deg, #3b82f6, #1d4ed8);
-    }
+    h2 .hint { font-weight: 400; font-size: 11px; }
     a { color: var(--accent); text-decoration: none; }
     a:hover { text-decoration: underline; }
     code {
-      padding: 1px 5px; border-radius: 5px; background: var(--panel-3);
-      color: #334155; font-family: var(--mono); font-size: 11px;
+      padding: 1px 5px; border-radius: var(--r-xs); background: var(--panel-3);
+      color: var(--ink-2); font-family: var(--mono); font-size: 11px;
     }
-    .hint { color: var(--muted); font-size: 11.5px; font-weight: 400; margin: 0 0 8px; line-height: 1.65; }
+    .hint { color: var(--muted); font-size: 11.5px; font-weight: 400; margin: 0; line-height: 1.6; }
     .empty {
-      margin: 8px 0 0; padding: 14px 16px; color: var(--muted-2); font-size: 12px;
-      background: var(--panel); border: 1px dashed var(--border-strong); border-radius: 12px;
+      margin: 4px 0 0; padding: 12px 14px; color: var(--muted-2); font-size: 12px;
+      background: var(--panel); border: 1px dashed var(--line-strong); border-radius: var(--r-lg);
     }
-    .err-text, .error-text { color: var(--failed); word-break: break-word; }
+    .err-text, .error-text { color: var(--fail); word-break: break-word; }
 
-    /* Hero / run overview */
-    .head {
-      position: relative; overflow: hidden; padding: 22px 24px 20px;
-      color: #f8fafc; border-radius: 18px;
-      background:
-        radial-gradient(circle at 92% -20%, rgba(96, 165, 250, .38), transparent 40%),
-        linear-gradient(135deg, #0b1324 0%, #14213d 52%, #1d3f80 100%);
-      box-shadow: 0 12px 32px rgba(15, 23, 42, .18);
+    /* 页头（对齐应用内运行报表页头） */
+    .page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; min-height: 30px; margin: 2px 0 0; }
+    .page-head-main { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0; }
+    .page-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
+    .run-meta {
+      display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin-top: 2px;
+      color: var(--muted); font-size: 11.5px;
     }
-    .head::after {
-      content: ""; position: absolute; right: -70px; bottom: -110px; width: 260px; height: 260px;
-      border-radius: 50%; border: 1px solid rgba(255, 255, 255, .10); pointer-events: none;
+    .run-meta strong { color: var(--ink-2); font-weight: 600; }
+    .tag {
+      display: inline-flex; align-items: center; gap: 4px; height: 19px; padding: 0 6px;
+      border-radius: var(--r-xs); background: var(--panel-3); color: var(--ink-2);
+      font-size: 10.5px; font-weight: 500; line-height: 1; white-space: nowrap;
     }
-    .title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
-    .title-block { min-width: 0; }
-    .eyebrow { margin-bottom: 5px; color: #93c5fd; font-size: 10.5px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
-    .head .badge { margin-top: 4px; box-shadow: 0 4px 12px rgba(0, 0, 0, .16); }
-    .meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 18px; margin-top: 14px; color: #cbd5e1; font-size: 11.5px; }
-    .meta-item { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-    .meta-key { color: #94a3b8; }
-    .meta code { background: rgba(255, 255, 255, .10); color: #e2e8f0; border: 1px solid rgba(255, 255, 255, .08); }
-    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(98px, 1fr)); gap: 8px; margin-top: 16px; }
-    .kpi {
-      display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
-      min-width: 0; padding: 8px 11px; color: #cbd5e1; font-size: 11.5px;
-      background: rgba(255, 255, 255, .075); border: 1px solid rgba(255, 255, 255, .10);
-      border-radius: 10px; backdrop-filter: blur(2px);
-    }
-    .kpi strong { color: #f8fafc; font-size: 17px; line-height: 1.1; font-variant-numeric: tabular-nums; }
-    .kpi.passed { border-color: rgba(134, 239, 172, .22); }
-    .kpi.passed strong { color: #86efac; }
-    .kpi.failed { border-color: rgba(252, 165, 165, .26); }
-    .kpi.failed strong { color: #fca5a5; }
-    .kpi.skipped strong { color: #cbd5e1; }
-    .kpi.error { border-color: rgba(252, 211, 77, .24); }
-    .kpi.error strong { color: #fcd34d; }
-    .kpi.handled { border-color: rgba(252, 211, 77, .24); }
-    .kpi.handled strong { color: #fcd34d; }
-    .badge {
-      display: inline-flex; align-items: center; gap: 5px; padding: 2px 11px;
-      border-radius: 999px; font-size: 11.5px; font-weight: 600; color: #fff;
-      background: var(--skipped); white-space: nowrap;
-    }
-    .badge.passed, .badge.succeeded { background: var(--passed); }
-    .badge.failed, .badge.error { background: var(--failed); }
-    .badge.partial { background: var(--partial); }
-    .badge.running, .badge.paused, .badge.queued, .badge.stopping, .badge.stopped { background: var(--accent); }
+    .tag-dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+    .tag.green { background: var(--pass-soft); color: var(--pass); }
+    .tag.red { background: var(--fail-soft); color: var(--fail); }
+    .tag.amber { background: var(--warn-soft); color: var(--warn); }
+    .tag.blue { background: var(--accent-soft); color: var(--accent); }
+    .tag.gray { background: var(--panel-3); color: var(--muted); }
+
     .alert {
-      display: flex; align-items: flex-start; gap: 10px; margin-top: 12px; padding: 11px 14px;
-      background: var(--failed-soft); border: 1px solid #fecaca; border-left: 4px solid var(--failed);
-      border-radius: 10px; color: var(--failed); font-size: 12px; word-break: break-word;
+      display: flex; align-items: flex-start; gap: 8px; padding: 9px 12px;
+      background: var(--fail-soft); border: 1px solid rgba(200, 43, 43, 0.25);
+      border-left: 3px solid var(--fail); border-radius: var(--r-md);
+      color: var(--fail); font-size: 12px; word-break: break-word;
     }
-    .alert-warning { border-color: #fcd34d; border-left-color: var(--partial); background: var(--partial-soft); color: #92400e; }
+    .alert-warning { border-color: rgba(161, 98, 7, 0.28); border-left-color: var(--warn); background: var(--warn-soft); color: var(--warn); }
     .alert strong { flex: none; }
 
-    /* Status pills */
-    .status {
-      display: inline-flex; align-items: center; justify-content: center; padding: 1px 8px;
-      border-radius: 999px; font-weight: 600; font-size: 11px; white-space: nowrap;
-      color: var(--skipped); background: var(--skipped-soft);
+    /* 摘要卡（对齐应用内 .tl-summary / .tl-kpi） */
+    .tl-summary { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+    .tl-kpi {
+      display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 10px 12px;
+      border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--panel);
+      box-shadow: var(--shadow-1);
     }
-    .status.passed { color: var(--passed); background: var(--passed-soft); }
-    .status.failed { color: var(--failed); background: var(--failed-soft); }
-    .status.error { color: var(--error); background: var(--error-soft); }
-    .status.skipped { color: var(--skipped); background: var(--skipped-soft); }
-    .status.partial { color: var(--partial); background: var(--partial-soft); }
+    .tl-kpi-label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 11px; }
+    .tl-kpi-value { color: var(--ink); font-size: 16px; font-weight: 650; line-height: 1.3; font-variant-numeric: tabular-nums; }
+    .tl-kpi-hint { color: var(--muted-2); font-size: 11px; line-height: 1.4; }
+    .tl-swatch { display: inline-block; flex: none; width: 12px; height: 3px; border-radius: 2px; }
+    .tl-swatch.app { background: var(--accent); }
+    .tl-swatch.mirror { background: var(--info); }
+    .tl-swatch.track-memory { background: var(--warn); }
+    .tl-swatch.track-battery { background: var(--pass); }
+    .tl-swatch.track-storage { background: var(--info); }
+    .tl-swatch.track-janky { background: var(--fail); }
 
-    /* Environment */
+    /* 通用卡片 */
+    .card { min-width: 0; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--panel); box-shadow: var(--shadow-1); }
+    .card-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      min-height: 36px; padding: 0 11px; border-bottom: 1px solid var(--line);
+    }
+    .card-head h2 { margin: 0; font-size: 12.5px; }
+    .card-head .hint { font-size: 10.5px; color: var(--muted-2); }
+    .card-body { padding: 10px; }
+
+    /* 曲线卡片（对齐应用内 .tl-chart-card） */
+    .tl-metric-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-bottom: 8px; }
+    .tl-metric-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .tl-metric-divider { width: 1px; height: 16px; background: var(--line); }
+    .tl-tag {
+      display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px;
+      border: 1px solid var(--line); border-radius: 99px; background: var(--panel);
+      color: var(--muted); font-size: 11px; line-height: 18px; white-space: nowrap;
+    }
+    .tl-tag.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+    .tl-tag.disabled { border-style: dashed; opacity: 0.5; }
+    .tl-chart { display: block; width: 100%; height: auto; }
+    .tl-chart-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-top: 4px; color: var(--muted); font-size: 11px; }
+    .tl-chart-legend .tl-swatch { vertical-align: middle; margin-right: 4px; }
+    .tl-legend-note { margin-left: auto; color: var(--muted-2); font-size: 10.5px; }
+
+    /* 运行环境 */
     .env {
-      margin-top: 16px; padding: 16px 16px 14px; background: var(--panel);
-      border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow);
+      margin-top: 2px; padding: 12px 14px; background: var(--panel);
+      border: 1px solid var(--line); border-radius: var(--r-lg); box-shadow: var(--shadow-1);
     }
-    .env h2 { margin: 0 0 12px; }
-    .env h2 .hint { font-weight: 400; }
-    .env-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
-    .env-card {
-      min-width: 0; padding: 11px 13px; border: 1px solid var(--border); border-radius: 12px;
-      background: linear-gradient(180deg, #ffffff 0%, #f9fbff 100%);
-    }
-    .env-card.env-wide { margin-top: 10px; padding: 12px 14px; background: #fbfdff; }
-    .env-card-title { display: flex; align-items: center; gap: 6px; color: var(--muted-2); font-size: 10.5px; font-weight: 600; letter-spacing: .05em; margin-bottom: 4px; }
-    .env-main { font-size: 14px; font-weight: 650; line-height: 1.5; color: var(--text); font-variant-numeric: tabular-nums; word-break: break-word; }
-    .env-sub { margin-top: 3px; color: var(--muted); font-size: 11.5px; line-height: 1.65; word-break: break-word; }
-    .meter { height: 6px; margin: 8px 0 6px; border-radius: 999px; background: #e6edf7; overflow: hidden; }
-    .meter > span { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #60a5fa, #2563eb); }
-    .env-curve { display: block; width: 100%; height: auto; max-width: 100%; margin-top: 6px; }
-    .curve-meta { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 4px; color: var(--muted-2); font-size: 10.5px; font-variant-numeric: tabular-nums; }
-    .env-transitions { display: flex; flex-direction: column; gap: 5px; margin: 6px 0 0; padding: 0; list-style: none; font-size: 11.5px; }
-    .env-transitions li { display: flex; align-items: baseline; gap: 9px; padding: 5px 8px; border-radius: 8px; background: var(--panel-2); }
-    .env-transitions .net-change { color: #334155; }
+    .env h2 { margin: 0 0 10px; font-size: 13px; }
+    .env-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+    .env-card { min-width: 0; padding: 10px 11px; border: 1px solid var(--line-soft); border-radius: var(--r-md); background: var(--panel-2); }
+    .env-card-title { display: flex; align-items: center; gap: 6px; color: var(--muted-2); font-size: 10.5px; font-weight: 600; letter-spacing: 0.05em; margin-bottom: 4px; }
+    .env-main { font-size: 13.5px; font-weight: 650; line-height: 1.5; color: var(--ink); font-variant-numeric: tabular-nums; word-break: break-word; }
+    .env-sub { margin-top: 3px; color: var(--muted); font-size: 11.5px; line-height: 1.6; word-break: break-word; }
+    .env-transitions { display: flex; flex-direction: column; gap: 4px; margin: 8px 0 0; padding: 0; list-style: none; font-size: 11.5px; }
+    .env-transitions li { display: flex; align-items: baseline; gap: 9px; padding: 4px 8px; border-radius: var(--r-sm); background: var(--panel-2); }
+    .env-transitions .net-change { color: var(--ink-2); }
 
-    /* Nodes */
-    .node-table { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; box-shadow: var(--shadow); }
-    .node-scroll { max-height: min(76vh, 1200px); overflow: auto; overscroll-behavior: contain; scrollbar-color: #cbd5e1 transparent; }
-    .node-head, .node-line {
-      display: grid; grid-template-columns: 22px 54px minmax(0, 1fr) 70px 166px;
-      align-items: center; gap: 11px; padding: 10px 14px; border-bottom: 1px solid var(--border);
+    /* 节点区（对齐应用内步骤卡片） */
+    .node-table { background: transparent; border: 0; border-radius: 0; box-shadow: none; }
+    .node-scroll { display: flex; flex-direction: column; gap: 6px; max-height: min(78vh, 1400px); overflow: auto; overscroll-behavior: contain; padding: 2px 2px 4px; scrollbar-color: var(--line-strong) transparent; }
+    .node-head { display: none; }
+    .node-item {
+      flex: none; position: relative; overflow: hidden; border: 1px solid var(--line-soft);
+      border-radius: var(--r-sm); background: var(--panel); box-shadow: var(--shadow-1);
     }
-    .node-head {
-      position: sticky; top: 0; z-index: 3; background: #f8fafc;
-      color: var(--muted); font-size: 11px; font-weight: 650; letter-spacing: .02em;
-      border-bottom-color: var(--border-strong);
-    }
-    .node-head .c-time { align-items: flex-end; }
-    .node-item { border-bottom: 1px solid var(--border); }
-    .node-item:last-child, .node-line:last-child { border-bottom: 0; }
-    .node-item > summary { list-style: none; }
+    .node-item > summary { list-style: none; cursor: pointer; }
     .node-item > summary::-webkit-details-marker { display: none; }
-    .node-item > summary.node-line { cursor: pointer; transition: background .12s ease; }
-    .node-line { transition: background .12s ease; }
-    .node-line:hover { background: #f8fbff; }
-    .node-line.row-failed { background: #fff8f8; box-shadow: inset 3px 0 0 var(--failed); }
-    .node-line.row-error { background: #fffaf2; box-shadow: inset 3px 0 0 var(--error); }
-    .node-line.row-passed { box-shadow: inset 3px 0 0 transparent; }
-    .node-line.row-skipped { box-shadow: inset 3px 0 0 #cbd5e1; }
-    .node-line.row-failed:hover, .node-line.row-error:hover { background: #fff4f4; }
+    .node-line {
+      display: grid; grid-template-columns: 16px 46px minmax(0, 1fr) 54px 168px;
+      align-items: center; gap: 9px; padding: 8px 10px 8px 11px;
+      border: 0; background: transparent; transition: background .12s ease;
+    }
+    .node-item > summary.node-line:hover { background: var(--panel-2); }
+    .node-line.row-failed { box-shadow: inset 3px 0 0 var(--fail); }
+    .node-line.row-error { box-shadow: inset 3px 0 0 var(--warn); background: #fffaf2; }
+    .node-line.row-passed { box-shadow: inset 3px 0 0 var(--pass); }
+    .node-line.row-skipped { box-shadow: inset 3px 0 0 var(--warn); }
     .c-toggle { color: var(--muted-2); font-size: 11px; text-align: center; transition: transform .15s ease; }
     .node-item[open] .c-toggle { transform: rotate(90deg); color: var(--accent); }
     .c-idx { color: var(--muted-2); font-variant-numeric: tabular-nums; text-align: right; font-size: 11px; font-family: var(--mono); }
     .c-name { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-    .name-main { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-weight: 650; line-height: 1.4; color: #111827; }
+    .name-main { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-weight: 650; line-height: 1.4; color: var(--ink); }
     .node-name { min-width: 0; word-break: break-word; }
     .branch { color: var(--muted-2); }
     .chip {
-      display: inline-block; margin-left: 2px; padding: 0 6px; border-radius: 5px;
-      background: var(--accent-soft); color: #1d4ed8; font-size: 10.5px; font-weight: 500;
+      display: inline-block; margin-left: 2px; padding: 0 6px; border-radius: var(--r-xs);
+      background: var(--accent-soft); color: var(--accent); font-size: 10.5px; font-weight: 500;
     }
     .name-meta { display: flex; align-items: center; gap: 4px 6px; flex-wrap: wrap; color: var(--muted); font-size: 11px; }
-    .name-meta code { background: var(--panel-3); color: #475569; }
+    .name-meta code { background: var(--panel-3); color: var(--ink-2); }
     .name-meta .meta-sep { color: var(--muted-2); }
     .node-type { color: var(--muted); }
     .ev {
-      display: inline-flex; align-items: center; padding: 0 6px; border-radius: 999px;
-      background: var(--panel-3); color: var(--muted); font-size: 10.5px; line-height: 1.7;
-      white-space: nowrap;
+      display: inline-flex; align-items: center; padding: 0 6px; border-radius: 99px;
+      background: var(--panel-3); color: var(--muted); font-size: 10.5px; line-height: 1.7; white-space: nowrap;
     }
     .ev.ev-log { background: #eef2ff; color: #4338ca; }
     .ev.ev-net { background: #ecfeff; color: #0e7490; }
-    .ev.ev-state { background: #ecfdf5; color: #047857; }
+    .ev.ev-state { background: var(--pass-soft); color: var(--pass); }
     .ev.ev-event { background: #f5f3ff; color: #6d28d9; }
-    .ev.ev-shot { background: #fff7ed; color: #c2410c; }
-    .name-meta .retry { padding: 0 6px; border-radius: 999px; background: var(--error-soft); color: var(--error); font-weight: 600; }
-    .ev.handled { background: var(--partial-soft); color: #92400e; }
+    .ev.ev-shot { background: var(--warn-soft); color: var(--warn); }
+    .name-meta .retry { padding: 0 6px; border-radius: 99px; background: var(--warn-soft); color: var(--warn); font-weight: 600; }
+    .ev.handled { background: var(--warn-soft); color: var(--warn); }
     .c-name .error-text {
-      display: inline-block; max-width: 100%; padding: 1px 7px; border-radius: 5px;
+      display: inline-block; max-width: 100%; padding: 1px 7px; border-radius: var(--r-xs);
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px;
-      background: var(--failed-soft); color: var(--failed);
+      background: var(--fail-soft); color: var(--fail);
     }
+    .tl-step-bar { display: flex; gap: 1px; width: 100%; height: 4px; overflow: hidden; border-radius: 2px; background: var(--panel-3); }
+    .tl-step-bar > i { display: block; height: 100%; min-width: 2px; }
+    .tl-step-bar > i.seg-before { background: var(--muted); opacity: 0.25; }
+    .tl-step-bar > i.seg-after { background: var(--muted); opacity: 0.55; }
+    .tl-step-bar > i.seg-exec { background: var(--accent); }
+    .tl-step-bar > i.seg-exec.s-passed { background: var(--pass); }
+    .tl-step-bar > i.seg-exec.s-failed, .tl-step-bar > i.seg-exec.s-error { background: var(--fail); }
+    .tl-step-bar > i.seg-exec.s-skipped { background: var(--warn); }
     .c-status { white-space: nowrap; }
-    .c-time { display: flex; flex-direction: column; align-items: flex-end; gap: 1px; font-variant-numeric: tabular-nums; text-align: right; }
-    .c-time b { font-weight: 650; font-size: 12px; color: #1e293b; }
-    .c-time span { color: var(--muted-2); font-size: 10.5px; white-space: nowrap; }
+    .status {
+      display: inline-flex; align-items: center; justify-content: center; height: 18px; padding: 0 6px;
+      border-radius: var(--r-xs); font-weight: 550; font-size: 10.5px; white-space: nowrap;
+      color: var(--muted); background: var(--panel-3);
+    }
+    .status.passed { color: var(--pass); background: var(--pass-soft); }
+    .status.failed { color: var(--fail); background: var(--fail-soft); }
+    .status.error { color: var(--warn); background: var(--warn-soft); }
+    .status.skipped { color: var(--warn); background: var(--warn-soft); }
+    .status.partial { color: var(--warn); background: var(--warn-soft); }
+    .c-time { display: flex; flex-direction: column; align-items: flex-end; gap: 1px; font-variant-numeric: tabular-nums; text-align: right; min-width: 0; }
+    .c-time b { font-weight: 650; font-size: 12px; color: var(--ink); }
+    .c-time span { color: var(--muted-2); font-size: 10px; white-space: nowrap; }
 
-    /* Node body */
+    /* 节点展开块 */
     .node-body {
-      padding: 5px 16px 16px 81px; border-top: 1px solid var(--border);
-      background: linear-gradient(180deg, #fbfdff 0%, #ffffff 48px);
+      padding: 4px 14px 14px 62px; border-top: 1px solid var(--line-soft);
+      background: var(--panel-2);
     }
-    .error-panel {
-      margin-top: 12px; padding: 10px 12px; border: 1px solid #fecaca;
-      border-left: 4px solid var(--failed); border-radius: 10px; background: #fff8f8;
-    }
-    .error-panel-title { margin-bottom: 3px; color: var(--failed); font-size: 11px; font-weight: 650; letter-spacing: .03em; }
-    .error-panel-message { color: #991b1b; font-size: 12px; font-weight: 500; word-break: break-word; }
+    .error-panel { margin-top: 10px; padding: 10px 12px; border: 1px solid rgba(200, 43, 43, 0.25); border-left: 3px solid var(--fail); border-radius: var(--r-md); background: #fff8f8; }
+    .error-panel-title { margin-bottom: 3px; color: var(--fail); font-size: 11px; font-weight: 650; letter-spacing: 0.03em; }
+    .error-panel-message { color: var(--fail); font-size: 12px; font-weight: 500; word-break: break-word; }
     .error-detail {
-      margin: 8px 0 0; padding: 9px 10px; max-height: 220px; overflow: auto;
-      border-radius: 8px; background: #fff; color: #7f1d1d; border: 1px solid #fee2e2;
+      margin: 8px 0 0; padding: 9px 10px; max-height: 220px; overflow: auto; border-radius: var(--r-md);
+      background: var(--panel); color: #7f1d1d; border: 1px solid rgba(200, 43, 43, 0.2);
       font-family: var(--mono); font-size: 10.5px; line-height: 1.6; white-space: pre-wrap; word-break: break-word;
     }
-    .block {
-      margin-top: 12px; padding: 10px 12px 11px; background: var(--panel);
-      border: 1px solid var(--border); border-radius: 12px;
-      box-shadow: 0 1px 2px rgba(15, 23, 42, .025);
-    }
-    .block-head {
-      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-      margin-bottom: 8px; color: var(--muted); font-size: 11.5px;
-    }
-    .block-title { font-weight: 600; color: #475569; }
+    .block { margin-top: 10px; padding: 10px 12px 11px; background: var(--panel); border: 1px solid var(--line-soft); border-radius: var(--r-md); }
+    .block-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; color: var(--muted); font-size: 11.5px; }
+    .block-title { font-weight: 600; color: var(--ink-2); }
     .block-actions { display: inline-flex; align-items: center; gap: 8px; }
     .file-link {
       display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px;
-      background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px;
-      font-size: 11px; color: #1d4ed8; line-height: 1.5;
+      background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--r-sm);
+      font-size: 11px; color: var(--accent); line-height: 1.5;
     }
-    .file-link:hover { background: var(--accent-soft); border-color: #bfdbfe; text-decoration: none; }
-    .table-scroll {
-      max-height: 280px; overflow: auto; border: 1px solid var(--border);
-      border-radius: 10px; background: var(--panel); scrollbar-color: #cbd5e1 transparent;
-    }
+    .file-link:hover { background: var(--accent-soft); border-color: var(--accent-line); text-decoration: none; }
+    .table-scroll { max-height: 280px; overflow: auto; border: 1px solid var(--line-soft); border-radius: var(--r-md); background: var(--panel); scrollbar-color: var(--line-strong) transparent; }
     table { width: 100%; border-collapse: collapse; background: var(--panel); }
-    th, td { padding: 7px 10px; text-align: left; border-bottom: 1px solid #edf1f7; vertical-align: top; }
-    th {
-      position: sticky; top: 0; z-index: 1; color: var(--muted); font-weight: 600;
-      font-size: 10.5px; letter-spacing: .02em; background: #f8fafc; border-bottom-color: var(--border);
-    }
-    td { color: #334155; }
+    th, td { padding: 7px 10px; text-align: left; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+    th { position: sticky; top: 0; z-index: 1; color: var(--muted); font-weight: 600; font-size: 10.5px; letter-spacing: 0.02em; background: var(--panel-2); border-bottom-color: var(--line); }
+    td { color: var(--ink-2); }
     tr:last-child td { border-bottom: none; }
     .table-scroll table { border: 0; border-radius: 0; }
-    tbody tr:hover td { background: #fafcff; }
+    tbody tr:hover td { background: var(--panel-2); }
     .compact th, .compact td { padding: 6px 9px; font-size: 11.5px; }
     .compact td.num, .compact th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
     .device-table td:nth-child(2) { font-variant-numeric: tabular-nums; }
-    .trigger-fail { color: var(--failed); font-weight: 650; }
+    .trigger-fail { color: var(--fail); font-weight: 650; }
     tr.fail-row td { background: #fff7f7; }
     tr.fail-row:hover td { background: #fff4f4; }
-    tr.fail-row td:first-child { border-left: 3px solid var(--failed); padding-left: 8px; }
-    .status-code {
-      display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px;
-      font-weight: 600; font-size: 10.5px; white-space: nowrap;
-    }
-    .status-code.ok { color: var(--passed); background: var(--passed-soft); }
-    .status-code.bad { color: var(--failed); background: var(--failed-soft); }
+    tr.fail-row td:first-child { border-left: 3px solid var(--fail); padding-left: 8px; }
+    .status-code { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 99px; font-weight: 600; font-size: 10.5px; white-space: nowrap; }
+    .status-code.ok { color: var(--pass); background: var(--pass-soft); }
+    .status-code.bad { color: var(--fail); background: var(--fail-soft); }
     .logcat {
       max-height: 280px; overflow: auto; margin: 0; padding: 10px 12px;
-      background: #0b1220; color: #dbeafe; border: 1px solid #1e293b; border-radius: 10px;
-      font-family: var(--mono); font-size: 11px; line-height: 1.65;
-      white-space: pre-wrap; word-break: break-word; tab-size: 2;
+      background: #0b1220; color: #dbeafe; border: 1px solid #1e293b; border-radius: var(--r-md);
+      font-family: var(--mono); font-size: 11px; line-height: 1.65; white-space: pre-wrap; word-break: break-word; tab-size: 2;
       scrollbar-color: #475569 transparent;
     }
     .events { list-style: none; display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; font-size: 11.5px; }
-    .events li { display: flex; align-items: baseline; gap: 8px; padding: 5px 8px; border-radius: 8px; background: var(--panel-2); }
+    .events li { display: flex; align-items: baseline; gap: 8px; padding: 5px 8px; border-radius: var(--r-sm); background: var(--panel-2); }
     .event-ts { flex: none; color: var(--muted-2); font-family: var(--mono); font-size: 10px; }
-    .shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; margin-top: 12px; }
-    .shot { margin: 0; padding: 8px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 1px 2px rgba(15, 23, 42, .03); }
-    .shot img { display: block; width: 100%; height: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-2); }
+    .shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; margin-top: 10px; }
+    .shot { margin: 0; padding: 8px; background: var(--panel); border: 1px solid var(--line-soft); border-radius: var(--r-md); }
+    .shot img { display: block; width: 100%; height: auto; border: 1px solid var(--line-soft); border-radius: var(--r-sm); background: var(--panel-2); }
     .shot .caption { margin-top: 6px; color: var(--muted); font-size: 10.5px; line-height: 1.5; word-break: break-word; }
     .evidence-links { display: flex; gap: 7px; flex-wrap: wrap; font-size: 11.5px; }
     .evidence-links .file-link { font-size: 11px; }
     .timeline .content { white-space: pre-wrap; word-break: break-word; font-size: 11.5px; }
     .timeline td:first-child { font-family: var(--mono); font-size: 10.5px; color: var(--muted); white-space: nowrap; }
     .timeline td:nth-child(2) { white-space: nowrap; }
-    .aux-box { margin-top: 2px; padding: 0 12px 10px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; }
+    .aux-box { margin-top: 2px; padding: 0 12px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-md); }
     .aux-box > summary { cursor: pointer; padding: 10px 0 8px; color: var(--accent); }
     .aux-box[open] > summary { padding-bottom: 8px; }
     .aux-box .table-scroll { margin-top: 0; }
     details > summary { outline: none; }
 
-    /* Files / footer */
-    footer { margin-top: 30px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 12px; background: rgba(255, 255, 255, .65); color: var(--muted); font-size: 11.5px; line-height: 1.7; }
+    /* 文件 / 页脚 */
+    footer { margin-top: 6px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--panel); color: var(--muted); font-size: 11.5px; line-height: 1.7; }
     footer .files { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 0 0 8px; }
-    footer .files strong { margin-right: 3px; color: #475569; }
-    footer .files a { padding: 2px 8px; background: var(--panel); border: 1px solid var(--border); border-radius: 7px; font-size: 11px; }
-    footer .files a:hover { background: var(--accent-soft); border-color: #bfdbfe; text-decoration: none; }
+    footer .files strong { margin-right: 3px; color: var(--ink-2); }
+    footer .files a { padding: 2px 8px; background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--r-sm); font-size: 11px; }
+    footer .files a:hover { background: var(--accent-soft); border-color: var(--accent-line); text-decoration: none; }
     .footer-note { color: var(--muted-2); font-size: 10.5px; }
-    .video-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 0; padding: 0; list-style: none; }
-    .video-list li { padding: 4px 9px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; font-size: 11.5px; }
+    .video-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 0; padding: 0; list-style: none; }
+    .video-list li { padding: 4px 9px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-sm); font-size: 11.5px; }
 
-    @media (max-width: 820px) {
-      body { padding: 18px 14px 34px; }
-      .head { padding: 18px 16px; border-radius: 14px; }
-      .node-head, .node-line { grid-template-columns: 18px 46px minmax(0, 1fr) 64px 132px; gap: 8px; padding: 9px 10px; }
-      .c-time span { font-size: 10px; }
-      .node-body { padding-left: 20px; padding-right: 10px; }
-      .env { padding: 13px 12px; }
-      .env-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    @media (max-width: 1100px) {
+      .tl-summary { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .node-line { grid-template-columns: 16px 40px minmax(0, 1fr) 50px 136px; gap: 8px; }
     }
-    @media (max-width: 560px) {
-      .node-head .c-time, .node-line .c-time { display: none; }
-      .node-head, .node-line { grid-template-columns: 18px 42px minmax(0, 1fr) 66px; }
-      .meta { gap: 5px 12px; }
-      .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-      .kpi { padding: 7px 9px; }
-      .kpi strong { font-size: 15px; }
-      .env-grid { grid-template-columns: 1fr; }
+    @media (max-width: 820px) {
+      body { padding: 16px 12px 30px; }
+      .node-body { padding-left: 18px; padding-right: 10px; }
+      .env { padding: 12px 11px; }
+    }
+    @media (max-width: 640px) {
+      .tl-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .node-line { grid-template-columns: 14px 36px minmax(0, 1fr) 48px; }
+      .node-line .c-time { display: none; }
       .block { padding: 9px 9px 10px; }
       .block-head { align-items: flex-start; }
     }
     @media print {
-      body { max-width: none; padding: 0; background: #fff; }
-      .head { box-shadow: none; }
-      .env, .node-table, .block, .shot, footer { box-shadow: none; }
+      body { padding: 0; background: #fff; }
+      .card, .env, .node-item, .shot, footer { box-shadow: none; }
       .node-scroll, .table-scroll, .logcat, .error-detail { max-height: none; overflow: visible; }
-      .node-head { position: static; }
       .node-line, .block, .shot, tr { break-inside: avoid; }
     }
   </style>
@@ -365,435 +354,442 @@
     {% if step['screenshots'] %}<span class="ev ev-shot">截图 {{ step['screenshots'] | length }}</span>{% endif %}
     {% if step['evidence'] %}<span class="ev">证据 {{ step['evidence'] | length }}</span>{% endif %}
   </span>
+  {% if step['has_timing'] %}
+  <span class="tl-step-bar" aria-hidden="true">
+    {% if step['before_wait_ms'] and step['before_wait_ms'] > 0 %}<i class="seg-before" style="flex: {{ step['before_wait_ms'] }} 1 0"></i>{% endif %}
+    <i class="seg-exec s-{{ step['status'] }}" style="flex: {{ step['exec_ms'] if step['exec_ms'] and step['exec_ms'] > 0 else 1 }} 1 0"></i>
+    {% if step['after_wait_ms'] and step['after_wait_ms'] > 0 %}<i class="seg-after" style="flex: {{ step['after_wait_ms'] }} 1 0"></i>{% endif %}
+  </span>
+  {% endif %}
   {% if step['error'] %}<span class="error-text" title="{{ step['error'] }}">{{ step['error'] }}</span>{% endif %}
 </span>
 <span class="c-status"><span class="status {{ step['status'] }}">{{ step['status_label'] }}</span></span>
-<span class="c-time"><b>{{ step['duration_text'] }}</b><span>{{ step['time_window'] }}</span></span>
+<span class="c-time"><b>{{ step['duration_text'] }}</b><span>{{ step['time_window_ms'] }}</span></span>
 {%- endmacro %}
 
-  <header class="head">
-    <div class="title-row">
-      <div class="title-block">
-        <div class="eyebrow">AutoTest · 运行报告</div>
-        <h1>{{ run['script_name'] or ('运行 #' ~ run['id']) }}</h1>
+  <div class="page">
+    <header class="page-head">
+      <div class="page-head-main">
+        <div class="page-title">
+          <h1>运行 #{{ run['id'] }} · 运行报告</h1>
+          <span class="tag {{ run_status_tone }}"><span class="tag-dot"></span>{{ run_status_label }}</span>
+        </div>
+        <div class="run-meta">
+          <strong>{{ run['script_name'] or ('运行 #' ~ run['id']) }}</strong>
+          <span>设备 <code>{{ run['device_serial'] or '-' }}</code></span>
+          <span>{{ run['started_at_local'] }} → {{ run['ended_at_local'] }}</span>
+          <span>耗时 {{ run_duration_text }}</span>
+        </div>
       </div>
-      <span class="badge {{ run['status'] }}">{{ run_status_label }}</span>
-    </div>
-    <div class="meta">
-      <span class="meta-item"><span class="meta-key">运行</span><code>#{{ run['id'] }}</code></span>
-      <span class="meta-item"><span class="meta-key">设备</span><code>{{ run['device_serial'] or '-' }}</code></span>
-      <span class="meta-item"><span class="meta-key">开始</span>{{ run['started_at_local'] }}</span>
-      <span class="meta-item"><span class="meta-key">结束</span>{{ run['ended_at_local'] }}</span>
-      <span class="meta-item"><span class="meta-key">耗时</span>{{ run_duration_text }}</span>
-    </div>
-    <div class="kpis">
-      <span class="kpi passed"><span>通过</span><strong>{{ summary['passed_steps'] }}</strong></span>
-      <span class="kpi failed"><span>失败</span><strong>{{ summary['failed_steps'] }}</strong></span>
-      {% if summary['handled_failed_steps'] %}<span class="kpi handled"><span>已忽略</span><strong>{{ summary['handled_failed_steps'] }}</strong></span>{% endif %}
-      <span class="kpi error"><span>错误</span><strong>{{ summary['error_steps'] }}</strong></span>
-      <span class="kpi skipped"><span>跳过</span><strong>{{ summary['skipped_steps'] }}</strong></span>
-      <span class="kpi"><span>总节点</span><strong>{{ summary['total_steps'] }}</strong></span>
-    </div>
-  </header>
+    </header>
 
-  {% if run['status'] == 'partial' %}
-  <div class="alert alert-warning"><strong>部分通过：</strong>{{ run['error'] or '失败节点已按失败策略继续执行，运行完成；失败节点仍以红色标记。' }}</div>
-  {% elif run['error'] %}
-  <div class="alert"><strong>运行错误：</strong>{{ run['error'] }}</div>
-  {% endif %}
-
-  {% if environment or memory_curve or fps_curve %}
-  {% set env_storage = (environment or {}).get('storage') or {} %}
-  {% set env_network = (environment or {}).get('network') or {} %}
-  {% set env_app = (environment or {}).get('app') or {} %}
-  {% set env_battery = (environment or {}).get('battery') or {} %}
-  {% set env_device = (environment or {}).get('device') %}
-  <section class="env">
-    <h2>运行环境 <span class="hint">设备状态为采样值，间隔 {{ (environment or {}).get('interval_s', 0) }} 秒；失败节点展示失败时刻快照。</span></h2>
-    <div class="env-grid">
-      <div class="env-card">
-        <div class="env-card-title">设备</div>
-        {% if env_device %}
-        <div class="env-main">{{ env_device['model'] or '未知型号' }}</div>
-        <div class="env-sub">Android {{ env_device['android'] or '—' }}{% if env_device['sdk'] is not none %} · SDK {{ env_device['sdk'] }}{% endif %}</div>
-        {% else %}
-        <div class="env-main">—</div>
-        <div class="env-sub">未采集到设备型号</div>
-        {% endif %}
-        {% if env_storage['samples'] %}
-        <div class="env-sub">存储剩余 {{ env_storage['start_free_kb'] | kb }}{% if env_storage['total_kb'] is not none %} / {{ env_storage['total_kb'] | kb }}{% endif %}（基础信息）</div>
-        {% endif %}
-      </div>
-      <div class="env-card">
-        <div class="env-card-title">应用性能（前台应用）</div>
-        {% if env_app['samples'] %}
-        <div class="env-main">{{ env_app['package'] or '未知应用' }}{% if env_app['pss_kb'] is not none %} · {{ env_app['pss_kb'] | kb }}{% endif %}</div>
-        <div class="env-sub">{% if env_app['fps'] is not none %}当前帧率 {{ '%.1f' | format(env_app['fps']) }} fps{% else %}当前帧率 —{% endif %}{% if env_app['rss_kb'] is not none %} · RSS {{ env_app['rss_kb'] | kb }}{% endif %}</div>
-        <div class="env-sub">{% if env_app['pss_max_kb'] is not none %}峰值 PSS {{ env_app['pss_max_kb'] | kb }}{% endif %}{% if env_app['fps_avg'] is not none %} · 平均 {{ '%.1f' | format(env_app['fps_avg']) }} fps{% endif %}{% if env_app['janky_pct'] is not none %} · 卡顿 {{ env_app['janky_pct'] }}%{% endif %}</div>
-        {% else %}
-        <div class="env-main">—</div>
-        <div class="env-sub">未采集到应用内存/帧率（ROM 可能限制 gfxinfo）</div>
-        {% endif %}
-      </div>
-      <div class="env-card">
-        <div class="env-card-title">网络</div>
-        <div class="env-main">{{ env_network['start_type'] | netlabel }} → {{ env_network['end_type'] | netlabel }}</div>
-        <div class="env-sub">切换 {{ env_network['transitions'] | length }} 次{% if env_network['airplane_ever'] %} · 检测到飞行模式{% endif %}{% if env_network['disconnected_samples'] %} · 断网样本 {{ env_network['disconnected_samples'] }} 条{% endif %}</div>
-      </div>
-      <div class="env-card">
-        <div class="env-card-title">电池</div>
-        {% if env_battery['samples'] %}
-        <div class="env-main">{{ env_battery['start_level'] }}% → {{ env_battery['end_level'] }}%{% if env_battery['charging'] %} · 充电中{% endif %}</div>
-        <div class="env-sub">最低 {{ env_battery['min_level'] }}%{% if env_battery['min_at'] %}（{{ env_battery['min_at'] | clock }}）{% endif %}{% if env_battery.get('max_temp_c') is not none %} · 最高温度 {{ '%.1f' | format(env_battery['max_temp_c']) }}℃{% endif %}</div>
-        {% else %}
-        <div class="env-main">—</div>
-        <div class="env-sub">未采集到电量数据</div>
-        {% endif %}
-      </div>
-      <div class="env-card">
-        <div class="env-card-title">采样</div>
-        <div class="env-main">{{ (environment or {}).get('samples', 0) }} 次 · 间隔 {{ (environment or {}).get('interval_s', 0) }} 秒</div>
-        <div class="env-sub">{% if (environment or {}).get('started_at') %}{{ (environment or {}).get('started_at') | clock }}{% endif %}{% if (environment or {}).get('ended_at') %} → {{ (environment or {}).get('ended_at') | clock }}{% endif %}</div>
-      </div>
-    </div>
-    {% if memory_curve %}
-    <div class="env-card env-wide">
-      <div class="env-card-title">应用内存曲线 <span class="hint">PSS / RSS 来自设备状态采样；缺失不连线</span></div>
-      <svg viewBox="0 0 420 92" class="env-curve" role="img" aria-label="应用内存 PSS 与 RSS 曲线">
-        <line x1="8" y1="12" x2="412" y2="12" stroke="#edf2f7" stroke-width="1" />
-        <line x1="8" y1="44" x2="412" y2="44" stroke="#edf2f7" stroke-width="1" />
-        <line x1="8" y1="76" x2="412" y2="76" stroke="#dbe4ef" stroke-width="1" />
-        <text x="8" y="10" fill="#94a3b8" font-size="9">{{ memory_curve['y_max'] | kb }}</text>
-        {% for seg in memory_curve['pss'] %}
-        {% if seg | length > 1 %}
-        <polyline fill="none" stroke="#0a8f5c" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" points="{% for point in seg %}{{ point['x'] }},{{ point['y'] }}{% if not loop.last %} {% endif %}{% endfor %}" />
-        {% else %}
-        <circle cx="{{ seg[0]['x'] }}" cy="{{ seg[0]['y'] }}" r="2" fill="#0a8f5c" />
-        {% endif %}
-        {% endfor %}
-        {% for seg in memory_curve['rss'] %}
-        {% if seg | length > 1 %}
-        <polyline fill="none" stroke="#a16207" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" points="{% for point in seg %}{{ point['x'] }},{{ point['y'] }}{% if not loop.last %} {% endif %}{% endfor %}" />
-        {% else %}
-        <circle cx="{{ seg[0]['x'] }}" cy="{{ seg[0]['y'] }}" r="2" fill="#a16207" />
-        {% endif %}
-        {% endfor %}
-      </svg>
-      <div class="curve-meta">
-        <span>{{ memory_curve['start'] }}</span>
-        <span><span style="color:#0a8f5c">━</span> PSS　<span style="color:#a16207">━</span> RSS</span>
-        <span>{{ memory_curve['end'] }}</span>
-      </div>
-    </div>
+    {% if run['status'] == 'partial' %}
+    <div class="alert alert-warning"><strong>部分通过：</strong>{{ run['error'] or '失败节点已按失败策略继续执行，运行完成；失败节点仍以红色标记。' }}</div>
+    {% elif run['error'] %}
+    <div class="alert"><strong>运行错误：</strong>{{ run['error'] }}</div>
     {% endif %}
-    {% if fps_curve %}
-    <div class="env-card env-wide">
-      <div class="env-card-title">帧率曲线 <span class="hint">应用渲染与镜像输出独立采样，缺口不连线；交互式分析见运行报表</span></div>
-      <svg viewBox="0 0 420 92" class="env-curve" role="img" aria-label="应用帧率与镜像输出帧率曲线">
-        <line x1="8" y1="12" x2="412" y2="12" stroke="#edf2f7" stroke-width="1" />
-        <line x1="8" y1="44" x2="412" y2="44" stroke="#edf2f7" stroke-width="1" />
-        <line x1="8" y1="76" x2="412" y2="76" stroke="#dbe4ef" stroke-width="1" />
-        <text x="8" y="10" fill="#94a3b8" font-size="9">{{ fps_curve['y_max'] }} fps</text>
-        {% for seg in fps_curve['app_fps'] %}
-        {% if seg | length > 1 %}
-        <polyline fill="none" stroke="#6a56e0" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" points="{% for point in seg %}{{ point['x'] }},{{ point['y'] }}{% if not loop.last %} {% endif %}{% endfor %}" />
-        {% else %}
-        <circle cx="{{ seg[0]['x'] }}" cy="{{ seg[0]['y'] }}" r="2" fill="#6a56e0" />
-        {% endif %}
-        {% endfor %}
-        {% for seg in fps_curve['mirror_fps'] %}
-        {% if seg | length > 1 %}
-        <polyline fill="none" stroke="#0b6bcb" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" points="{% for point in seg %}{{ point['x'] }},{{ point['y'] }}{% if not loop.last %} {% endif %}{% endfor %}" />
-        {% else %}
-        <circle cx="{{ seg[0]['x'] }}" cy="{{ seg[0]['y'] }}" r="2" fill="#0b6bcb" />
-        {% endif %}
-        {% endfor %}
-      </svg>
-      <div class="curve-meta">
-        <span>{{ fps_curve['start'] }}</span>
-        <span><span style="color:#6a56e0">━</span> 应用渲染　<span style="color:#0b6bcb">━</span> 镜像输出</span>
-        <span>{{ fps_curve['end'] }}</span>
+
+    <div class="tl-summary" role="list" aria-label="运行摘要">
+      {% for card in cards %}
+      <div class="tl-kpi" role="listitem">
+        <span class="tl-kpi-label">{% if card['swatch'] %}<i class="tl-swatch {{ card['swatch'] }}"></i>{% endif %}{{ card['label'] }}</span>
+        <strong class="tl-kpi-value">{{ card['value'] }}</strong>
+        <span class="tl-kpi-hint">{{ card['hint'] }}</span>
       </div>
+      {% endfor %}
     </div>
-    {% endif %}
-    {% if env_network['transitions'] %}
-    <div class="env-card env-wide">
-      <div class="env-card-title">网络切换（{{ env_network['transitions'] | length }} 次）</div>
-      <ul class="env-transitions">
-        {% for item in network_transitions %}
-        <li><span class="event-ts">{{ item['ts'] | clock }}</span><span class="net-change">{{ item['from'] | netlabel }} → {{ item['to'] | netlabel }}</span></li>
-        {% endfor %}
-      </ul>
-      {% if env_network['transitions'] | length > network_transitions | length %}
-      <div class="env-sub">另有 {{ env_network['transitions'] | length - network_transitions | length }} 次见 steps.json</div>
-      {% endif %}
-    </div>
-    {% endif %}
-  </section>
-  {% endif %}
 
-  <h2>节点 <span class="hint">共 {{ summary['total_steps'] }} 个</span></h2>
-  <p class="hint">
-    点击带 ▸ 的节点展开日志/请求/设备状态/操作/截图/失败现场；失败节点默认展开。表头固定、列表内滚动，日志和请求按节点时间窗归类后只在这里出现一次，完整文件在 zip 内。{% if environment %}设备状态为采样值，间隔 {{ environment['interval_s'] }} 秒，失败节点展示失败时刻快照。{% endif %}
-  </p>
-  {% if network_domain_mode %}
-  <p class="hint">本次是域名模式记录：请求记录 host / port / scheme 与连接结果/耗时，不解密 TLS，因此没有方法、接口和 HTTP 状态。</p>
-  {% endif %}
-  {% if steps %}
-  <div class="node-table">
-    <div class="node-scroll">
-      <div class="node-head">
-        <span></span><span class="c-idx">#</span><span>节点</span><span class="c-status">状态</span><span class="c-time">耗时 / 时间窗</span>
+    {% if chart %}
+    <section class="card tl-chart-card">
+      <div class="card-head">
+        <h2>运行指标与节点</h2>
+        <span class="hint">色带与泳道 = 节点起止窗口 · 缺口不连线 · 交互式分析见运行报表</span>
       </div>
-      {% for step in steps %}
-        {% if step['has_detail'] %}
-        <details class="node-item" id="node-{{ step['row_no'] }}" {% if step['status'] in ['failed', 'error'] %}open{% endif %}>
-          <summary class="node-line row-{{ step['status'] }}">{{ node_line(step) }}</summary>
-          <div class="node-body">
-            {% if step['error'] and step['status'] in ['failed', 'error'] %}
-            <div class="error-panel">
-              <div class="error-panel-title">错误信息</div>
-              <div class="error-panel-message">{{ step['error'] }}</div>
-              {% if step['error_detail'] %}<pre class="error-detail">{{ step['error_detail'] }}</pre>{% endif %}
-            </div>
-            {% endif %}
-
-            {% if step['device_states'] %}
-            <div class="block">
-              <div class="block-head">
-                <span class="block-title">设备状态（本节点内变化，共 {{ step['device_state_count'] }} 条{% if step['device_states'] | length < step['device_state_count'] %}，显示 {{ step['device_states'] | length }} 条{% endif %}）</span>
-                {% if run_device_state_file %}<span class="block-actions"><a class="file-link" href="{{ run_device_state_file }}">完整设备状态</a></span>{% endif %}
-              </div>
-              <div class="table-scroll">
-                <table class="compact device-table">
-                  <thead>
-                    <tr>
-                      <th style="width:84px">时间</th>
-                      <th>存储剩余</th>
-                      <th style="width:120px">网络</th>
-                      <th style="width:88px">内存</th>
-                      <th style="width:78px">帧率</th>
-                      <th style="width:98px">电量</th>
-                      <th style="width:84px">触发</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {% for item in step['device_states'] %}
-                    <tr class="{{ 'fail-row' if item['is_failure'] else '' }}">
-                      <td>{{ item['ts_short'] }}</td>
-                      <td>{{ item['free_text'] }}</td>
-                      <td>{{ item['network_label'] }}</td>
-                      <td>{{ item['memory_text'] }}</td>
-                      <td>{{ item['fps_text'] }}</td>
-                      <td>{{ item['battery_text'] }}</td>
-                      <td>{% if item['is_failure'] %}<span class="trigger-fail">{{ item['trigger_label'] }}</span>{% else %}{{ item['trigger_label'] }}{% endif %}</td>
-                    </tr>
-                    {% endfor %}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-            {% endif %}
-
-            {% if step['timeline_network'] %}
-            <div class="block">
-              <div class="block-head">
-                <span class="block-title">请求（共 {{ step['timeline_network_count'] }} 条，显示末尾 {{ step['timeline_network'] | length }} 条）</span>
-                {% if run_network_file %}<span class="block-actions"><a class="file-link" href="{{ run_network_file }}">完整域名文件</a></span>{% endif %}
-              </div>
-              <div class="table-scroll">
-                <table class="compact">
-                  <thead>
-                    <tr>
-                      <th style="width:96px">时间</th>
-                      <th>域名</th>
-                      <th class="num" style="width:68px">端口</th>
-                      <th style="width:64px">协议</th>
-                      {% if network_http_meta %}
-                      <th style="width:64px">方法</th>
-                      <th>接口</th>
-                      <th style="width:64px">状态</th>
-                      {% endif %}
-                      {% if network_result_meta %}
-                      <th style="width:78px">结果</th>
-                      <th class="num" style="width:78px">耗时</th>
-                      {% endif %}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {% for record in step['timeline_network'] %}
-                    <tr>
-                      <td>{{ record['ts_short'] }}</td>
-                      <td>{{ record['host'] }}</td>
-                      <td class="num">{{ record['port'] }}</td>
-                      <td>{{ record['scheme'] }}</td>
-                      {% if network_http_meta %}
-                      <td>{{ record.get('method') or '—' }}</td>
-                      <td>{{ record.get('path') or '—' }}</td>
-                      <td>
-                        {% set code = record.get('status') %}
-                        {% if code is not none %}
-                        <span class="status-code {{ 'ok' if code < 400 else 'bad' }}">{{ code }}</span>
-                        {% else %}—{% endif %}
-                      </td>
-                      {% endif %}
-                      {% if network_result_meta %}
-                      {% set result = record.get('result') %}
-                      <td>
-                        {% if result == 'connected' %}<span class="status-code ok">已连接</span>
-                        {% elif result == 'failed' %}<span class="status-code bad">失败</span>
-                        {% elif result == 'timeout' %}<span class="status-code bad">超时</span>
-                        {% elif result %}{{ result }}
-                        {% else %}—{% endif %}
-                      </td>
-                      <td class="num">{% if record.get('duration_ms') is not none %}{{ record.get('duration_ms') }} ms{% else %}—{% endif %}</td>
-                      {% endif %}
-                    </tr>
-                    {% endfor %}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-            {% endif %}
-
-            {% if step['timeline_logcat'] %}
-            <div class="block">
-              <div class="block-head">
-                <span class="block-title">日志（共 {{ step['timeline_logcat_count'] }} 行，显示末尾 {{ step['timeline_logcat'] | length }} 行）</span>
-                {% if run_logcat_file %}<span class="block-actions"><a class="file-link" href="{{ run_logcat_file }}">完整 logcat</a></span>{% endif %}
-              </div>
-              <pre class="logcat">{% for item in step['timeline_logcat'] %}{{ item['ts_short'] }} {{ item['level'] }}/{{ item['tag'] }}: {{ item['text'] }}
-{% endfor %}</pre>
-            </div>
-            {% endif %}
-
-            {% if step['timeline_events'] %}
-            <div class="block">
-              <div class="block-head"><span class="block-title">操作事件（{{ step['timeline_events_count'] }}）</span></div>
-              <ul class="events">
-                {% for item in step['timeline_events'] %}
-                <li><span class="event-ts">{{ item['ts'] }}</span><span><code>{{ item['label'] }}</code> {{ item['text'] }}</span></li>
-                {% endfor %}
-              </ul>
-            </div>
-            {% endif %}
-
-            {% if step['screenshot_items'] %}
-            <div class="shots">
-              {% for shot in step['screenshot_items'] %}
-              <figure class="shot">
-                <a href="{{ shot['file'] }}"><img src="{{ shot['file'] }}" alt="截图：{{ shot['label'] }}" loading="lazy" /></a>
-                <figcaption class="caption">{{ shot['label'] }}</figcaption>
-              </figure>
-              {% endfor %}
-            </div>
-            {% endif %}
-
-            {% if step['evidence'] %}
-            <div class="block">
-              <div class="block-head"><span class="block-title">失败现场文件</span></div>
-              <div class="evidence-links">
-                {% for item in step['evidence'] %}
-                <a class="file-link" href="{{ item['file'] }}">{% if item['kind'] == 'logcat' %}日志{% elif item['kind'] == 'device_state' %}设备状态{% else %}域名{% endif %} · {{ item['name'] }}{% if item['kind'] == 'logcat' %}（{{ item['lines'] }} 行）{% elif item['kind'] == 'device_state' %}（{{ item['samples'] if item['samples'] is defined else item['records'] }} 条）{% else %}（{{ item['records'] }} 条）{% endif %}</a>
-                {% endfor %}
-              </div>
-              {% for item in step['evidence'] %}
-                {% if item['kind'] == 'logcat' and item['preview'] %}
-                <details style="margin-top:8px">
-                  <summary class="hint">日志末尾（{{ item['preview'] | length }} 行 / 共 {{ item['lines'] }} 行）</summary>
-                  <pre class="logcat" style="margin-top:6px">{% for line in item['preview'] %}{{ line }}
-{% endfor %}</pre>
-                </details>
-                {% elif item['kind'] == 'network' and item['preview'] %}
-                <details style="margin-top:8px">
-                  <summary class="hint">域名末尾（{{ item['preview'] | length }} 条 / 共 {{ item['records'] }} 条）</summary>
-                  <div class="table-scroll" style="margin-top:6px">
-                    <table class="compact">
-                      <thead><tr><th>时间</th><th>域名</th><th>端口</th><th>协议</th></tr></thead>
-                      <tbody>
-                        {% for record in item['preview'] %}
-                        <tr><td>{{ record['ts_short'] }}</td><td>{{ record['host'] }}</td><td>{{ record['port'] }}</td><td>{{ record['scheme'] }}</td></tr>
-                        {% endfor %}
-                      </tbody>
-                    </table>
-                  </div>
-                </details>
-                {% elif item['kind'] == 'device_state' and item['preview'] %}
-                <details style="margin-top:8px">
-                  <summary class="hint">设备状态末尾（{{ item['preview'] | length }} 条 / 共 {{ item['records'] }} 条）</summary>
-                  <div class="table-scroll" style="margin-top:6px">
-                    <table class="compact device-table">
-                      <thead><tr><th>时间</th><th>存储剩余</th><th>网络</th><th>内存</th><th>帧率</th><th>电量</th><th>触发</th></tr></thead>
-                      <tbody>
-                        {% for record in item['preview'] %}
-                        <tr class="{{ 'fail-row' if record['is_failure'] else '' }}"><td>{{ record['ts_short'] }}</td><td>{{ record['free_text'] }}</td><td>{{ record['network_label'] }}</td><td>{{ record['memory_text'] }}</td><td>{{ record['fps_text'] }}</td><td>{{ record['battery_text'] }}</td><td>{{ record['trigger_label'] }}</td></tr>
-                        {% endfor %}
-                      </tbody>
-                    </table>
-                  </div>
-                </details>
-                {% endif %}
-              {% endfor %}
-            </div>
-            {% endif %}
+      <div class="card-body">
+        <div class="tl-metric-bar" role="group" aria-label="曲线指标">
+          <div class="tl-metric-group">
+            <span class="tl-tag {{ 'active' if chart['app']['has_data'] else 'disabled' }}"><i class="tl-swatch app"></i>应用渲染帧率</span>
+            <span class="tl-tag disabled"><i class="tl-swatch mirror"></i>镜像输出帧率</span>
           </div>
-        </details>
-        {% else %}
-        <div class="node-line row-{{ step['status'] }}">{{ node_line(step) }}</div>
-        {% endif %}
-      {% endfor %}
-    </div>
-  </div>
-  {% else %}
-  <p class="empty">没有步骤结果。</p>
-  {% endif %}
-
-  <h2>节点外记录 <span class="hint">辅助排查</span></h2>
-  <p class="hint">
-    只列出落在所有节点时间窗之外的日志/请求/操作/设备状态{% if unassigned_total %}（共 {{ unassigned_total }} 条{% if unassigned_total > unassigned | length %}，显示前 {{ unassigned | length }} 条{% endif %}）{% endif %}；
-    已归入各节点的记录只在对应节点的明细里出现一次。完整 logcat / 域名 / 设备状态文件见 zip 包。
-  </p>
-  {% if unassigned %}
-  <details class="aux-box">
-    <summary class="hint">展开 {{ unassigned | length }} 条（共 {{ unassigned_total }} 条）</summary>
-    <div class="table-scroll">
-      <table class="timeline">
-        <thead><tr><th style="width:92px">时间</th><th style="width:74px">类型</th><th>内容</th></tr></thead>
-        <tbody>
-          {% for item in unassigned %}
-          <tr>
-            <td>{{ item['ts'] }}</td>
-            <td>{{ item['kind_label'] }}</td>
-            <td class="content">{{ item['text'] }}</td>
-          </tr>
+          <span class="tl-metric-divider"></span>
+          <div class="tl-metric-group">
+            <span class="tl-tag {{ 'active' if chart['memory']['has_data'] else 'disabled' }}"><i class="tl-swatch track-memory"></i>内存</span>
+            <span class="tl-tag disabled"><i class="tl-swatch track-battery"></i>电量</span>
+            <span class="tl-tag disabled"><i class="tl-swatch track-storage"></i>存储</span>
+            <span class="tl-tag disabled"><i class="tl-swatch track-janky"></i>卡顿率</span>
+          </div>
+        </div>
+        <svg class="tl-chart" viewBox="0 0 {{ chart['width'] }} {{ chart['height'] }}" role="img" aria-label="应用帧率与内存曲线">
+          <line x1="{{ chart['plot_left'] }}" y1="{{ chart['plot_top'] }}" x2="{{ chart['plot_right'] }}" y2="{{ chart['plot_top'] }}" stroke="#e0e5ec" stroke-width="1" />
+          <line x1="{{ chart['plot_left'] }}" y1="{{ chart['plot_mid'] }}" x2="{{ chart['plot_right'] }}" y2="{{ chart['plot_mid'] }}" stroke="#edf0f4" stroke-width="1" />
+          <line x1="{{ chart['plot_left'] }}" y1="{{ chart['plot_bottom'] }}" x2="{{ chart['plot_right'] }}" y2="{{ chart['plot_bottom'] }}" stroke="#e0e5ec" stroke-width="1" />
+          {% for band in chart['bands'] %}
+          <rect x="{{ band['x'] }}" y="{{ chart['plot_top'] }}" width="{{ band['width'] }}" height="{{ chart['plot_bottom'] - chart['plot_top'] }}" fill="{{ 'rgba(200,43,43,0.08)' if band['failed'] else 'rgba(106,86,224,0.09)' }}"><title>{{ band['title'] }}</title></rect>
           {% endfor %}
-        </tbody>
-      </table>
-    </div>
-  </details>
-  {% else %}
-  <p class="empty">没有节点外记录。</p>
-  {% endif %}
-
-  {% if videos %}
-  <h2>视频</h2>
-  <ul class="video-list">
-    {% for video in videos %}
-    <li><a href="{{ video['file'] }}">{{ video['name'] }}</a></li>
-    {% endfor %}
-  </ul>
-  {% endif %}
-
-  <footer>
-    {% if run_evidence %}
-    <div class="files">
-      <strong>完整文件：</strong>
-      {% for item in run_evidence %}
-      <a href="{{ item['file'] }}">{{ item['name'] }}</a>
-      {% endfor %}
-    </div>
+          {% for lane in chart['lanes'] %}
+          <rect x="{{ lane['x'] }}" y="{{ chart['lane_y'] }}" width="{{ lane['width'] }}" height="{{ chart['lane_h'] }}" rx="2" fill="{{ '#c82b2b' if lane['tone'] == 'fail' else ('#a16207' if lane['tone'] == 'warn' else '#0a8f5c') }}" opacity="0.9" />
+          {% endfor %}
+          {% for seg in chart['app']['segments'] %}
+          {% if seg | length > 1 %}
+          <polyline fill="none" stroke="#6a56e0" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" points="{% for point in seg %}{{ point['x'] }},{{ point['y'] }}{% if not loop.last %} {% endif %}{% endfor %}" />
+          {% else %}
+          <circle cx="{{ seg[0]['x'] }}" cy="{{ seg[0]['y'] }}" r="2" fill="#6a56e0" />
+          {% endif %}
+          {% endfor %}
+          {% for seg in chart['memory']['segments'] %}
+          {% if seg | length > 1 %}
+          <polyline fill="none" stroke="#a16207" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" points="{% for point in seg %}{{ point['x'] }},{{ point['y'] }}{% if not loop.last %} {% endif %}{% endfor %}" />
+          {% else %}
+          <circle cx="{{ seg[0]['x'] }}" cy="{{ seg[0]['y'] }}" r="2" fill="#a16207" />
+          {% endif %}
+          {% endfor %}
+          {% if chart['app']['has_data'] %}<text x="{{ chart['plot_left'] }}" y="12" fill="#7c8798" font-size="10">{{ chart['app']['y_max'] }} fps</text>{% endif %}
+          {% if chart['memory']['has_data'] %}<text x="{{ chart['plot_right'] }}" y="12" fill="#7c8798" font-size="10" text-anchor="end">{{ chart['memory']['y_max_mb'] }} MB</text>{% endif %}
+          <text x="{{ chart['plot_left'] }}" y="254" fill="#7c8798" font-size="10">{{ chart['start'] }}</text>
+          <text x="{{ chart['plot_right'] }}" y="254" fill="#7c8798" font-size="10" text-anchor="end">{{ chart['end'] }}</text>
+        </svg>
+        <div class="tl-chart-legend">
+          {% if chart['app']['has_data'] %}<span><i class="tl-swatch app"></i>应用渲染帧率</span>{% endif %}
+          {% if chart['memory']['has_data'] %}<span><i class="tl-swatch track-memory"></i>内存 PSS</span>{% endif %}
+          <span class="tl-legend-note">步骤色带 / 泳道：节点完整窗口与状态（通过 / 跳过 / 失败）</span>
+        </div>
+      </div>
+    </section>
     {% endif %}
-    <div class="footer-note">AutoTest 报告 · 生成时间 {{ generated_at_local }} · junit.xml / steps.json 见报告包</div>
-  </footer>
+
+    {% if environment %}
+    {% set env_storage = (environment or {}).get('storage') or {} %}
+    {% set env_network = (environment or {}).get('network') or {} %}
+    {% set env_app = (environment or {}).get('app') or {} %}
+    {% set env_battery = (environment or {}).get('battery') or {} %}
+    {% set env_device = (environment or {}).get('device') %}
+    <section class="env">
+      <h2>运行环境 <span class="hint">设备状态为采样值，间隔 {{ (environment or {}).get('interval_s', 0) }} 秒；失败节点展示失败时刻快照。</span></h2>
+      <div class="env-grid">
+        <div class="env-card">
+          <div class="env-card-title">设备</div>
+          {% if env_device %}
+          <div class="env-main">{{ env_device['model'] or '未知型号' }}</div>
+          <div class="env-sub">Android {{ env_device['android'] or '—' }}{% if env_device['sdk'] is not none %} · SDK {{ env_device['sdk'] }}{% endif %}</div>
+          {% else %}
+          <div class="env-main">—</div>
+          <div class="env-sub">未采集到设备型号</div>
+          {% endif %}
+          {% if env_storage['samples'] %}
+          <div class="env-sub">存储剩余 {{ env_storage['start_free_kb'] | kb }}{% if env_storage['total_kb'] is not none %} / {{ env_storage['total_kb'] | kb }}{% endif %}（基础信息）</div>
+          {% endif %}
+        </div>
+        <div class="env-card">
+          <div class="env-card-title">应用性能（前台应用）</div>
+          {% if env_app['samples'] %}
+          <div class="env-main">{{ env_app['package'] or '未知应用' }}{% if env_app['pss_kb'] is not none %} · {{ env_app['pss_kb'] | kb }}{% endif %}</div>
+          <div class="env-sub">{% if env_app['fps'] is not none %}当前帧率 {{ '%.1f' | format(env_app['fps']) }} fps{% else %}当前帧率 —{% endif %}{% if env_app['rss_kb'] is not none %} · RSS {{ env_app['rss_kb'] | kb }}{% endif %}</div>
+          <div class="env-sub">{% if env_app['pss_max_kb'] is not none %}峰值 PSS {{ env_app['pss_max_kb'] | kb }}{% endif %}{% if env_app['fps_avg'] is not none %} · 平均 {{ '%.1f' | format(env_app['fps_avg']) }} fps{% endif %}{% if env_app['janky_pct'] is not none %} · 卡顿 {{ env_app['janky_pct'] }}%{% endif %}</div>
+          {% else %}
+          <div class="env-main">—</div>
+          <div class="env-sub">未采集到应用内存/帧率（SurfaceFlinger 无该应用帧统计）</div>
+          {% endif %}
+        </div>
+        <div class="env-card">
+          <div class="env-card-title">网络</div>
+          <div class="env-main">{{ env_network['start_type'] | netlabel }} → {{ env_network['end_type'] | netlabel }}</div>
+          <div class="env-sub">切换 {{ env_network['transitions'] | length }} 次{% if env_network['airplane_ever'] %} · 检测到飞行模式{% endif %}{% if env_network['disconnected_samples'] %} · 断网样本 {{ env_network['disconnected_samples'] }} 条{% endif %}</div>
+        </div>
+        <div class="env-card">
+          <div class="env-card-title">电池</div>
+          {% if env_battery['samples'] %}
+          <div class="env-main">{{ env_battery['start_level'] }}% → {{ env_battery['end_level'] }}%{% if env_battery['charging'] %} · 充电中{% endif %}</div>
+          <div class="env-sub">最低 {{ env_battery['min_level'] }}%{% if env_battery['min_at'] %}（{{ env_battery['min_at'] | clock }}）{% endif %}{% if env_battery.get('max_temp_c') is not none %} · 最高温度 {{ '%.1f' | format(env_battery['max_temp_c']) }}℃{% endif %}</div>
+          {% else %}
+          <div class="env-main">—</div>
+          <div class="env-sub">未采集到电量数据</div>
+          {% endif %}
+        </div>
+        <div class="env-card">
+          <div class="env-card-title">采样</div>
+          <div class="env-main">{{ (environment or {}).get('samples', 0) }} 次 · 间隔 {{ (environment or {}).get('interval_s', 0) }} 秒</div>
+          <div class="env-sub">{% if (environment or {}).get('started_at') %}{{ (environment or {}).get('started_at') | clock }}{% endif %}{% if (environment or {}).get('ended_at') %} → {{ (environment or {}).get('ended_at') | clock }}{% endif %}</div>
+        </div>
+      </div>
+      {% if env_network['transitions'] %}
+      <div class="env-card">
+        <div class="env-card-title">网络切换（{{ env_network['transitions'] | length }} 次）</div>
+        <ul class="env-transitions">
+          {% for item in network_transitions %}
+          <li><span class="event-ts">{{ item['ts'] | clock }}</span><span class="net-change">{{ item['from'] | netlabel }} → {{ item['to'] | netlabel }}</span></li>
+          {% endfor %}
+        </ul>
+        {% if env_network['transitions'] | length > network_transitions | length %}
+        <div class="env-sub">另有 {{ env_network['transitions'] | length - network_transitions | length }} 次见 steps.json</div>
+        {% endif %}
+      </div>
+      {% endif %}
+    </section>
+    {% endif %}
+
+    <h2>节点 <span class="hint">共 {{ summary['total_steps'] }} 个</span></h2>
+    <p class="hint">
+      点击带 ▸ 的节点展开日志/请求/设备状态/操作/截图/失败现场；失败节点默认展开。列表内滚动，日志和请求按节点时间窗归类后只在这里出现一次，完整文件在 zip 内。{% if environment %}设备状态为采样值，间隔 {{ environment['interval_s'] }} 秒，失败节点展示失败时刻快照。{% endif %}
+    </p>
+    {% if network_domain_mode %}
+    <p class="hint">本次是域名模式记录：请求记录 host / port / scheme 与连接结果/耗时，不解密 TLS，因此没有方法、接口和 HTTP 状态。</p>
+    {% endif %}
+    {% if steps %}
+    <div class="node-table">
+      <div class="node-scroll">
+        <div class="node-head">
+          <span></span><span class="c-idx">#</span><span>节点</span><span class="c-status">状态</span><span class="c-time">耗时 / 时间窗</span>
+        </div>
+        {% for step in steps %}
+          {% if step['has_detail'] %}
+          <details class="node-item" id="node-{{ step['row_no'] }}" {% if step['status'] in ['failed', 'error'] %}open{% endif %}>
+            <summary class="node-line row-{{ step['status'] }}">{{ node_line(step) }}</summary>
+            <div class="node-body">
+              {% if step['error'] and step['status'] in ['failed', 'error'] %}
+              <div class="error-panel">
+                <div class="error-panel-title">错误信息</div>
+                <div class="error-panel-message">{{ step['error'] }}</div>
+                {% if step['error_detail'] %}<pre class="error-detail">{{ step['error_detail'] }}</pre>{% endif %}
+              </div>
+              {% endif %}
+
+              {% if step['device_states'] %}
+              <div class="block">
+                <div class="block-head">
+                  <span class="block-title">设备状态（本节点内变化，共 {{ step['device_state_count'] }} 条{% if step['device_states'] | length < step['device_state_count'] %}，显示 {{ step['device_states'] | length }} 条{% endif %}）</span>
+                  {% if run_device_state_file %}<span class="block-actions"><a class="file-link" href="{{ run_device_state_file }}">完整设备状态</a></span>{% endif %}
+                </div>
+                <div class="table-scroll">
+                  <table class="compact device-table">
+                    <thead>
+                      <tr>
+                        <th style="width:84px">时间</th>
+                        <th>存储剩余</th>
+                        <th style="width:120px">网络</th>
+                        <th style="width:88px">内存</th>
+                        <th style="width:78px">帧率</th>
+                        <th style="width:98px">电量</th>
+                        <th style="width:84px">触发</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {% for item in step['device_states'] %}
+                      <tr class="{{ 'fail-row' if item['is_failure'] else '' }}">
+                        <td>{{ item['ts_short'] }}</td>
+                        <td>{{ item['free_text'] }}</td>
+                        <td>{{ item['network_label'] }}</td>
+                        <td>{{ item['memory_text'] }}</td>
+                        <td>{{ item['fps_text'] }}</td>
+                        <td>{{ item['battery_text'] }}</td>
+                        <td>{% if item['is_failure'] %}<span class="trigger-fail">{{ item['trigger_label'] }}</span>{% else %}{{ item['trigger_label'] }}{% endif %}</td>
+                      </tr>
+                      {% endfor %}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+              {% endif %}
+
+              {% if step['timeline_network'] %}
+              <div class="block">
+                <div class="block-head">
+                  <span class="block-title">请求（共 {{ step['timeline_network_count'] }} 条，显示末尾 {{ step['timeline_network'] | length }} 条）</span>
+                  {% if run_network_file %}<span class="block-actions"><a class="file-link" href="{{ run_network_file }}">完整域名文件</a></span>{% endif %}
+                </div>
+                <div class="table-scroll">
+                  <table class="compact">
+                    <thead>
+                      <tr>
+                        <th style="width:96px">时间</th>
+                        <th>域名</th>
+                        <th class="num" style="width:68px">端口</th>
+                        <th style="width:64px">协议</th>
+                        {% if network_http_meta %}
+                        <th style="width:64px">方法</th>
+                        <th>接口</th>
+                        <th style="width:64px">状态</th>
+                        {% endif %}
+                        {% if network_result_meta %}
+                        <th style="width:78px">结果</th>
+                        <th class="num" style="width:78px">耗时</th>
+                        {% endif %}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {% for record in step['timeline_network'] %}
+                      <tr>
+                        <td>{{ record['ts_short'] }}</td>
+                        <td>{{ record['host'] }}</td>
+                        <td class="num">{{ record['port'] }}</td>
+                        <td>{{ record['scheme'] }}</td>
+                        {% if network_http_meta %}
+                        <td>{{ record.get('method') or '—' }}</td>
+                        <td>{{ record.get('path') or '—' }}</td>
+                        <td>
+                          {% set code = record.get('status') %}
+                          {% if code is not none %}
+                          <span class="status-code {{ 'ok' if code < 400 else 'bad' }}">{{ code }}</span>
+                          {% else %}—{% endif %}
+                        </td>
+                        {% endif %}
+                        {% if network_result_meta %}
+                        {% set result = record.get('result') %}
+                        <td>
+                          {% if result == 'connected' %}<span class="status-code ok">已连接</span>
+                          {% elif result == 'failed' %}<span class="status-code bad">失败</span>
+                          {% elif result == 'timeout' %}<span class="status-code bad">超时</span>
+                          {% elif result %}{{ result }}
+                          {% else %}—{% endif %}
+                        </td>
+                        <td class="num">{% if record.get('duration_ms') is not none %}{{ record.get('duration_ms') }} ms{% else %}—{% endif %}</td>
+                        {% endif %}
+                      </tr>
+                      {% endfor %}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+              {% endif %}
+
+              {% if step['timeline_logcat'] %}
+              <div class="block">
+                <div class="block-head">
+                  <span class="block-title">日志（共 {{ step['timeline_logcat_count'] }} 行，显示末尾 {{ step['timeline_logcat'] | length }} 行）</span>
+                  {% if run_logcat_file %}<span class="block-actions"><a class="file-link" href="{{ run_logcat_file }}">完整 logcat</a></span>{% endif %}
+                </div>
+                <pre class="logcat">{% for item in step['timeline_logcat'] %}{{ item['ts_short'] }} {{ item['level'] }}/{{ item['tag'] }}: {{ item['text'] }}
+{% endfor %}</pre>
+              </div>
+              {% endif %}
+
+              {% if step['timeline_events'] %}
+              <div class="block">
+                <div class="block-head"><span class="block-title">操作事件（{{ step['timeline_events_count'] }}）</span></div>
+                <ul class="events">
+                  {% for item in step['timeline_events'] %}
+                  <li><span class="event-ts">{{ item['ts'] }}</span><span><code>{{ item['label'] }}</code> {{ item['text'] }}</span></li>
+                  {% endfor %}
+                </ul>
+              </div>
+              {% endif %}
+
+              {% if step['screenshot_items'] %}
+              <div class="shots">
+                {% for shot in step['screenshot_items'] %}
+                <figure class="shot">
+                  <a href="{{ shot['file'] }}"><img src="{{ shot['file'] }}" alt="截图：{{ shot['label'] }}" loading="lazy" /></a>
+                  <figcaption class="caption">{{ shot['label'] }}</figcaption>
+                </figure>
+                {% endfor %}
+              </div>
+              {% endif %}
+
+              {% if step['evidence'] %}
+              <div class="block">
+                <div class="block-head"><span class="block-title">失败现场文件</span></div>
+                <div class="evidence-links">
+                  {% for item in step['evidence'] %}
+                  <a class="file-link" href="{{ item['file'] }}">{% if item['kind'] == 'logcat' %}日志{% elif item['kind'] == 'device_state' %}设备状态{% else %}域名{% endif %} · {{ item['name'] }}{% if item['kind'] == 'logcat' %}（{{ item['lines'] }} 行）{% elif item['kind'] == 'device_state' %}（{{ item['samples'] if item['samples'] is defined else item['records'] }} 条）{% else %}（{{ item['records'] }} 条）{% endif %}</a>
+                  {% endfor %}
+                </div>
+                {% for item in step['evidence'] %}
+                  {% if item['kind'] == 'logcat' and item['preview'] %}
+                  <details style="margin-top:8px">
+                    <summary class="hint">日志末尾（{{ item['preview'] | length }} 行 / 共 {{ item['lines'] }} 行）</summary>
+                    <pre class="logcat" style="margin-top:6px">{% for line in item['preview'] %}{{ line }}
+{% endfor %}</pre>
+                  </details>
+                  {% elif item['kind'] == 'network' and item['preview'] %}
+                  <details style="margin-top:8px">
+                    <summary class="hint">域名末尾（{{ item['preview'] | length }} 条 / 共 {{ item['records'] }} 条）</summary>
+                    <div class="table-scroll" style="margin-top:6px">
+                      <table class="compact">
+                        <thead><tr><th>时间</th><th>域名</th><th>端口</th><th>协议</th></tr></thead>
+                        <tbody>
+                          {% for record in item['preview'] %}
+                          <tr><td>{{ record['ts_short'] }}</td><td>{{ record['host'] }}</td><td>{{ record['port'] }}</td><td>{{ record['scheme'] }}</td></tr>
+                          {% endfor %}
+                        </tbody>
+                      </table>
+                    </div>
+                  </details>
+                  {% elif item['kind'] == 'device_state' and item['preview'] %}
+                  <details style="margin-top:8px">
+                    <summary class="hint">设备状态末尾（{{ item['preview'] | length }} 条 / 共 {{ item['records'] }} 条）</summary>
+                    <div class="table-scroll" style="margin-top:6px">
+                      <table class="compact device-table">
+                        <thead><tr><th>时间</th><th>存储剩余</th><th>网络</th><th>内存</th><th>帧率</th><th>电量</th><th>触发</th></tr></thead>
+                        <tbody>
+                          {% for record in item['preview'] %}
+                          <tr class="{{ 'fail-row' if record['is_failure'] else '' }}"><td>{{ record['ts_short'] }}</td><td>{{ record['free_text'] }}</td><td>{{ record['network_label'] }}</td><td>{{ record['memory_text'] }}</td><td>{{ record['fps_text'] }}</td><td>{{ record['battery_text'] }}</td><td>{{ record['trigger_label'] }}</td></tr>
+                          {% endfor %}
+                        </tbody>
+                      </table>
+                    </div>
+                  </details>
+                  {% endif %}
+                {% endfor %}
+              </div>
+              {% endif %}
+            </div>
+          </details>
+          {% else %}
+          <div class="node-item"><div class="node-line row-{{ step['status'] }}">{{ node_line(step) }}</div></div>
+          {% endif %}
+        {% endfor %}
+      </div>
+    </div>
+    {% else %}
+    <p class="empty">没有步骤结果。</p>
+    {% endif %}
+
+    <h2>节点外记录 <span class="hint">辅助排查</span></h2>
+    <p class="hint">
+      只列出落在所有节点时间窗之外的日志/请求/操作/设备状态{% if unassigned_total %}（共 {{ unassigned_total }} 条{% if unassigned_total > unassigned | length %}，显示前 {{ unassigned | length }} 条{% endif %}）{% endif %}；
+      已归入各节点的记录只在对应节点的明细里出现一次。完整 logcat / 域名 / 设备状态文件见 zip 包。
+    </p>
+    {% if unassigned %}
+    <details class="aux-box">
+      <summary class="hint">展开 {{ unassigned | length }} 条（共 {{ unassigned_total }} 条）</summary>
+      <div class="table-scroll">
+        <table class="timeline">
+          <thead><tr><th style="width:92px">时间</th><th style="width:74px">类型</th><th>内容</th></tr></thead>
+          <tbody>
+            {% for item in unassigned %}
+            <tr>
+              <td>{{ item['ts'] }}</td>
+              <td>{{ item['kind_label'] }}</td>
+              <td class="content">{{ item['text'] }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </details>
+    {% else %}
+    <p class="empty">没有节点外记录。</p>
+    {% endif %}
+
+    {% if videos %}
+    <h2>视频</h2>
+    <ul class="video-list">
+      {% for video in videos %}
+      <li><a href="{{ video['file'] }}">{{ video['name'] }}</a></li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+
+    <footer>
+      {% if run_evidence %}
+      <div class="files">
+        <strong>完整文件：</strong>
+        {% for item in run_evidence %}
+        <a href="{{ item['file'] }}">{{ item['name'] }}</a>
+        {% endfor %}
+      </div>
+      {% endif %}
+      <div class="footer-note">AutoTest 报告 · 生成时间 {{ generated_at_local }} · junit.xml / steps.json 见报告包</div>
+    </footer>
+  </div>
 </body>
 </html>

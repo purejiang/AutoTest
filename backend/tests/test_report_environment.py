@@ -24,9 +24,11 @@ from app.report.builder import (
     _environment_summary,
     _evidence_view,
     _junit_xml,
-    _node_event_view,
-    _step_device_states,
     _memory_curve,
+    _node_event_view,
+    _report_cards,
+    _report_chart,
+    _step_device_states,
     _unassigned_view,
     build_report,
 )
@@ -1087,6 +1089,164 @@ def test_evidence_view_device_state_preview_tail_30(tmp_path: Path) -> None:
 
 
 # ================================================================ build_report 集成
+def test_report_cards_match_app_summary() -> None:
+    summary = {
+        "total_steps": 3,
+        "passed_steps": 1,
+        "failed_steps": 1,
+        "error_steps": 0,
+        "skipped_steps": 1,
+        "duration_ms": 6000,
+    }
+    metrics_points = [
+        {"ts": "2026-12-23T09:00:00.000+00:00", "metric": "app_fps", "value": 50.0},
+        {"ts": "2026-12-23T09:00:05.000+00:00", "metric": "app_fps", "value": 60.0},
+        {"ts": "2026-12-23T09:00:10.000+00:00", "metric": "app_fps", "value": None},
+        {"ts": "2026-12-23T09:00:00.000+00:00", "metric": "mirror_fps", "value": 40.0},
+        {"ts": "2026-12-23T09:00:05.000+00:00", "metric": "mirror_fps", "value": 20.0},
+    ]
+    entries = [
+        {"ts": _iso(BOX), "app": {"pss_kb": 2048}},
+        {"ts": _iso(BOX + timedelta(seconds=1)), "app": {"pss_kb": 4096}},
+        {"ts": _iso(BOX + timedelta(seconds=2)), "app": {"pss_kb": 3072}},
+    ]
+    environment = {"battery": {"start_level": 86, "end_level": 79}}
+    cards = _report_cards(None, summary, metrics_points, entries, environment)
+    by_key = {card["key"]: card for card in cards}
+    assert by_key["duration"] == {
+        "key": "duration",
+        "label": "运行时长",
+        "swatch": "",
+        "value": "6.0 s",
+        "hint": "共 3 个节点",
+    }
+    assert by_key["steps"]["value"] == "1 通过 / 1 失败"
+    assert by_key["steps"]["hint"] == "通过率 33% · 跳过 1"
+    assert by_key["fps"]["swatch"] == "app"
+    assert by_key["fps"]["value"] == "平均 55.0"
+    assert by_key["fps"]["hint"] == "最低 50.0 · 镜像 均 30.0 / 最低 20.0"
+    assert by_key["memory"]["label"] == "运存占用 (PSS)"
+    assert by_key["memory"]["value"] == "平均 3.0 MB"
+    assert by_key["memory"]["hint"] == "最大 4.0 MB · 3 个采样点"
+    assert by_key["battery"]["value"] == "86% → 79%"
+    assert by_key["battery"]["hint"] == "变化 -7%"
+
+    # 无 metrics 时回退 device_state.app.fps；无数据卡片给出占位。
+    legacy = _report_cards(
+        None,
+        {"total_steps": 0, "duration_ms": 0},
+        [],
+        [
+            {"ts": _iso(BOX), "app": {"fps": 30.0}},
+            {"ts": _iso(BOX + timedelta(seconds=1)), "app": {"fps": 22.0}},
+        ],
+        None,
+    )
+    legacy_by_key = {card["key"]: card for card in legacy}
+    assert legacy_by_key["fps"]["value"] == "平均 26.0"
+    assert legacy_by_key["fps"]["hint"] == "最低 22.0"
+    assert legacy_by_key["memory"]["value"] == "—"
+    assert legacy_by_key["memory"]["hint"] == "本次运行无内存采样"
+    assert legacy_by_key["battery"]["value"] == "—"
+    assert legacy_by_key["duration"]["hint"] == "无节点数据"
+
+
+def test_report_chart_combines_fps_and_memory_with_step_lanes() -> None:
+    run = SimpleNamespace(started_at=_iso(BOX), ended_at=_iso(BOX + timedelta(seconds=4)))
+    steps = [
+        SimpleNamespace(
+            id=1,
+            step_id="s1",
+            step_name="打开应用",
+            step_index=0,
+            started_at=_iso(BOX),
+            ended_at=_iso(BOX + timedelta(seconds=2)),
+            status="passed",
+            duration_ms=2000,
+            output={"timing": {"before_wait_ms": 100, "exec_ms": 1800, "after_wait_ms": 100}},
+        ),
+        SimpleNamespace(
+            id=2,
+            step_id="s2",
+            step_name="点击登录",
+            step_index=1,
+            started_at=_iso(BOX + timedelta(seconds=2)),
+            ended_at=_iso(BOX + timedelta(seconds=4)),
+            status="failed",
+            duration_ms=2000,
+            output=None,
+        ),
+    ]
+    base = BOX.timestamp()
+    metrics_points = [
+        {"ts": _iso(BOX), "at": base, "metric": "app_fps", "value": 60.0, "unit": "fps", "source": "surfaceflinger", "dims": {}},
+        {"ts": _iso(BOX + timedelta(seconds=1)), "at": base + 1, "metric": "app_fps", "value": 62.0, "unit": "fps", "source": "surfaceflinger", "dims": {}},
+        {"ts": _iso(BOX + timedelta(seconds=3)), "at": base + 3, "metric": "app_fps", "value": 58.0, "unit": "fps", "source": "surfaceflinger", "dims": {}},
+    ]
+    entries = [
+        {"ts": _iso(BOX), "app": {"pss_kb": 102400}},
+        {"ts": _iso(BOX + timedelta(seconds=2)), "app": {"pss_kb": 153600}},
+    ]
+    chart = _report_chart(run, steps, metrics_points, entries)
+    assert chart is not None
+    assert chart["app"]["has_data"] is True
+    assert chart["app"]["y_max"] == 70
+    assert chart["memory"]["has_data"] is True
+    assert chart["memory"]["y_max_mb"] >= 150
+    app_points = [point for seg in chart["app"]["segments"] for point in seg]
+    mem_points = [point for seg in chart["memory"]["segments"] for point in seg]
+    assert len(app_points) == 3 and len(mem_points) == 2
+    for point in (*app_points, *mem_points):
+        assert 56.0 <= point["x"] <= 944.0
+        assert 18.0 <= point["y"] <= 216.0
+    assert [band["failed"] for band in chart["bands"]] == [False, True]
+    assert [lane["tone"] for lane in chart["lanes"]] == ["pass", "fail"]
+    assert chart["bands"][0]["x"] < chart["bands"][1]["x"]
+    # 两个数据源都没有时不出图。
+    assert _report_chart(run, steps, [], []) is None
+
+
+def test_build_report_renders_app_style_header_cards_and_chart(report_env, tmp_path: Path) -> None:
+    seed = _seed_state_report(tmp_path, run_id=47)
+    metrics_path = tmp_path / "metrics.jsonl"
+    _write_jsonl(
+        metrics_path,
+        [
+            {"ts": _iso(BOX), "metric": "app_fps", "value": 55.0, "unit": "fps", "source": "surfaceflinger", "dims": {"package": "com.demo"}},
+            {"ts": _iso(BOX + timedelta(seconds=5)), "metric": "app_fps", "value": 61.0, "unit": "fps", "source": "surfaceflinger", "dims": {"package": "com.demo"}},
+            {"ts": _iso(BOX), "metric": "mirror_fps", "value": 45.0, "unit": "fps", "source": "mirror", "dims": {}},
+            {"ts": _iso(BOX + timedelta(seconds=5)), "metric": "mirror_fps", "value": 50.0, "unit": "fps", "source": "mirror", "dims": {}},
+            {"ts": _iso(BOX + timedelta(seconds=5)), "metric": "app_janky_pct", "value": 1.5, "unit": "%", "source": "surfaceflinger", "dims": {}},
+        ],
+    )
+    with session_scope() as db:
+        db.add(
+            Artifact(
+                run_id=seed["run_id"],
+                step_result_id=None,
+                kind="metrics",
+                name="metrics fake-1",
+                path=str(metrics_path),
+                size=metrics_path.stat().st_size,
+                created_at=_iso(BOX),
+                meta={"app_fps_interval_s": 5, "mirror_fps_interval_s": 1, "samples": 5},
+            )
+        )
+    result = build_report(seed["run_id"])
+    html = _read_zip(result)[1]["index.html"]
+    assert "运行 #47 · 运行报告" in html
+    assert 'class="tl-summary"' in html and html.count('class="tl-kpi"') == 5
+    assert "平均 58.0" in html and "最低 55.0 · 镜像 均 47.5 / 最低 45.0" in html
+    assert "运存占用 (PSS)" in html
+    assert "应用渲染帧率</span>" in html
+    assert 'stroke="#6a56e0"' in html
+    assert "tl-tag active" in html
+    # 仍不依赖任何外部资源或脚本。
+    lowered = html.lower()
+    for needle in ("http://", "https://", "<script", "<link", "@import", "url("):
+        assert needle not in lowered, needle
+
+
 def test_build_report_renders_environment_html_svg_steps_json_and_junit(report_env, tmp_path: Path) -> None:
     seed = _seed_state_report(tmp_path)
     result = build_report(seed["run_id"])
@@ -1216,9 +1376,14 @@ def test_memory_curve_in_html(report_env, tmp_path: Path) -> None:
     result = build_report(seed["run_id"])
     html = _read_zip(result)[1]["index.html"]
     assert "存储剩余空间曲线" not in html
-    assert "应用内存曲线" in html
-    assert 'stroke="#0a8f5c"' in html
+    # 合并曲线卡：应用帧率 + 内存 PSS（默认开启的两条曲线）。
+    assert "运行指标与节点" in html
+    assert "内存 PSS" in html
     assert 'stroke="#a16207"' in html
+    assert 'class="tl-chart"' in html
+    assert "运存占用 (PSS)" in html
+    assert "平均 203.0 MB" in html  # (204800 + 3*1024) / 1024
+    assert "最大 206.0 MB · 7 个采样点" in html
 
 
 def test_node_state_table_rendering(report_env, tmp_path: Path) -> None:

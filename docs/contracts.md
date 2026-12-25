@@ -753,11 +753,18 @@ POST /api/maintenance/orphans {dry_run?}；POST /api/maintenance/vacuum。
 `run_events`（操作/状态事件）、设备状态 JSONL 的 `ts` 按 `StepResult.started_at/ended_at` 归入节点；设备状态
 条目 kind=`device_state`，含 `{at, ts, trigger, storage, network, battery, device?, text, raw, step_id?...}`；
 非法/缺失 ts 的行跳过；`steps.json[].timeline.device_state` 保留节点窗口内全量条目。
-`index.html` 以
-**单个可展开的「节点」列表**为主视图：折叠行显示状态/耗时/时间窗（同日只显示 HH:MM:SS）与
-证据计数，展开后看末尾 80 行 logcat / 50 条域名、操作事件摘要、截图与失败现场；每个节点只渲染
+`index.html` 布局与视觉对齐应用内运行报表（浅色设计 token，仍为无外部资源的自包含单文件，不含脚本）：
+- 页头：`运行 #<id> · 运行报告` + 状态标签 + 脚本名/设备/起止时间/耗时；
+- 顶部 5 张摘要卡（口径同应用内摘要）：运行时长（共 N 个节点）、节点结果（通过/失败、通过率、跳过）、
+  帧率（应用渲染帧率优先、无则回退镜像，值=平均、hint 给最低与镜像对照）、运存占用 (PSS)（值=平均、hint 给最大与采样点数）、电量（起止与变化）；
+- 「运行指标与节点」合并曲线卡（仅当有帧率或内存数据时渲染）：默认显示应用渲染帧率与内存 PSS 两条曲线（各自 y 轴、缺口/缺失不连线），
+  叠加节点完整窗口色带与底部状态泳道，静态内联 SVG；指标标签展示默认开关态（应用帧率/内存为 active，镜像/电量/存储/卡顿率为 disabled）；
+- 「运行环境」区块（仅当有设备状态样本时渲染）：保留设备/应用性能/网络/电池/采样卡片与网络切换列表；
+- 下方为卡片式「节点」列表：`index.html` 以
+**单个可展开的「节点」列表**为主视图：折叠行显示状态/耗时/毫秒时间窗（`HH:MM:SS.mmm → HH:MM:SS.mmm`）、
+分段耗时条（前置等待/执行/后置停顿）与证据计数，展开后看末尾 80 行 logcat / 50 条域名、操作事件摘要、截图与失败现场；每个节点只渲染
 一次（不再有第二份「节点详情」），节点生命周期事件（step_started/finished 等）不重复展示，
-`sub_script` 的目标脚本名只标在容器行上。列表表头固定、行内滚动。落在所有窗口外的记录折叠为
+`sub_script` 的目标脚本名只标在容器行上。列表内滚动。落在所有窗口外的记录折叠为
 「节点外记录」辅助排查（含 `device_state`，标签「设备状态」）；`steps.json[].timeline` 仍带节点窗口内的全量 logcat/network/events/device_state
 条目。设备时区需与后端一致，否则 logcat 时间线整体偏移（原始文件仍在 zip 内）。
 请求表当前展示域名/端口/HTTP 类型；若域名 JSONL 带可选 `method`/`path`/`status`（仅未来
@@ -776,9 +783,10 @@ POST /api/maintenance/orphans {dry_run?}；POST /api/maintenance/vacuum。
   `app` 保留最新 PSS/RSS/FPS 与峰值/平均；`battery` 统计有效电量样本（最低值时刻、充电样本数）。
   `storage`（含其 `samples`）只统计带存储数值的样本（作为设备基础信息）；`battery` 在存在 `temperature_c` 时汇总最高温度；旧记录缺 `app`/`battery` 时对应字段降级为 null/0。
   无设备状态样本时 `environment=null`，报告不渲染环境卡/曲线，但正常生成其余内容。
-- `index.html` 头部 KPI 下方「运行环境」区块：设备卡（型号/Android、存储基础剩余）、应用性能、电池（起止/最低电量与温度）、
-  网络、采样；曲线改为内联 SVG 应用内存曲线（PSS/RSS）与帧率曲线（`app_fps`/`mirror_fps`），`viewBox="0 0 420 92"`、无外部资源、
-  缺口/缺失不连线；不再渲染存储剩余曲线。无样本不渲染该卡。
+- `index.html` 头部 5 张摘要卡下方为「运行指标与节点」合并曲线卡（默认两条曲线：应用渲染帧率 + 内存 PSS，各自 y 轴，
+  节点色带/泳道，静态内联 SVG，缺口/缺失不连线；其余指标仅展示为默认关闭标签）；不再渲染存储剩余曲线或环境卡内独立曲线。
+- `index.html`「运行环境」区块（仅当 `environment` 非空）：设备卡（型号/Android、存储基础剩余）、应用性能、电池（起止/最低电量与温度）、
+  网络、采样与网络切换列表；不再渲染存储剩余曲线。无样本不渲染该卡。
 - 节点明细新增「设备状态（本节点内变化）」：相邻去重后最多 50 条，仅变化点与最后一条；失败节点固定保留
   失败时刻快照（`trigger=step_fail` 或窗口内最后一条）并标 `is_failure`；折叠行 meta 显示「状态 N」计数。
   节点表格列：时间/存储剩余/网络/内存（PSS）/帧率/电量（含温度）/触发；运行级预览末尾 30 条；完整 JSONL 全在 `device_state/`。
