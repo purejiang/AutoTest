@@ -2,6 +2,7 @@
 import type { TimelineKind, TimelineStep } from '../types'
 
 import { isoToMs, msToIso } from './buckets'
+import { stepFullWindowMs, type StepWindowSource } from './stepSegments'
 
 export interface TimeSelection {
   start: string
@@ -47,15 +48,28 @@ export function makeSelection(
   }
 }
 
+/** 步骤完整窗口（前置等待开始 → 后置等待结束），与图上紫色带、泳道整体严格一致。 */
 export function selectionFromStep(
-  step: Pick<TimelineStep, 'step_id' | 'started_at' | 'ended_at'>,
+  step: { step_id: string } & StepWindowSource,
   runStartMs: number,
   runEndMs: number,
 ): TimeSelection | null {
-  const start = isoToMs(step.started_at)
-  const end = isoToMs(step.ended_at)
-  if (start === null || end === null) return null
-  return makeSelection(start, end, runStartMs, runEndMs, 'step', step.step_id)
+  const win = stepFullWindowMs(step)
+  if (!win) return null
+  return makeSelection(win.startMs, win.endMs, runStartMs, runEndMs, 'step', step.step_id)
+}
+
+/** 选中步骤的证据窗口：优先完整窗口（含前置等待）；0ms/起止缺失时回退前后各 1.5s 上下文。 */
+export function selectionForStep(
+  step: { step_id: string } & StepWindowSource,
+  runStartMs: number,
+  runEndMs: number,
+): TimeSelection | null {
+  const exact = selectionFromStep(step, runStartMs, runEndMs)
+  if (exact) return exact
+  const at = isoToMs(step.started_at) ?? isoToMs(step.ended_at)
+  if (at === null) return null
+  return makeSelection(at - 1500, at + 1500, runStartMs, runEndMs, 'context', step.step_id)
 }
 
 export function selectionFromContext(

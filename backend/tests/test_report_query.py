@@ -103,14 +103,14 @@ def seed_timeline_run(
         )
         if not legacy:
             metric_rows = metrics_points if metrics_points is not None else [
-                {"ts": T(0), "metric": "app_fps", "value": 60.0, "unit": "fps", "source": "gfxinfo", "dims": {"package": "com.app"}},
-                {"ts": T(5), "metric": "app_fps", "value": 58.0, "unit": "fps", "source": "gfxinfo", "dims": {"package": "com.app"}},
-                {"ts": T(5), "metric": "app_janky_pct", "value": 1.5, "unit": "%", "source": "gfxinfo", "dims": {"package": "com.app"}},
-                {"ts": T(10), "metric": "app_fps", "value": 0.0, "unit": "fps", "source": "gfxinfo", "dims": {"package": "com.app"}},
-                {"ts": T(15), "metric": "app_fps", "value": None, "unit": "fps", "source": "gfxinfo", "reason": "unsupported", "dims": {}},
-                {"ts": T(25), "metric": "app_fps", "value": 55.0, "unit": "fps", "source": "gfxinfo", "dims": {"package": "com.app"}},
-                {"ts": T(30), "metric": "app_fps", "value": None, "unit": "fps", "source": "gfxinfo", "reason": "sample_failed", "dims": {}},
-                {"ts": T(35), "metric": "app_fps", "value": 55.0, "unit": "fps", "source": "gfxinfo", "dims": {"package": "com.app"}},
+                {"ts": T(0), "metric": "app_fps", "value": 60.0, "unit": "fps", "source": "surfaceflinger", "dims": {"package": "com.app"}},
+                {"ts": T(5), "metric": "app_fps", "value": 58.0, "unit": "fps", "source": "surfaceflinger", "dims": {"package": "com.app"}},
+                {"ts": T(5), "metric": "app_janky_pct", "value": 1.5, "unit": "%", "source": "surfaceflinger", "dims": {"package": "com.app"}},
+                {"ts": T(10), "metric": "app_fps", "value": 0.0, "unit": "fps", "source": "surfaceflinger", "dims": {"package": "com.app"}},
+                {"ts": T(15), "metric": "app_fps", "value": None, "unit": "fps", "source": "surfaceflinger", "reason": "unsupported", "dims": {}},
+                {"ts": T(25), "metric": "app_fps", "value": 55.0, "unit": "fps", "source": "surfaceflinger", "dims": {"package": "com.app"}},
+                {"ts": T(30), "metric": "app_fps", "value": None, "unit": "fps", "source": "surfaceflinger", "reason": "sample_failed", "dims": {}},
+                {"ts": T(35), "metric": "app_fps", "value": 55.0, "unit": "fps", "source": "surfaceflinger", "dims": {"package": "com.app"}},
                 {"ts": T(1), "metric": "mirror_fps", "value": 59.8, "unit": "fps", "source": "mirror", "dims": {"session_id": "sess-1", "max_fps": 60}},
                 {"ts": T(2), "metric": "mirror_fps", "value": 59.9, "unit": "fps", "source": "mirror", "dims": {"session_id": "sess-1", "max_fps": 60}},
                 {"ts": T(26), "metric": "mirror_fps", "value": None, "unit": "fps", "source": "mirror", "reason": "no_session", "dims": {}},
@@ -238,7 +238,7 @@ def seed_timeline_run(
 # ================================================================ 单元测试
 def test_series_gaps_zero_and_downsample_preserve_peaks(temp_db) -> None:
     points = [
-        {"ts": T(i), "at": float(i), "metric": "app_fps", "value": value, "unit": "fps", "source": "gfxinfo", "dims": {"package": "com.app"}, "reason": None}
+        {"ts": T(i), "at": float(i), "metric": "app_fps", "value": value, "unit": "fps", "source": "surfaceflinger", "dims": {"package": "com.app"}, "reason": None}
         for i, value in enumerate([60.0, 60.0, 0.0, 59.0, 59.0, 58.0, 57.0, 56.0, 55.0, 54.0, 53.0, 99.0, 52.0, 51.0, 50.0, 49.0])
     ]
     plain = query.build_series(points, "app_fps", interval_s=None, buckets=3)
@@ -249,21 +249,62 @@ def test_series_gaps_zero_and_downsample_preserve_peaks(temp_db) -> None:
 
     # 间隔超阈值导致断线，且降采样不跨缺口连线
     spaced = [
-        {"ts": T(0), "at": 0.0, "metric": "app_fps", "value": 60.0, "unit": "fps", "dims": {}, "reason": None, "source": "gfxinfo"},
-        {"ts": T(8), "at": 8.0, "metric": "app_fps", "value": 50.0, "unit": "fps", "dims": {}, "reason": None, "source": "gfxinfo"},
-        {"ts": T(9), "at": 9.0, "metric": "app_fps", "value": 55.0, "unit": "fps", "dims": {}, "reason": None, "source": "gfxinfo"},
+        {"ts": T(0), "at": 0.0, "metric": "app_fps", "value": 60.0, "unit": "fps", "dims": {}, "reason": None, "source": "surfaceflinger"},
+        {"ts": T(8), "at": 8.0, "metric": "app_fps", "value": 50.0, "unit": "fps", "dims": {}, "reason": None, "source": "surfaceflinger"},
+        {"ts": T(9), "at": 9.0, "metric": "app_fps", "value": 55.0, "unit": "fps", "dims": {}, "reason": None, "source": "surfaceflinger"},
     ]
     gapped = query.build_series(spaced, "app_fps", interval_s=1)
     assert gapped["gaps"] == [{"start": T(0), "end": T(8), "reason": "gap"}]
 
     with_null = [
-        {"ts": T(0), "at": 0.0, "metric": "app_fps", "value": 60.0, "unit": "fps", "dims": {}, "reason": None, "source": "gfxinfo"},
-        {"ts": T(5), "at": 5.0, "metric": "app_fps", "value": None, "unit": "fps", "dims": {}, "reason": "unsupported", "source": "gfxinfo"},
-        {"ts": T(10), "at": 10.0, "metric": "app_fps", "value": 55.0, "unit": "fps", "dims": {}, "reason": None, "source": "gfxinfo"},
+        {"ts": T(0), "at": 0.0, "metric": "app_fps", "value": 60.0, "unit": "fps", "dims": {}, "reason": None, "source": "surfaceflinger"},
+        {"ts": T(5), "at": 5.0, "metric": "app_fps", "value": None, "unit": "fps", "dims": {}, "reason": "unsupported", "source": "surfaceflinger"},
+        {"ts": T(10), "at": 10.0, "metric": "app_fps", "value": 55.0, "unit": "fps", "dims": {}, "reason": None, "source": "surfaceflinger"},
     ]
     result = query.build_series(with_null, "app_fps", interval_s=5)
     assert len(result["points"]) == 2  # null 点不进曲线点集
     assert result["gaps"][0]["reason"] == "unsupported"
+
+    # 连续 6 个 unsupported null（间隔 5s）必须合并为 1 个完整缺口，不能两两切成 3 段。
+    consecutive_nulls = [
+        {
+            "ts": T(5 * i),
+            "at": float(5 * i),
+            "metric": "app_fps",
+            "value": None,
+            "unit": "fps",
+            "source": "surfaceflinger",
+            "dims": {"package": "com.app"},
+            "reason": "unsupported",
+        }
+        for i in range(6)
+    ]
+    merged = query.build_series(consecutive_nulls, "app_fps", interval_s=5)
+    assert merged["points"] == []
+    assert merged["gaps"] == [{"start": T(0), "end": T(25), "reason": "unsupported"}]
+
+    # 相邻 null 的 reason 变化时拆成不同缺口；中间隔了有效点也不跨段合并。
+    mixed = consecutive_nulls[:2] + [
+        {**consecutive_nulls[2], "reason": "sample_failed"},
+    ] + [
+        {
+            "ts": T(30),
+            "at": 30.0,
+            "metric": "app_fps",
+            "value": 60.0,
+            "unit": "fps",
+            "source": "surfaceflinger",
+            "dims": {"package": "com.app"},
+            "reason": None,
+        },
+        {**consecutive_nulls[4], "ts": T(40), "at": 40.0},
+    ]
+    mixed_res = query.build_series(mixed, "app_fps", interval_s=5)
+    assert mixed_res["gaps"] == [
+        {"start": T(0), "end": T(5), "reason": "unsupported"},
+        {"start": T(10), "end": T(10), "reason": "sample_failed"},
+        {"start": T(30), "end": T(40), "reason": "unsupported"},
+    ]
 
 
 def test_query_timeline_full_windows_and_evidence(temp_db) -> None:
@@ -353,7 +394,7 @@ def test_metrics_layers_error_and_empty_states(temp_db) -> None:
     seed_timeline_run(
         104,
         metrics_points=[
-            {"ts": T(0), "metric": "app_fps", "value": None, "unit": "fps", "source": "gfxinfo", "reason": "unsupported", "dims": {}},
+            {"ts": T(0), "metric": "app_fps", "value": None, "unit": "fps", "source": "surfaceflinger", "reason": "unsupported", "dims": {}},
             {"ts": T(1), "metric": "mirror_fps", "value": None, "unit": "fps", "source": "mirror", "reason": "no_session", "dims": {}},
         ],
     )
@@ -386,3 +427,81 @@ def test_export_and_report_share_metrics_summary(temp_db) -> None:
     assert payload["environment"]["app"]["janky_pct"] == 1.5
     # 报表环境卡与查询层曲线同源：报表曲线中的最大值等于导出摘要的 max
     assert max(p["value"] for p in res["series"]["app_fps"]["points"] if p["value"] is not None) == summary["max"]
+
+
+def test_query_timeline_steps_timing_and_legacy_fallback(temp_db) -> None:
+    seed_timeline_run(106)
+    legacy_steps = query.query_timeline(106)["steps"]
+    assert len(legacy_steps) == 2
+    assert all(item["timing"] is None for item in legacy_steps)
+
+    s1_id = 106 * 100 + 1
+    valid_timing = {
+        "before_wait_ms": 300,
+        "exec_ms": 1200,
+        "after_wait_ms": 200,
+        "exec_ended_at": "2026-12-24T00:00:01.200Z",
+    }
+    with session_scope() as db:
+        row = db.get(StepResult, s1_id)
+        assert row is not None
+        row.output = {"timing": valid_timing}
+    query.invalidate(106)
+    step1 = next(
+        item for item in query.query_timeline(106)["steps"] if item["step_result_id"] == s1_id
+    )
+    assert step1["timing"] == {
+        **valid_timing,
+        "exec_ended_at": query.iso_ms(valid_timing["exec_ended_at"]),
+    }
+
+    # 字段缺失 / 非数值 / 非法 ISO 一律降级为 None，不影响报表查询。
+    for bad in (
+        {"before_wait_ms": 1, "exec_ms": 2, "exec_ended_at": T(1)},
+        {"before_wait_ms": "abc", "exec_ms": 2, "after_wait_ms": 1, "exec_ended_at": T(1)},
+        {**valid_timing, "after_wait_ms": True},
+        {**valid_timing, "exec_ended_at": "not-a-date"},
+    ):
+        with session_scope() as db:
+            row = db.get(StepResult, s1_id)
+            assert row is not None
+            row.output = {"timing": bad}
+        query.invalidate(106)
+        step1 = next(
+            item
+            for item in query.query_timeline(106)["steps"]
+            if item["step_result_id"] == s1_id
+        )
+        assert step1["timing"] is None
+
+
+def test_window_steps_overlap_uses_full_window_with_before_wait(temp_db) -> None:
+    """缩放窗口落在节点前置等待段内（started_at 之前）时，该节点仍应出现在 steps[] 中。"""
+    seed_timeline_run(107)
+    s1_id = 107 * 100 + 1
+    with session_scope() as db:
+        row = db.get(StepResult, s1_id)
+        assert row is not None
+        row.started_at = T(10)
+        row.ended_at = T(15)
+        row.output = {
+            "timing": {
+                "before_wait_ms": 2000,
+                "exec_ms": 4000,
+                "after_wait_ms": 1000,
+                "exec_ended_at": T(14),
+            }
+        }
+    query.invalidate(107)
+
+    def iso(sec: float) -> str:
+        return (datetime(2026, 12, 24, tzinfo=UTC) + timedelta(seconds=sec)).isoformat()
+
+    # 完整窗口为 [8s, 15s]；查询窗口 [8.2s, 9.2s] 完全落在前置等待内、started_at(10s) 之前。
+    res = query.query_timeline(107, from_ts=iso(8.2), to_ts=iso(9.2), layers="steps")
+    ids = [item["step_result_id"] for item in res["steps"]]
+    assert s1_id in ids
+
+    # 查询窗口在前置等待开始之前（[6s, 7.5s]）则不包含该步骤。
+    res_before = query.query_timeline(107, from_ts=iso(6), to_ts=iso(7.5), layers="steps")
+    assert s1_id not in [item["step_result_id"] for item in res_before["steps"]]

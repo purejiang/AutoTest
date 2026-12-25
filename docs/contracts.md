@@ -250,7 +250,8 @@ goto 目标、sub_script 存在性 warning）用 `schemas.validate_script()`。
   - 录制转换的间隔按「动作起点」（`created_at − duration_ms`）计算，长按/滑动的手势时长不会多算进等待；
     单次间隔上限取设置 `recording.gap_cap_ms`（默认 60000ms，旧实现硬截 15s），超限截断并在节点
     `description` 与转换 `warnings` 注明。
-  - anchored 下步骤 `output.schedule = {gap_ms, wait_ms, late_ms, interval_ms}`；`late_ms ≥ 1000` 时发
+  - anchored 下步骤 `output.schedule = {gap_ms, wait_ms, late_ms, interval_ms}`（仅 `passed` 分支写入，
+    失败/skipped 分支不写入）；`late_ms ≥ 1000` 时发
     `step_late` 运行事件（含 `step_id / late_ms / gap_ms / anchor_step_id`，5s 内不重复报）。
 - 失败处理顺序（与 UI 文案一致）：
   1. `when` 条件：`require` 不满足 → 节点直接 failed，**不重试**；`optional` 不满足 → skipped。
@@ -403,6 +404,27 @@ WS 订阅者从内存 pubsub 收实时事件；断线用 `?since_seq=n` 从 DB �
   `step_finished` / `step_skipped` payload 也带可选 `when`；无条件节点输出与 payload 不出现 `when`。
 - `WHEN_NOT_MET` 的 `error.details.when` 同样带该对象。
 - `duration_ms` 仍只统计动作（when 等待不算）；等待时长只记在 `when.waited_ms`（活跃时长口径，paused 不计）。
+
+**步骤分段计时 `output.timing`（additive，不改 DB 表）**
+- 非 `skipped` 的 `step_results.output.timing` 固定为
+  `{before_wait_ms, exec_ms, after_wait_ms, exec_ended_at}`；`skipped` 节点不写 `timing`。
+  不新增 DB 列、不改 `step_results.duration_ms` 与 `step_finished` 事件的既有语义，`steps.json` 随
+  `step_results.output` 原样带出。
+- `before_wait_ms`：首次 attempt 前 `delay_before_ms` 的**实际睡眠活跃耗时**（`sleep_interruptible`
+  前后 `active_elapsed_ms()` 差值，扣暂停）；不含 `when` 等待（见 `when.waited_ms`）与 retry 间隔
+  `retry_interval`（`delay_before` 只在首次 attempt 前执行一次）。在进入 `delay_before` 之前失败
+  （如 `when` 不满足、总超时保护环）的节点为 `0`。
+- `exec_ms`：恒等于该行的 `duration_ms`（最后一次 attempt 的活跃执行耗时，含 Boundary Guard
+  处置与重跑，扣暂停）。
+- `after_wait_ms`：`passed` 后 `delay_after_ms` 的实际睡眠活跃耗时（同样扣暂停）；失败路径
+  （含 `on_fail` handled 的 failed）为 `0`。
+- `exec_ended_at`：最后一次 attempt 动作结束、`delay_after` 开始前的 UTC ISO ms **墙钟**时间；
+  无 `delay_after` 的失败路径取写库时刻（`ended_at` 同基准，故 `exec_ended_at ≤ ended_at`）。
+  由此墙钟区间严格分段：`[started_at, exec_ended_at]` 为执行段（含执行期暂停墙钟），
+  `[exec_ended_at, ended_at]` 为后置停顿段（含后置停顿期暂停墙钟），`exec_ended_at - started_at` 与
+  `exec_ms` 仅相差执行期间的暂停墙钟。前置等待区间在图上对应两步之间的空隙
+  `[上一步 ended_at, 本步 started_at]`（内含 `delay_before`、首步前的 `when` 等待及上一步写库后的
+  截图/证据收尾）。
 
 ## 6. WebSocket（FastAPI 原生 WebSocket，路径挂在根，不走 /api）
 
@@ -777,14 +799,39 @@ POST /api/maintenance/orphans {dry_run?}；POST /api/maintenance/vacuum。
 首屏曲线、放大细节与点击现场均调用此接口，仅范围/层/分页不同。日志与连接记录分页必返回 `total` 与 `next_cursor`，不静默截断。进程内按 `(run_id, artifact_id, path, mtime_ns, size)` 缓存解析结果；运行删除/产物清理后按 `run_id` 失效。
 
 **时间与区间**：所有时间 UTC 存储与查询、界面按浏览器时区显示；统一半开区间 `[start, end)`，边界记录只落一边；请求范围超出运行范围时裁剪并返回 `selection.clipped=true`。
-选中规则（响应 `selection.kind`）：`step`（点击步骤区间 → 步骤完整起止）、`bucket`（点击折线/空白 → 采样点所在桶，桶边界取相邻采样点中点、桶不重叠）、`context`（点击失败/截图/连接节点，有归属步骤用步骤区间，否则前后各 1.5s 并标上下文窗口）、`custom`（拖拽框选精确窗口）、`full`（首屏全段）。详情顶部始终显示实际选中起止时间与 `kind`。
+选中规则（响应 `selection.kind`）：`step`（点击步骤/步骤泳道/步骤列表 → **节点完整窗口 `[前置等待开始, 后置等待结束]`**，即 `[started_at - before_wait_ms, ended_at]`；无 `timing` 或 `before_wait_ms=0` 时即 `[started_at, ended_at]`；窗口宽度为 0 或无有效起止时回退前后各 1.5s 上下文）、`bucket`（点击折线/空白 → 采样点所在桶，桶边界取相邻采样点中点、桶不重叠）、`context`（点击失败/截图/连接节点，有归属步骤用步骤完整窗口，否则前后各 1.5s 并标上下文窗口）、`custom`（拖拽框选精确窗口）、`full`（首屏全段）。详情顶部始终显示实际选中起止时间与 `kind`。
+前端选窗与主图视野解耦：上述选中规则决定**右侧详情证据窗口**（独立按 `from/to` 请求证据，主图高亮该窗口）；主图曲线、步骤列表与覆盖状态只随 `dataZoom` 缩放范围（`zoom`）变化，点击节点/框选详情不再缩没曲线与步骤列表。「回到全段」同时清除缩放与详情选窗。
+查询窗口 `steps[]` 过滤与前端像素对齐：响应 `steps[]` 与请求 `[from, to]` 的重叠判断按**节点完整窗口** `[started_at - before_wait_ms, ended_at]`（无 `timing` 时为 `[started_at, ended_at]`）相交计算，避免缩放视野落在某节点前置等待段内时该节点被漏掉；前端主图曲线区与步骤泳道所有 `xAxis` 必须显式设置 `containShape: false`、`boundaryGap: false`（防止 ECharts 因柱状图 `containShape` 默认在全窗口下扩展主轴映射区间、导致与泳道刻度错位），并共用同一 `run.range` domain 与同一组 `dataZoom` 百分比状态（数据刷新 `setOption` 不得重置 `dataZoom` 缩放位置），保证任何缩放比例下紫色色带、泳道、X 轴刻度像素级对齐。
+
+**步骤分段计时展示（additive）**：`steps[]` 每项附带 `timing`（取自 `step_results.output.timing`，
+`skipped`/旧运行/非法数据为 `null`）。**全局唯一「节点完整窗口」定义**（纯函数 `stepFullWindowMs`）：
+`startMs = started_at - (timing ? max(0, before_wait_ms) : 0)`，`endMs = ended_at`（`ended_at < started_at` 视为无效）。
+**紫色背景带、泳道条整体、选中描边框、右侧证据窗口、左列表起止时间五处全部严格使用该区间，逐像素对齐**：
+- 曲线区背景 `markArea` 色带：画节点完整窗口 `[startMs, endMs]`，左边缘即前置等待开始，右边缘即后置等待结束；
+  节点无前置/后置等待（`before_wait_ms=0` 或无 `timing`）时即 `[started_at, ended_at]`。
+- **X 轴下方独立步骤泳道**（`custom` series，替代原曲线上的「节点」散点圆点）：
+  条厚统一 `8px`，整条严格铺满 `[startMs, endMs]`，内部从左到右依次为三段（相邻段右侧留 `1px` 间隙）：
+  1. **前置等待（浅灰 `--muted`，`opacity=0.2`）**：`[startMs, started_at]`，仅当 `startMs < started_at` 时绘制；
+  2. **执行（状态色实色，`opacity=0.95`）**：`[started_at, execEndMs]`，其中
+     `execEndMs = clamp(exec_ended_at, started_at, endMs)`（无 `timing` 时取 `endMs`）；
+  3. **后置停顿（中灰，`opacity=0.5`）**：`[execEndMs, endMs]`，仅当 `endMs > execEndMs` 时绘制。
+  三段首尾相接，因此**泳道整条与紫色色带左右边缘完全一致**，选中描边框也只框 `[startMs, endMs]`。
+  步骤泳道与主图共用 `dataZoom` 缩放与 `min/max` domain，重叠步骤按 `startMs ~ endMs` 分 lane（最多 4 行）；
+  点击泳道条形等价于点击该步骤：右侧详情证据窗口切到该完整窗口，不改变主图缩放范围。
+- 右侧详情头部与左列表分段提示写为「前置等待 X + 执行 Y + 后置停顿 Z」（三段之和即完整窗口宽度）；
+  列表行右侧大字号耗时仍显示执行耗时 `duration_ms`（title 注明「执行耗时，不含前置/后置等待」）。
+  图高保持 `440` 不变。
+
+**曲线缺口（原 UI「断点」标签）**：`gaps` 仍按区间返回 `{start, end, reason}`；界面只在某条曲线**有有效点**
+（`points.length > 0`）且存在缺口时显示「曲线缺口」标签，并标注曲线来源与 `reason` 中文原因；某曲线整段无有效点
+（`points` 为空）时不显示缺口列表，避免与上方的「曲线不可用」提示重复误导。
 
 **两类帧率与 `metrics` 产物**：
 - `app_fps`：前台应用渲染帧率，服务端周期读 `dumpsys gfxinfo <pkg> framestats`（默认 5s，`capture.app_fps.interval_s` 控制，0=关闭额外 adb）。同一前台包用相邻 `frames` 差 / 实际耗时，首点或切换应用用 `fps_recent`。
 - `mirror_fps`：镜像编码输出帧率，1s 读 `mirror.get_session(serial)` 的 `stats()/status()`（只读内存计数，不操作设备、不依赖浏览器诊断上报或全局诊断日志），附 `session_id / max_fps / width / height / scale_pct / subscribers / dropped`。
 - 两条曲线独立呈现，不合并、不求平均；共用的是**同一运行级 `kind=metrics` 产物（JSONL，一行一个指标点）与同一读取接口**，采样适配器分开。指标点格式：
   `{ts, metric, value(number|null), unit, source, dims{...}, reason?}`；一条曲线只有一个单位；`value=null` 表示缺失（带 `reason`：`unsupported|sample_failed|no_session|not_running|session_changed`），`0` 是有效值。
-- 缺口断线：`null` 点断线；相邻点间隔 `> max(2.5 × interval, interval + 1s)` 断线（`reason="gap"`）；`app_changed`（前台包名变化）、`session_changed` 断线并标注。不插值、不把缺口画成直线、不把 0 当缺失。降采样按桶返回 min/max 保住尖峰，且不跨缺口连线。
+- 缺口断线：`null` 点断线，**相邻且同 `reason` 的连续 `null` 点合并为一个缺口区间 `[首个 null ts, 末个连续 null ts]`**（reason 变化或中间出现有效点即拆开，不跨有效段合并）；相邻点间隔 `> max(2.5 × interval, interval + 1s)` 断线（`reason="gap"`）；`app_changed`（前台包名变化）、`session_changed` 断线并标注。不插值、不把缺口画成直线、不把 0 当缺失。降采样按桶返回 min/max 保住尖峰，且不跨缺口连线。
 - 高频指标只写 `app_fps`、`app_janky_pct`、`mirror_fps`；存储/网络/电量/内存上下文仍由 `device_state` JSONL 提供，查询层合并为与时间轴同步的附加轨道（不同单位不共用纵轴）。
 
 **日志索引与截图时间**：

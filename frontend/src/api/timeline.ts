@@ -1,5 +1,5 @@
 // 运行报表查询接口（契约 §7.5.1）
-import { useQuery } from '@tanstack/vue-query'
+import { keepPreviousData, useQuery } from '@tanstack/vue-query'
 import { computed, toValue, type MaybeRefOrGetter } from 'vue'
 
 import type { RunTimeline, TimelineKind } from '@/features/runs/timeline/types'
@@ -58,7 +58,8 @@ export function useRunTimeline(
       }),
     enabled,
     staleTime: 0,
-    // 查询键包含完整时间窗与分页游标；键变化时旧 signal 由 vue-query 取消，慢响应不会回写新选择。
+    // 切换选窗/缩放时保留上一次数据避免闪空白；慢响应由 signal 取消、不会回写新选择。
+    placeholderData: keepPreviousData,
     refetchOnWindowFocus: false,
   })
 }

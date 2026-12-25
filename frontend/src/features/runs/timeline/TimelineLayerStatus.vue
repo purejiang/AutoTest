@@ -1,37 +1,30 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 
-import { LAYER_STATE_LABEL, TIMELINE_LAYERS, type RunTimeline } from './types'
+import type { RunTimeline } from './types'
+import { buildLayerStatusItems } from './lib/layerStatus'
 
 const props = defineProps<{ data: RunTimeline }>()
 
-const items = computed(() =>
-  TIMELINE_LAYERS.map((item) => {
-    const layer = props.data.layers[item.key as keyof RunTimeline['layers']]
-    const state = layer?.state ?? 'not_enabled'
-    return {
-      key: item.key,
-      name: item.label,
-      state,
-      stateLabel: LAYER_STATE_LABEL[state],
-      reason: layer?.reason || '',
-    }
-  }),
-)
+const items = computed(() => buildLayerStatusItems(props.data))
+const availableCount = computed(() => items.value.filter((item) => item.state === 'available').length)
 </script>
 
 <template>
-  <div class="timeline-layer-status" aria-label="采集覆盖说明">
-    <span
-      v-for="item in items"
-      :key="item.key"
-      class="tl-layer-chip"
-      :class="`state-${item.state}`"
-      :title="item.reason ? `${item.name}：${item.stateLabel}（${item.reason}）` : `${item.name}：${item.stateLabel}`"
-    >
-      <span class="tl-layer-dot" />
-      <span>{{ item.name }}</span>
-      <span class="tl-layer-state">{{ item.state === 'available' ? '已采集' : item.state === 'empty' ? '范围内无记录' : item.stateLabel }}</span>
-    </span>
+  <div class="tl-layer-bar" aria-label="采集覆盖说明">
+    <span class="tl-layer-summary">已采集 {{ availableCount }}/{{ items.length }}</span>
+    <ul class="tl-layer-list">
+      <li
+        v-for="item in items"
+        :key="item.key"
+        class="tl-layer-item"
+        :class="`tone-${item.tone}`"
+        :title="item.tooltip"
+      >
+        <span class="tl-layer-dot" aria-hidden="true" />
+        <span class="tl-layer-name">{{ item.name }}</span>
+        <span v-if="item.stateText" class="tl-layer-state">{{ item.stateText }}</span>
+      </li>
+    </ul>
   </div>
 </template>

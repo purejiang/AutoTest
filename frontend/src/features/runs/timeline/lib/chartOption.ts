@@ -4,6 +4,7 @@
 // （帧率 / 内存 / 电量 / 存储 / 卡顿率 …），通过标签开关控制显示哪些曲线。
 import type {
   TimelineNode,
+  TimelineRange,
   TimelineSeries,
   TimelineStep,
   TimelineTrack,
@@ -11,6 +12,7 @@ import type {
 
 import { isoToMs } from './buckets'
 import { splitByGaps } from './gaps'
+import { buildStepLanes, execWindowMs, stepFullWindowMs, type StepLaneItem } from './stepSegments'
 
 export interface ChartPalette {
   accent: string
@@ -34,7 +36,13 @@ export interface ChartInput {
   visibleTracks?: Record<string, boolean>
   /** 当前选中的节点：高亮对应步骤色块与节点散点。 */
   selectedStepId?: string | null
+  /** 主图与泳道共用的 dataZoom 百分比（0~100），数据刷新时保持不变。 */
+  zoomPercent?: { start: number; end: number }
+  /** 右侧详情当前对应的证据时间窗（在图上画虚线高亮框，不改变主图缩放 domain）。 */
+  selectionRange?: TimelineRange | null
   tracks: Record<string, TimelineTrack>
+  /** 运行完整时间范围：主时间轴与底部步骤泳道共用同一 domain，保证缩放严格同步。 */
+  range?: TimelineRange
   steps: TimelineStep[]
   nodes: {
     failures: TimelineNode[]
@@ -57,15 +65,15 @@ export const TRACK_META: Record<string, { label: string; fields: Array<{ key: st
 }
 
 const TRACK_COLOR_KEY: Record<string, keyof ChartPalette> = {
-  memory: 'accent',
+  memory: 'warn',
   battery: 'pass',
   storage: 'info',
   janky: 'fail',
 }
 
 const CHART_HEIGHT = 440
-const GRID_TOP = 32
-const GRID_HEIGHT = 330
+// 顶部 0–20px 留给 toolbox 缩放/框选图标，30–44px 留给 Y 轴名称，避免二者与刻度重叠。
+const GRID_TOP = 48
 
 function axisTimeLabel(value: number): string {
   const date = new Date(value)
@@ -137,27 +145,50 @@ export function buildChartOption(input: ChartInput, palette: ChartPalette): Reco
   })
   const networkDensity = input.nodes.network_density ?? []
 
-  // 单绘图区：x 轴固定为时间；y 轴按可见指标逐个创建，左右交替并偏移避免重叠。
+  // 主绘图区（曲线）+ 底部 X 轴下方的步骤泳道：共用左右边距和同一时间 domain，泳道保持扁平。
+  const laneLayout = buildStepLanes(input.steps)
+  const laneHeight = laneLayout.laneCount * 14
+  const laneBottom = 30
+  const mainBottom = laneBottom + laneHeight + 34
   const grids: Array<Record<string, unknown>> = [
-    { left: 66, right: 66, top: GRID_TOP, height: GRID_HEIGHT, containLabel: false },
+    { left: 66, right: 66, top: GRID_TOP, bottom: mainBottom, containLabel: false },
+    { left: 66, right: 66, bottom: laneBottom, height: laneHeight, containLabel: false },
   ]
+  const rangeStartMs = isoToMs(input.range?.start ?? null)
+  const rangeEndMs = isoToMs(input.range?.end ?? null)
+  const hasDomain =
+    rangeStartMs !== null && rangeEndMs !== null && rangeEndMs > rangeStartMs
+  const domainProps = hasDomain ? { min: rangeStartMs, max: rangeEndMs } : {}
+  // 显式关闭 containShape 与 boundaryGap：主轴含「连接记录」bar 时，ECharts 默认 containShape=true
+  // 会在全窗口下把主轴映射区间左右各扩半根柱宽，导致主轴色带与泳道条错位（越靠左偏得越多）。
   const xAxes: Array<Record<string, unknown>> = [
     {
       type: 'time',
       gridIndex: 0,
-      name: '时间',
-      nameLocation: 'middle',
-      nameGap: 28,
-      nameTextStyle: { color: palette.muted, fontSize: 10 },
+      ...domainProps,
+      containShape: false,
+      boundaryGap: false,
       axisLine: { lineStyle: { color: palette.line } },
       axisTick: { show: false },
       axisLabel: {
         color: palette.muted,
         fontSize: 11,
         show: true,
+        margin: 10,
         hideOverlap: true,
         formatter: axisTimeLabel,
       },
+      splitLine: { show: false },
+    },
+    {
+      type: 'time',
+      gridIndex: 1,
+      ...domainProps,
+      containShape: false,
+      boundaryGap: false,
+      axisLine: { show: false },
+      axisTick: { show: false },
+      axisLabel: { show: false },
       splitLine: { show: false },
     },
   ]
@@ -167,12 +198,17 @@ export function buildChartOption(input: ChartInput, palette: ChartPalette): Reco
   const seriesUnits = new Map<string, string>()
 
   function stepMarkAreaData(): Array<[Record<string, unknown>, Record<string, unknown>]> {
-    return input.steps.map((step) => {
+    const items: Array<[Record<string, unknown>, Record<string, unknown>]> = []
+    for (const step of input.steps) {
       const failed = step.status === 'failed' || step.status === 'error'
       const selected = Boolean(input.selectedStepId && step.step_id === input.selectedStepId)
-      return [
+      // 紫色背景带画节点完整窗口 [前置等待开始, 后置等待结束]（无前后置时为执行区间）
+      const win = stepFullWindowMs(step)
+      if (!win) continue
+      const { startMs: start, endMs: end } = win
+      items.push([
         {
-          xAxis: isoToMs(step.started_at),
+          xAxis: start,
           itemStyle: {
             color: failed ? palette.failSoft : palette.accentSoft,
             ...(selected
@@ -180,17 +216,21 @@ export function buildChartOption(input: ChartInput, palette: ChartPalette): Reco
               : {}),
           },
         },
-        { xAxis: isoToMs(step.ended_at) },
-      ]
-    })
+        { xAxis: end },
+      ])
+    }
+    return items
   }
 
   let visibleAxisCount = 0
-  function addYAxis(name: string, options: { hidden?: boolean; showSplitLine?: boolean } = {}): number {
+  function addYAxis(
+    name: string,
+    options: { hidden?: boolean; showSplitLine?: boolean; formatLabel?: (value: number) => string } = {},
+  ): number {
     const index = yAxes.length
     const hidden = options.hidden ?? false
     const side = visibleAxisCount % 2 === 0 ? 'left' : 'right'
-    const offset = Math.floor(visibleAxisCount / 2) * 50
+    const offset = Math.floor(visibleAxisCount / 2) * 56
     yAxes.push({
       type: 'value',
       gridIndex: 0,
@@ -198,8 +238,13 @@ export function buildChartOption(input: ChartInput, palette: ChartPalette): Reco
       position: hidden ? 'right' : side,
       offset: hidden ? 0 : offset,
       show: !hidden,
-      nameTextStyle: { color: palette.muted, fontSize: 10 },
-      axisLabel: { color: palette.muted, fontSize: 10 },
+      nameGap: 8,
+      nameTextStyle: { color: palette.muted, fontSize: 11 },
+      axisLabel: {
+        color: palette.muted,
+        fontSize: 11,
+        ...(options.formatLabel ? { formatter: options.formatLabel } : {}),
+      },
       splitLine: {
         show: Boolean(options.showSplitLine) && !hidden,
         lineStyle: { color: palette.lineSoft, type: 'dashed' },
@@ -213,14 +258,17 @@ export function buildChartOption(input: ChartInput, palette: ChartPalette): Reco
   let fpsAxisIndex: number | null = null
   if (activeMetrics.length > 0) {
     const unit = activeMetrics[0] && input.series[activeMetrics[0].key]?.unit
-    fpsAxisIndex = addYAxis(`帧率${unit ? ` (${unit})` : ''}`, { showSplitLine: true })
+    fpsAxisIndex = addYAxis(unit || 'fps', { showSplitLine: true })
   }
 
   const trackAxisIndex: Record<string, number> = {}
   for (const key of trackKeys) {
     const unit = input.tracks[key]?.unit
-    trackAxisIndex[key] = addYAxis(`${TRACK_META[key].label}${unit ? ` (${unit})` : ''}`, {
+    // 内存 pss_kb 数值常在几十万，轴名标 MB、刻度换算成 MB 避免 800,000 这类长数字与名称挤在一起。
+    const isKb = unit === 'kb'
+    trackAxisIndex[key] = addYAxis(`${TRACK_META[key].label}${isKb ? ' (MB)' : unit ? ` (${unit})` : ''}`, {
       showSplitLine: visibleAxisCount === 0,
+      ...(isKb ? { formatLabel: (value: number) => String(Math.round(value / 1024)) } : {}),
     })
   }
 
@@ -233,6 +281,17 @@ export function buildChartOption(input: ChartInput, palette: ChartPalette): Reco
   if (yAxes.length === 0) {
     addYAxis('', { hidden: true })
   }
+  // 泳道专用 y 轴（隐藏刻度与轴名，仅用于 custom series 坐标换算，避免左下角与主图刻度重叠）。
+  const laneAxisIndex = yAxes.length
+  yAxes.push({
+    type: 'value',
+    gridIndex: 1,
+    name: '',
+    min: 0,
+    max: laneLayout.laneCount,
+    show: false,
+    splitLine: { show: false },
+  })
   const primaryAxisIndex = fpsAxisIndex ?? trackAxisIndex[trackKeys[0] ?? ''] ?? 0
 
   let hasMarkerHost = false
@@ -304,32 +363,67 @@ export function buildChartOption(input: ChartInput, palette: ChartPalette): Reco
   }
 
   series.push({
-    name: '节点',
-    type: 'scatter',
-    xAxisIndex: 0,
-    yAxisIndex: primaryAxisIndex,
-    symbolSize: 11,
+    name: '步骤泳道',
+    type: 'custom',
+    xAxisIndex: 1,
+    yAxisIndex: laneAxisIndex,
     clip: false,
     z: 8,
     cursor: 'pointer',
-    data: input.steps
-      .map((step) => {
-        const start = isoToMs(step.started_at)
-        const end = isoToMs(step.ended_at)
-        if (start === null || end === null) return null
-        const selected = Boolean(input.selectedStepId && step.step_id === input.selectedStepId)
-        return {
-          value: [Math.round((start + end) / 2), 0],
-          symbolSize: selected ? 15 : 11,
-          itemStyle: {
-            color: stepStatusColor(palette, step.status),
-            borderColor: selected ? palette.ink : palette.panel,
-            borderWidth: selected ? 2.5 : 1.5,
+    encode: { x: 0, y: 1 },
+    renderItem: (
+      params: { dataIndex?: number },
+      api: { coord: (v: number[]) => number[]; size: (v: number[]) => number[] },
+    ) => {
+      const item: StepLaneItem | undefined = laneLayout.items[Number(params.dataIndex ?? -1)]
+      if (!item) return { type: 'group', children: [] }
+      // 整条固定 8px 高，严格铺满完整窗口 [前置等待开始, 后置等待结束]（与上方紫色色带左右边缘对齐）。
+      const height = 8
+      const statusColor = stepStatusColor(palette, item.step.status)
+      const children: Array<Record<string, unknown>> = []
+      for (const seg of item.segments) {
+        const x1 = Number(api.coord([seg.startMs, item.lane])[0])
+        const x2 = Number(api.coord([seg.endMs, item.lane])[0])
+        const centerY = Number(api.coord([seg.startMs, item.lane + 0.5])[1])
+        // 前置浅灰、后置中灰，与执行实色拉开层次；每段右侧留 1px 缝防止相邻段连成一片。
+        const rawWidth = Math.abs(x2 - x1)
+        const minWidth = seg.kind === 'exec' ? 2 : 1
+        const width = rawWidth > minWidth ? rawWidth - 1 : minWidth
+        const style: Record<string, unknown> =
+          seg.kind === 'before'
+            ? { fill: palette.muted, opacity: 0.2 }
+            : seg.kind === 'after'
+              ? { fill: palette.muted, opacity: 0.5 }
+              : { fill: statusColor, opacity: 0.95 }
+        children.push({
+          type: 'rect',
+          shape: { x: Math.min(x1, x2), y: centerY - height / 2, width, height, r: 2 },
+          style,
+        })
+      }
+      const selected = Boolean(input.selectedStepId && input.selectedStepId === item.step.step_id)
+      if (selected) {
+        const x1 = Number(api.coord([item.leftMs, item.lane])[0])
+        const x2 = Number(api.coord([item.rightMs, item.lane])[0])
+        const centerY = Number(api.coord([item.leftMs, item.lane + 0.5])[1])
+        children.push({
+          type: 'rect',
+          shape: {
+            x: Math.min(x1, x2) - 1.5,
+            y: centerY - height / 2 - 1.5,
+            width: Math.max(3, Math.abs(x2 - x1)) + 3,
+            height: height + 3,
+            r: 3,
           },
-          step,
-        }
-      })
-      .filter((item) => item !== null),
+          style: { fill: 'transparent', stroke: palette.ink, lineWidth: 1.5 },
+        })
+      }
+      return { type: 'group', children }
+    },
+    data: laneLayout.items.map((item) => ({
+      value: [item.leftMs, item.lane],
+      step: item.step,
+    })),
   })
 
   if (densityAxisIndex !== null) {
@@ -372,11 +466,34 @@ export function buildChartOption(input: ChartInput, palette: ChartPalette): Reco
     })
   }
 
+  // 当前右侧详情证据窗口高亮框：只作位置参照，不缩放主图、不参与 tooltip。
+  const selStart = isoToMs(input.selectionRange?.start ?? null)
+  const selEnd = isoToMs(input.selectionRange?.end ?? null)
+  if (selStart !== null && selEnd !== null && selEnd > selStart) {
+    series.push({
+      name: '证据选区',
+      type: 'line',
+      xAxisIndex: 0,
+      yAxisIndex: primaryAxisIndex,
+      data: [],
+      silent: true,
+      markArea: {
+        silent: true,
+        itemStyle: { color: palette.accentSoft, borderColor: palette.accent, borderWidth: 1, borderType: 'dashed' },
+        label: { show: false },
+        data: [[{ xAxis: selStart }, { xAxis: selEnd }]],
+      },
+      z: 2,
+    })
+  }
+
   // 同侧多个 y 轴需要额外边距，避免轴名/刻度被裁掉。
   const axesPerSide = Math.max(1, Math.ceil(Math.max(1, visibleAxisCount) / 2))
-  const axisMargin = 66 + (axesPerSide - 1) * 52
+  const axisMargin = 76 + (axesPerSide - 1) * 60
   grids[0].left = axisMargin
   grids[0].right = axisMargin
+  grids[1].left = axisMargin
+  grids[1].right = axisMargin
 
   return {
     animation: false,
@@ -386,11 +503,21 @@ export function buildChartOption(input: ChartInput, palette: ChartPalette): Reco
     xAxis: xAxes,
     yAxis: yAxes,
     dataZoom: [
-      { type: 'inside', xAxisIndex: 0, filterMode: 'none', zoomOnMouseWheel: 'shift', moveOnMouseMove: true },
+      {
+        type: 'inside',
+        xAxisIndex: [0, 1],
+        filterMode: 'none',
+        zoomOnMouseWheel: 'shift',
+        moveOnMouseMove: true,
+        start: input.zoomPercent?.start ?? 0,
+        end: input.zoomPercent?.end ?? 100,
+      },
       {
         type: 'slider',
-        xAxisIndex: 0,
+        xAxisIndex: [0, 1],
         filterMode: 'none',
+        start: input.zoomPercent?.start ?? 0,
+        end: input.zoomPercent?.end ?? 100,
         height: 20,
         bottom: 4,
         borderColor: palette.line,
@@ -434,14 +561,23 @@ export function buildChartOption(input: ChartInput, palette: ChartPalette): Reco
         const rows: string[] = []
         for (const param of params) {
           const name = String(param.seriesName ?? '')
-          if (!name || name === '标注') continue
+          if (!name || name === '标注' || name === '证据选区') continue
           const marker = typeof param.marker === 'string' ? param.marker : ''
-          if (name === '节点') {
+          if (name === '步骤泳道' || name === '节点') {
             const step = (param.data as { step?: TimelineStep } | undefined)?.step
             if (!step) continue
-            rows.push(
-              `${marker}<b>${escapeHtml(step.name)}</b> · ${stepStatusLabel(step.status)} · ${tooltipDuration(step.duration_ms)}`,
-            )
+            if (execWindowMs(step) && step.timing) {
+              const win = stepFullWindowMs(step)
+              const winSpan = win ? win.endMs - win.startMs : step.duration_ms
+              rows.push(
+                `${marker}<b>${escapeHtml(step.name)}</b> · ${stepStatusLabel(step.status)} · 完整窗口 ${tooltipDuration(winSpan)}`,
+                `${marker}<span style="opacity:0.75">前置等待 ${tooltipDuration(step.timing.before_wait_ms)} + 执行 ${tooltipDuration(step.timing.exec_ms)} + 后置停顿 ${tooltipDuration(step.timing.after_wait_ms)}</span>`,
+              )
+            } else {
+              rows.push(
+                `${marker}<b>${escapeHtml(step.name)}</b> · ${stepStatusLabel(step.status)} · ${tooltipDuration(step.duration_ms)}`,
+              )
+            }
             continue
           }
           let value: number | null = null

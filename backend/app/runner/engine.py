@@ -647,7 +647,9 @@ def run_script_with_context(ctx: RunContext) -> dict[str, Any]:
                 delay_ms = wait_ms
             else:
                 delay_ms = gap_ms
+            before_wait_start = ctx.active_elapsed_ms()
             ctx.sleep_interruptible(delay_ms)
+            before_wait_ms = max(0, ctx.active_elapsed_ms() - before_wait_start)
 
             retry_count, retry_interval = _retry_policy(ctx, step)
             attempts = 0
@@ -655,6 +657,8 @@ def run_script_with_context(ctx: RunContext) -> dict[str, Any]:
             fail_output: dict[str, Any] | None = None
             fail_plan: _OnFailPlan | None = None
             step_duration = 0
+            after_wait_ms = 0
+            exec_ended_iso: str | None = None
 
             while True:
                 attempts += 1
@@ -674,6 +678,7 @@ def run_script_with_context(ctx: RunContext) -> dict[str, Any]:
                         exc.error,
                         None,
                         when_info=when_info,
+                        before_wait_ms=before_wait_ms,
                     )
                     outcomes[step.id] = "failed"
                     raise
@@ -701,6 +706,7 @@ def run_script_with_context(ctx: RunContext) -> dict[str, Any]:
                     output = _execute_with_boundary(ctx, step, index, timeout_ms, boundary_reruns)
                 except BoundaryStepFailure as exc:
                     step_duration = max(0, ctx.active_elapsed_ms() - started_active)
+                    exec_ended_iso = now_iso()
                     _fail_boundary_step(
                         ctx,
                         step,
@@ -712,9 +718,12 @@ def run_script_with_context(ctx: RunContext) -> dict[str, Any]:
                         when_info,
                         steps,
                         outcomes,
+                        before_wait_ms=before_wait_ms,
+                        exec_ended_iso=exec_ended_iso,
                     )
                 except RunStopped:
                     step_duration = max(0, ctx.active_elapsed_ms() - started_active)
+                    exec_ended_iso = now_iso()
                     stop_error = {"code": "STOPPED", "message": "run stopped"}
                     _record_attempt(
                         ctx,
@@ -727,6 +736,8 @@ def run_script_with_context(ctx: RunContext) -> dict[str, Any]:
                         stop_error,
                         None,
                         when_info=when_info,
+                        before_wait_ms=before_wait_ms,
+                        exec_ended_iso=exec_ended_iso,
                     )
                     raise
                 except BaseException as exc:  # noqa: BLE001 - 统一转 step error
@@ -747,11 +758,13 @@ def run_script_with_context(ctx: RunContext) -> dict[str, Any]:
                             _error_from_exception(exc),
                             None,
                             when_info=when_info,
+                            before_wait_ms=before_wait_ms,
                         )
                         outcomes[step.id] = "failed"
                         _skip_remaining(ctx, steps, index + 1, outcomes)
                         raise
                     step_duration = max(0, ctx.active_elapsed_ms() - started_active)
+                    exec_ended_iso = now_iso()
                     step_error = _error_from_exception(exc)
                     fail_output = _output_from_exception(exc)
                     # 超时不做自动重试：动作可能已经注入，重试会重复点击/滑动。
@@ -784,13 +797,18 @@ def run_script_with_context(ctx: RunContext) -> dict[str, Any]:
                         fail_error,
                         fail_output,
                         when_info=when_info,
+                        before_wait_ms=before_wait_ms,
+                        exec_ended_iso=exec_ended_iso,
                     )
                     outcomes[step.id] = _outcome_for(fail_plan)
                     break
                 else:
                     step_duration = max(0, ctx.active_elapsed_ms() - started_active)
+                    exec_ended_iso = now_iso()
                     retry_used[step.id] = 0
+                    after_wait_start = ctx.active_elapsed_ms()
                     ctx.sleep_interruptible(_step_delay_ms(ctx, step, "delay_after_ms"))
+                    after_wait_ms = max(0, ctx.active_elapsed_ms() - after_wait_start)
                     if step_schedule is not None:
                         output = {**dict(output or {}), "schedule": step_schedule}
                     step_result_id = _record_attempt(
@@ -804,6 +822,9 @@ def run_script_with_context(ctx: RunContext) -> dict[str, Any]:
                         None,
                         output,
                         when_info=when_info,
+                        before_wait_ms=before_wait_ms,
+                        after_wait_ms=after_wait_ms,
+                        exec_ended_iso=exec_ended_iso,
                     )
                     # 可选：每个节点执行完补一张截图（圈出点击位置），挂在该步证据里。
                     _capture_step_screenshot(ctx, step, step_result_id, output)
@@ -1286,6 +1307,9 @@ def _fail_boundary_step(
     when_info: dict[str, Any] | None,
     steps: list[Any],
     outcomes: dict[str, str],
+    *,
+    before_wait_ms: int = 0,
+    exec_ended_iso: str | None = None,
 ) -> None:
     """边界失败统一收口：留证 → boundary_violation → 当前节点 failed → 其余 skipped → RunFailed。"""
     address = ctx.node_address(index)
@@ -1320,6 +1344,8 @@ def _fail_boundary_step(
         error,
         output,
         when_info=when_info,
+        before_wait_ms=before_wait_ms,
+        exec_ended_iso=exec_ended_iso,
     )
     outcomes[step.id] = "failed"
     _skip_remaining(ctx, steps, index + 1, outcomes)
@@ -1449,8 +1475,11 @@ def _insert_step_result(
     output: dict[str, Any] | None,
     when_info: dict[str, Any] | None = None,
     address: str | None = None,
+    before_wait_ms: int = 0,
+    after_wait_ms: int = 0,
+    exec_ended_iso: str | None = None,
 ) -> tuple[int, dict[str, Any], dict[str, Any] | None]:
-    """统一插入 StepResult：补 when/sub_script/node_address，反写截图 artifact 归属。"""
+    """统一插入 StepResult：补 when/timing/sub_script/node_address，反写截图 artifact 归属。"""
     merged = dict(output or {})
     if when_info is not None:
         merged["when"] = when_info
@@ -1459,6 +1488,15 @@ def _insert_step_result(
         merged["sub_script"] = sub_meta
     node_address = address or ctx.node_address(index)
     merged["node_address"] = node_address
+
+    ended_iso = now_iso()
+    if status != "skipped":
+        merged["timing"] = {
+            "before_wait_ms": max(0, int(before_wait_ms)),
+            "exec_ms": max(0, int(duration_ms)),
+            "after_wait_ms": max(0, int(after_wait_ms)),
+            "exec_ended_at": exec_ended_iso or ended_iso,
+        }
 
     step_result_id = 0
     try:
@@ -1472,7 +1510,7 @@ def _insert_step_result(
                 status=status,
                 attempts=int(attempts),
                 started_at=started_iso,
-                ended_at=now_iso(),
+                ended_at=ended_iso,
                 duration_ms=int(duration_ms),
                 error=error,
                 output=merged,
@@ -1609,6 +1647,9 @@ def _record_attempt(
     output: dict[str, Any] | None,
     *,
     when_info: dict[str, Any] | None = None,
+    before_wait_ms: int = 0,
+    after_wait_ms: int = 0,
+    exec_ended_iso: str | None = None,
 ) -> int:
     address = ctx.node_address(index)
     step_result_id, output, sub_meta = _insert_step_result(
@@ -1623,6 +1664,9 @@ def _record_attempt(
         output=output,
         when_info=when_info,
         address=address,
+        before_wait_ms=before_wait_ms,
+        after_wait_ms=after_wait_ms,
+        exec_ended_iso=exec_ended_iso,
     )
 
     # 子脚本容器因内部节点失败而失败时，真正的失败现场在内部节点：容器不再截图/存证据，

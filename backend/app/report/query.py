@@ -394,6 +394,7 @@ def build_series(
     segments: list[list[dict[str, Any]]] = []
     gaps: list[dict[str, Any]] = []
     current: list[dict[str, Any]] = []
+    open_gap: dict[str, Any] | None = None
     threshold = (
         max(GAP_MULTIPLIER * float(interval_s), float(interval_s) + 1.0)
         if interval_s and interval_s > 0
@@ -404,20 +405,23 @@ def build_series(
             reason = str(point.get("reason") or "missing")
             if current:
                 segments.append(current)
-                gaps.append(
-                    {
-                        "start": current[-1]["ts"],
-                        "end": point["ts"],
-                        "reason": reason,
-                    }
-                )
+                gap = {
+                    "start": current[-1]["ts"],
+                    "end": point["ts"],
+                    "reason": reason,
+                }
+                gaps.append(gap)
                 current = []
-            # 合并连续缺口点为单个缺口区间
-            if gaps and gaps[-1]["start"] == gaps[-1]["end"] and gaps[-1]["reason"] == reason:
-                gaps[-1]["end"] = point["ts"]
+                open_gap = gap
+            # 合并连续且同 reason 的 null 缺口点（遇到有效点即关闭 open_gap，绝不跨有效段合并）
+            if open_gap is not None and open_gap["reason"] == reason:
+                open_gap["end"] = point["ts"]
             else:
-                gaps.append({"start": point["ts"], "end": point["ts"], "reason": reason})
+                gap = {"start": point["ts"], "end": point["ts"], "reason": reason}
+                gaps.append(gap)
+                open_gap = gap
             continue
+        open_gap = None
         if current:
             prev = current[-1]
             reason = _dim_change(prev, point, metric)
@@ -575,6 +579,38 @@ def _load_screenshots(artifacts: list[Any]) -> list[dict[str, Any]]:
     return items
 
 
+def _non_negative_int(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return max(0, int(value))
+
+
+def _step_timing(step: Any) -> dict[str, Any] | None:
+    """从 step_results.output.timing 读取分段计时；缺失/字段不全/非法返回 None（旧运行降级）。"""
+    output = _artifact_field(step, "output", None)
+    raw = output.get("timing") if isinstance(output, dict) else None
+    if not isinstance(raw, dict):
+        return None
+    before = _non_negative_int(raw.get("before_wait_ms"))
+    exec_ms = _non_negative_int(raw.get("exec_ms"))
+    after = _non_negative_int(raw.get("after_wait_ms"))
+    exec_end = raw.get("exec_ended_at")
+    if (
+        before is None
+        or exec_ms is None
+        or after is None
+        or not isinstance(exec_end, str)
+        or parse_iso(exec_end) is None
+    ):
+        return None
+    return {
+        "before_wait_ms": before,
+        "exec_ms": exec_ms,
+        "after_wait_ms": after,
+        "exec_ended_at": iso_ms(exec_end),
+    }
+
+
 def _load_steps(steps: list[Any]) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     for step in steps:
@@ -594,6 +630,7 @@ def _load_steps(steps: list[Any]) -> list[dict[str, Any]]:
                 "started_ts": started.timestamp() if started else None,
                 "ended_ts": ended.timestamp() if ended else None,
                 "duration_ms": _artifact_field(step, "duration_ms", 0),
+                "timing": _step_timing(step),
                 "error": _artifact_field(step, "error", None),
             }
         )
@@ -893,10 +930,17 @@ def query_timeline(
     window_events = [
         item for item in data["events"] if in_window(item.get("at"), start_ts, end_ts)
     ]
+    def _step_window_start_ts(item: dict[str, Any]) -> float | None:
+        if item["started_ts"] is None:
+            return None
+        before_ms = (item.get("timing") or {}).get("before_wait_ms") or 0
+        return item["started_ts"] - before_ms / 1000.0
+
     window_steps = [
         item
         for item in data["steps"]
-        if item["started_ts"] is not None and item["started_ts"] < end_ts
+        if _step_window_start_ts(item) is not None
+        and _step_window_start_ts(item) < end_ts
         and (item["ended_ts"] is None or item["ended_ts"] > start_ts)
     ]
     indexed_logcat = data["logcat_coverage"] != "full"

@@ -898,6 +898,115 @@ def test_script_default_delay_applied_to_every_node(runner_env, monkeypatch) -> 
     assert len(runner_env.driver.calls_of("click")) == 2
 
 
+def _step_rows(run_id: int):
+    from app.models import StepResult
+
+    with session_scope() as session:
+        return list(
+            session.scalars(
+                select(StepResult)
+                .where(StepResult.run_id == int(run_id))
+                .order_by(StepResult.id)
+            )
+        )
+
+
+def test_step_timing_records_before_exec_after_segments(runner_env, monkeypatch) -> None:
+    install_selectors(monkeypatch)
+    script = make_script(
+        [
+            click_step("s1", delay_before_ms=80, delay_after_ms=60),
+            click_step("s2", delay_before_ms=0, delay_after_ms=0),
+        ],
+        settings={"default_delay_before_ms": 50, "default_delay_after_ms": 50},
+    )
+
+    run_id, run = run_script(script)
+
+    assert run["status"] == "succeeded", run.get("error")
+    rows = _step_rows(run_id)
+    assert len(rows) == 2
+    for row, min_before, min_after in ((rows[0], 60, 40), (rows[1], 35, 35)):
+        timing = (row.output or {}).get("timing")
+        assert timing is not None, row.output
+        assert set(timing) == {
+            "before_wait_ms",
+            "exec_ms",
+            "after_wait_ms",
+            "exec_ended_at",
+        }
+        assert timing["exec_ms"] == row.duration_ms
+        assert timing["before_wait_ms"] >= min_before
+        assert timing["after_wait_ms"] >= min_after
+        assert row.started_at <= timing["exec_ended_at"] < row.ended_at
+
+
+def test_step_timing_failed_handled_and_skipped(runner_env, monkeypatch) -> None:
+    stub = install_selectors(monkeypatch)
+    stub.resolve_errors = [executors.TargetNotFound("nope")]
+    script = make_script(
+        [
+            click_step(
+                "s1",
+                delay_before_ms=40,
+                delay_after_ms=80,
+                on_fail={"action": "continue"},
+                retry={"count": 0, "interval_ms": 0},
+            ),
+            click_step("s2", delay_before_ms=40, delay_after_ms=80),
+            click_step("s3", enabled=False, delay_before_ms=80, delay_after_ms=80),
+        ]
+    )
+
+    run_id, run = run_script(script)
+
+    assert run["status"] == "partial", run.get("error")
+    failed, passed, skipped = _step_rows(run_id)
+    assert failed.status == "failed" and failed.error.get("handled") is True
+    fail_timing = failed.output["timing"]
+    assert fail_timing["after_wait_ms"] == 0
+    assert fail_timing["exec_ms"] == failed.duration_ms
+    assert fail_timing["before_wait_ms"] >= 25
+    assert failed.started_at <= fail_timing["exec_ended_at"] <= failed.ended_at
+
+    assert passed.status == "passed"
+    pass_timing = passed.output["timing"]
+    assert pass_timing["after_wait_ms"] >= 60
+    assert pass_timing["exec_ms"] == passed.duration_ms
+
+    assert skipped.status == "skipped"
+    assert skipped.started_at is None
+    assert "timing" not in (skipped.output or {})
+
+
+def test_step_timing_retry_measures_last_attempt_and_before_once(
+    runner_env, monkeypatch
+) -> None:
+    stub = install_selectors(monkeypatch)
+    stub.resolve_errors = [executors.TargetNotFound("first"), None]
+    script = make_script(
+        [
+            click_step(
+                "s1",
+                delay_before_ms=40,
+                delay_after_ms=40,
+                retry={"count": 1, "interval_ms": 150},
+            )
+        ]
+    )
+
+    run_id, run = run_script(script)
+
+    assert run["status"] == "succeeded", run.get("error")
+    (row,) = _step_rows(run_id)
+    assert row.attempts == 2
+    timing = row.output["timing"]
+    # delay_before 只在首次 attempt 前睡一次；150ms retry_interval 不计入 before_wait_ms。
+    assert 30 <= timing["before_wait_ms"] < 100
+    assert timing["exec_ms"] == row.duration_ms
+    assert timing["after_wait_ms"] >= 30
+
+
 def test_step_timeout_keeps_explicit_node_timeout(runner_env) -> None:
     """显式设置的节点超时仍是硬上限（调试/兜底场景不能被等待时长覆盖）。"""
     script = make_script([wait_step("s1", ms=10_000, timeout_ms=120)])

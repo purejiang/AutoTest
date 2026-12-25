@@ -1,93 +1,115 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 
-import { formatDuration, formatTime } from '@/lib/format'
+import { formatDuration } from '@/lib/format'
 
-import type { RunTimeline, TimelineNode, TimelineStep } from './types'
+import { formatTimeMs, stepErrorText } from './lib/format'
+import { stepFullWindowMs, stepSegments, type StepSegmentKind } from './lib/stepSegments'
+import type { RunTimeline, TimelineStep } from './types'
 
 const props = defineProps<{ data: RunTimeline; activeStepId?: string | null }>()
 
 const emit = defineEmits<{
   (e: 'select-step', step: TimelineStep): void
-  (e: 'select-node', node: TimelineNode): void
 }>()
 
-function statusLabel(status: string): string {
-  return (
-    { passed: '通过', failed: '失败', error: '错误', skipped: '跳过' } as Record<string, string>
-  )[status] ?? status
+const rootRef = ref<HTMLElement | null>(null)
+
+/** 行内分段条画完整窗口内的 前置/执行/后置 三段，与图上泳道和紫色带同区间。 */
+function segmentsFor(step: TimelineStep): Array<{ kind: StepSegmentKind; percent: number }> {
+  const segs = stepSegments(step)
+  const total = segs.reduce((sum, seg) => sum + Math.max(0, seg.endMs - seg.startMs), 0)
+  if (total <= 0) return [{ kind: 'exec', percent: 100 }]
+  return segs
+    .map((seg) => ({
+      kind: seg.kind,
+      percent: (Math.max(0, seg.endMs - seg.startMs) / total) * 100,
+    }))
+    .filter((seg) => seg.percent > 0)
+    .map((seg) => ({ kind: seg.kind, percent: Math.max(3, seg.percent) }))
 }
 
-/** 耗时条以本次运行最长节点为满格，最短也保留 4% 以便看得见。 */
-const maxDurationMs = computed(() => {
-  const durations = props.data.steps.map((step) => Math.max(0, step.duration_ms || 0))
-  return Math.max(1, ...durations)
+function segmentTitle(step: TimelineStep): string {
+  const t = step.timing
+  if (!t) return `完整窗口（执行）${formatDuration(step.duration_ms)}`
+  return `前置等待 ${formatDuration(t.before_wait_ms)} + 执行 ${formatDuration(t.exec_ms)} + 后置停顿 ${formatDuration(t.after_wait_ms)}`
+}
+
+function windowRangeText(step: TimelineStep): string {
+  const win = stepFullWindowMs(step)
+  if (win) return `${formatTimeMs(new Date(win.startMs).toISOString())} ~ ${formatTimeMs(new Date(win.endMs).toISOString())}`
+  return `${formatTimeMs(step.started_at)} ~ ${formatTimeMs(step.ended_at)}`
+}
+
+function statusText(status: string): string {
+  return ({ passed: '通过', failed: '失败', error: '错误', skipped: '跳过' } as Record<string, string>)[status] ?? status
+}
+
+const screenshotCounts = computed(() => {
+  const map = new Map<string, number>()
+  for (const shot of props.data.nodes.screenshots) {
+    if (!shot.step_id) continue
+    map.set(shot.step_id, (map.get(shot.step_id) ?? 0) + 1)
+  }
+  return map
 })
 
-function durationWidth(step: TimelineStep): string {
-  const percent = Math.max(4, Math.min(100, Math.round(((step.duration_ms || 0) / maxDurationMs.value) * 100)))
-  return `${percent}%`
-}
+watch(
+  () => props.activeStepId,
+  async (id) => {
+    if (!id || !rootRef.value) return
+    await nextTick()
+    const active = rootRef.value.querySelector('.tl-step-row.active')
+    if (active && typeof active.scrollIntoView === 'function') {
+      active.scrollIntoView({ block: 'nearest' })
+    }
+  },
+)
 </script>
 
 <template>
-  <div class="tl-step-list" role="list" aria-label="步骤与节点列表">
+  <div ref="rootRef" class="tl-step-list" role="list" aria-label="步骤与节点列表">
     <div
-      v-for="step in data.steps"
+      v-for="(step, index) in data.steps"
       :key="step.step_result_id"
       role="listitem"
       class="tl-step-row"
-      :class="{ active: activeStepId === step.step_id }"
+      :class="[`s-${step.status}`, { active: activeStepId === step.step_id }]"
     >
       <button
         type="button"
         class="tl-step-btn"
         :aria-pressed="activeStepId === step.step_id"
+        :aria-label="`${index + 1}. ${step.name}（${statusText(step.status)}，${formatDuration(step.duration_ms)}）`"
         @click="emit('select-step', step)"
       >
-        <span class="tl-step-status" :class="`s-${step.status}`">{{ statusLabel(step.status) }}</span>
-        <span class="tl-step-main">
+        <div class="tl-step-top">
           <span class="tl-step-name" :title="step.name">{{ step.name }}</span>
-          <span class="tl-step-sub">
-            <span class="tl-step-time code-text">
-              {{ formatTime(step.started_at) }} – {{ formatTime(step.ended_at) }}
-            </span>
-            <span class="tl-step-dur">{{ formatDuration(step.duration_ms) }}</span>
+          <span v-if="step.status !== 'passed'" class="tl-step-status" :class="`s-${step.status}`">
+            {{ statusText(step.status) }}
           </span>
-          <span class="tl-step-bar" aria-hidden="true">
-            <i :class="`s-${step.status}`" :style="{ width: durationWidth(step) }" />
+          <span class="tl-step-dur" title="执行耗时（不含前置/后置等待）">{{ formatDuration(step.duration_ms) }}</span>
+        </div>
+        <div class="tl-step-meta">
+          <span class="tl-step-time code-text">{{ windowRangeText(step) }}</span>
+          <span class="tl-step-id code-text">{{ step.step_id }}</span>
+          <span v-if="screenshotCounts.get(step.step_id)" class="tl-step-shot-count">
+            截图 {{ screenshotCounts.get(step.step_id) }}
           </span>
+        </div>
+        <span class="tl-step-bar" :title="segmentTitle(step)" aria-hidden="true">
+          <i
+            v-for="(seg, si) in segmentsFor(step)"
+            :key="si"
+            :class="`seg-${seg.kind} s-${step.status}`"
+            :style="{ flexGrow: seg.percent }"
+          />
         </span>
-      </button>
-      <div v-if="step.status === 'failed' || step.status === 'error'" class="tl-step-nodes">
-        <button
-          type="button"
-          class="tl-node-btn fail"
-          @click="emit('select-node', { ts: step.ended_at || step.started_at, step_id: step.step_id, name: step.name })"
-        >
-          失败节点
-        </button>
-      </div>
-    </div>
-
-    <div v-if="data.nodes.screenshots.length > 0" class="tl-node-group">
-      <div class="tl-node-group-title">截图节点</div>
-      <button
-        v-for="(shot, index) in data.nodes.screenshots"
-        :key="`${shot.artifact_id ?? index}`"
-        type="button"
-        class="tl-node-btn shot"
-        @click="emit('select-node', shot)"
-      >
-        {{ formatTime(shot.ts) }} · {{ shot.name || `截图 #${index + 1}` }}{{ shot.approx ? '（近似时间）' : '' }}
+        <div v-if="stepErrorText(step.error)" class="tl-step-error" :title="stepErrorText(step.error)">
+          {{ stepErrorText(step.error) }}
+        </div>
       </button>
     </div>
-
-    <div v-if="data.nodes.network_switches.length > 0" class="tl-node-group">
-      <div class="tl-node-group-title">网络切换</div>
-      <div v-for="(sw, index) in data.nodes.network_switches" :key="index" class="tl-node-text">
-        {{ formatTime(sw.ts) }} · {{ sw.from }} → {{ sw.to }}
-      </div>
-    </div>
+    <p v-if="data.steps.length === 0" class="hint tl-step-empty">当前曲线视野内没有步骤。</p>
   </div>
 </template>

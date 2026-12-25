@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import * as echarts from 'echarts/core'
-import { BarChart, LineChart, ScatterChart } from 'echarts/charts'
+import { BarChart, CustomChart, LineChart, ScatterChart } from 'echarts/charts'
 import {
   BrushComponent,
   DataZoomComponent,
@@ -21,6 +21,7 @@ echarts.use([
   LineChart,
   BarChart,
   ScatterChart,
+  CustomChart,
   GridComponent,
   TooltipComponent,
   DataZoomComponent,
@@ -31,12 +32,16 @@ echarts.use([
   CanvasRenderer,
 ])
 
-const props = defineProps<{
-  data: RunTimeline | null
-  visibleMetrics: { app_fps: boolean; mirror_fps: boolean }
-  visibleTracks?: Record<string, boolean>
-  selectedStepId?: string | null
-}>()
+const props = withDefaults(
+  defineProps<{
+    data: RunTimeline | null
+    visibleMetrics: { app_fps: boolean; mirror_fps: boolean }
+    visibleTracks?: Record<string, boolean>
+    selectedStepId?: string | null
+    selectionRange?: { start: string; end: string } | null
+  }>(),
+  { visibleTracks: undefined, selectedStepId: null, selectionRange: null },
+)
 
 const emit = defineEmits<{
   (e: 'pick-at', atMs: number): void
@@ -46,6 +51,8 @@ const emit = defineEmits<{
 }>()
 
 const host = ref<HTMLElement | null>(null)
+/** 主图与泳道共享的缩放百分比：随 option 一起下发，保证数据刷新（notMerge）后缩放位置不被重置。 */
+const zoomPercent = ref({ start: 0, end: 100 })
 let chart: echarts.ECharts | null = null
 let zoomTimer: ReturnType<typeof setTimeout> | null = null
 let resizeObserver: ResizeObserver | null = null
@@ -87,6 +94,9 @@ const option = computed(() =>
           visibleMetrics: props.visibleMetrics,
           visibleTracks: props.visibleTracks,
           selectedStepId: props.selectedStepId ?? null,
+          selectionRange: props.selectionRange ?? null,
+          zoomPercent: zoomPercent.value,
+          range: props.data.run.range,
           tracks: props.data.tracks,
           steps: props.data.steps,
           nodes: props.data.nodes,
@@ -108,7 +118,19 @@ function emitZoomFromOption(): void {
   const dz = (chart.getOption() as { dataZoom?: Array<{ start?: number; end?: number }> }).dataZoom
   const first = dz?.[0]
   if (!first || typeof first.start !== 'number' || typeof first.end !== 'number') return
-  if (first.start <= 0.01 && first.end >= 99.99) {
+  const next = first.start <= 0.01 && first.end >= 99.99
+    ? { start: 0, end: 100 }
+    : {
+        start: Math.max(0, Math.min(100, Math.round(first.start * 100) / 100)),
+        end: Math.max(0, Math.min(100, Math.round(first.end * 100) / 100)),
+      }
+  // 幂等保护：applyOption 回写相同缩放时不重复触发父级查询。
+  const unchanged =
+    Math.abs(next.start - zoomPercent.value.start) < 0.02 &&
+    Math.abs(next.end - zoomPercent.value.end) < 0.02
+  zoomPercent.value = next
+  if (unchanged) return
+  if (next.start <= 0.01 && next.end >= 99.99) {
     emit('zoom-range', null)
     return
   }
@@ -117,8 +139,8 @@ function emitZoomFromOption(): void {
   if (startMs === null || endMs === null) return
   const span = endMs - startMs
   emit('zoom-range', {
-    from: new Date(startMs + (span * first.start) / 100).toISOString(),
-    to: new Date(startMs + (span * first.end) / 100).toISOString(),
+    from: new Date(startMs + (span * next.start) / 100).toISOString(),
+    to: new Date(startMs + (span * next.end) / 100).toISOString(),
   })
 }
 
@@ -126,7 +148,7 @@ function bindEvents(): void {
   if (!chart) return
   chart.on('click', (params) => {
     const hit = params as { seriesName?: string; data?: { step?: TimelineStep } }
-    if (hit.seriesName === '节点' && hit.data?.step) {
+    if (hit.data?.step) {
       emit('select-node', hit.data.step)
       return
     }
@@ -174,7 +196,9 @@ onBeforeUnmount(() => {
 })
 
 function resetZoom(): void {
+  zoomPercent.value = { start: 0, end: 100 }
   chart?.dispatchAction({ type: 'dataZoom', start: 0, end: 100 })
+  chart?.dispatchAction({ type: 'brush', areas: [] })
   emit('zoom-range', null)
 }
 

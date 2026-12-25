@@ -1,6 +1,7 @@
 // 运行报表响应类型（契约 §7.5.1，与 docs/openapi.json 的 RunTimelineOut 对齐）
 
 export type TimelineKind = 'step' | 'bucket' | 'context' | 'custom' | 'full'
+export type DetailTabKey = 'overview' | 'logcat' | 'network' | 'screenshots' | 'device' | 'events'
 
 export type TimelineLayerState = 'available' | 'not_enabled' | 'unsupported' | 'failed' | 'empty'
 
@@ -44,6 +45,14 @@ export interface TimelineSeries {
   gaps: TimelineGap[]
 }
 
+/** 步骤分段计时（契约 §5 output.timing）：前置/后置为扣暂停活跃耗时，exec_ended_at 为墙钟 ISO。 */
+export interface TimelineStepTiming {
+  before_wait_ms: number
+  exec_ms: number
+  after_wait_ms: number
+  exec_ended_at: string
+}
+
 export interface TimelineStep {
   step_result_id: number
   step_id: string
@@ -54,6 +63,8 @@ export interface TimelineStep {
   started_at: string | null
   ended_at: string | null
   duration_ms: number
+  /** skipped/旧运行为 null（或字段缺失）；仅用于分段展示，不改变选窗口径。 */
+  timing?: TimelineStepTiming | null
   error: unknown
 }
 

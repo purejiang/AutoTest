@@ -1,6 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 
+import { formatTimeMs } from './lib/format'
 import TimelineStepList from './TimelineStepList.vue'
 import type { RunTimeline, TimelineStep } from './types'
 
@@ -14,7 +15,7 @@ const step = (partial: Partial<TimelineStep>): TimelineStep => ({
   started_at: '2026-12-24T00:00:05.000Z',
   ended_at: '2026-12-24T00:00:10.000Z',
   duration_ms: 5000,
-  error: null,
+  error: { message: '元素未找到' },
   ...partial,
 })
 
@@ -49,30 +50,34 @@ describe('TimelineStepList', () => {
     expect(wrapper.emitted('select-step')?.[0][0]).toMatchObject({ step_id: 's1', status: 'failed' })
   })
 
-  it('emits node selections for failures and screenshots', async () => {
-    const wrapper = mount(TimelineStepList, { props: { data } })
-    await wrapper.find('.tl-node-btn.fail').trigger('click')
-    expect(wrapper.emitted('select-node')?.[0]).toEqual([
-      { ts: '2026-12-24T00:00:10.000Z', step_id: 's1', name: '点击按钮' },
-    ])
-    await wrapper.find('.tl-node-btn.shot').trigger('click')
-    expect(wrapper.emitted('select-node')?.[1]?.[0]).toMatchObject({ artifact_id: 7 })
-  })
-
-  it('shows duration text and relative duration bars per step', () => {
+  it('shows duration, error summary, screenshot count and inline segments instead of standalone node buttons', () => {
     const multiData: RunTimeline = {
       ...data,
       steps: [
-        step({ step_result_id: 1, step_id: 's1', duration_ms: 5000, status: 'passed' }),
-        step({ step_result_id: 2, step_id: 's2', name: '等待一秒', duration_ms: 1000, status: 'skipped' }),
+        step({
+          step_result_id: 1,
+          step_id: 's1',
+          duration_ms: 5000,
+          status: 'failed',
+          timing: { before_wait_ms: 1000, exec_ms: 2000, after_wait_ms: 2000, exec_ended_at: '2026-12-24T00:00:08.000Z' },
+        }),
+        step({ step_result_id: 2, step_id: 's2', name: '等待一秒', duration_ms: 1000, status: 'passed', error: null }),
       ],
     }
-    const wrapper = mount(TimelineStepList, { props: { data: multiData } })
+    const wrapper = mount(TimelineStepList, { props: { data: multiData, activeStepId: 's2' } })
     const rows = wrapper.findAll('.tl-step-row')
     expect(rows).toHaveLength(2)
     expect(rows[0]!.find('.tl-step-dur').text()).toContain('5.00 s')
     expect(rows[1]!.find('.tl-step-dur').text()).toContain('1.00 s')
-    expect(rows[0]!.find('.tl-step-bar > i').attributes('style')).toContain('width: 100%')
-    expect(rows[1]!.find('.tl-step-bar > i').attributes('style')).toContain('width: 20%')
+    expect(rows[0]!.find('.tl-step-error').text()).toBe('元素未找到')
+    expect(rows[0]!.find('.tl-step-shot-count').text()).toContain('截图 1')
+    expect(rows[0]!.findAll('.tl-step-bar > i')).toHaveLength(3)
+    expect(rows[0]!.find('.tl-step-bar').attributes('title')).toContain('前置等待 1.00 s + 执行 2.00 s + 后置停顿 2.00 s')
+    // 起止时间展示完整窗口 [started_at - before_wait_ms, ended_at]（与紫色带和右侧窗口一致）
+    expect(rows[0]!.find('.tl-step-time').text()).toContain(formatTimeMs('2026-12-24T00:00:04.000Z'))
+    expect(rows[0]!.find('.tl-step-time').text()).toContain(formatTimeMs('2026-12-24T00:00:10.000Z'))
+    expect(rows[1]!.find('.tl-step-status').exists()).toBe(false) // 通过不重复打胶囊
+    expect(rows[1]!.classes()).toContain('active')
+    expect(rows[1]!.find('.tl-step-btn').attributes('aria-pressed')).toBe('true')
   })
 })

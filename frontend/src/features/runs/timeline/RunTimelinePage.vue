@@ -7,7 +7,8 @@ import { describeApiError } from '@/api/client'
 import { downloadReport, useGenerateReport, useReports } from '@/api/reports'
 import { useRunTimeline, type TimelineQueryParams } from '@/api/timeline'
 import { useRun } from '@/api/runs'
-import { formatBytes, formatDateTime, formatDuration, isTerminalRunStatus, runStatusMeta } from '@/lib/format'
+import { formatDateTime, isTerminalRunStatus, runStatusMeta } from '@/lib/format'
+import HelpTip from '@/components/HelpTip.vue'
 import Notice from '@/components/Notice.vue'
 import PageHead from '@/components/PageHead.vue'
 import StatusTag from '@/components/StatusTag.vue'
@@ -17,14 +18,15 @@ import TimelineLayerStatus from './TimelineLayerStatus.vue'
 import TimelineSelectionDetail from './TimelineSelectionDetail.vue'
 import TimelineStepList from './TimelineStepList.vue'
 import {
+  GAP_REASON_LABEL,
   LAYER_STATE_LABEL,
   TIMELINE_LAYERS_PARAM,
   type RunTimeline,
-  type TimelineNode,
   type TimelineStep,
 } from './types'
 import { buildBoundaries, findBucket, isoToMs } from './lib/buckets'
-import { makeSelection, selectionFromCustom, type TimeSelection } from './lib/selection'
+import { makeSelection, selectionForStep, selectionFromCustom, type TimeSelection } from './lib/selection'
+import { buildSummaryCards } from './lib/summary'
 import './timeline.css'
 
 const route = useRoute()
@@ -33,15 +35,17 @@ const runId = computed(() => Number(route.params.id))
 const validId = computed(() => Number.isFinite(runId.value) && runId.value > 0)
 
 const runQuery = useRun(computed(() => (validId.value ? runId.value : undefined)))
+/** 详情证据窗口（点击步骤/桶/框选决定），与主图缩放 zoom 解耦。 */
 const selection = ref<TimeSelection | null>(null)
 const selectedStep = ref<TimelineStep | null>(null)
+/** 主图 dataZoom 缩放视野：只影响曲线、泳道、节点列表与 KPI，不被点击节点缩没。 */
 const zoom = ref<{ start: string; end: string } | null>(null)
 const chartRef = ref<InstanceType<typeof TimelineChart> | null>(null)
-const visibleMetrics = ref({ app_fps: true, mirror_fps: true })
-/** 设备指标曲线标签开关：选中的指标叠在同一张图上。 */
+const visibleMetrics = ref({ app_fps: true, mirror_fps: false })
+/** 设备指标曲线标签开关：默认只显示应用渲染帧率与内存，镜像帧率/电池/存储/卡顿率默认关闭。 */
 const visibleTracks = ref<Record<string, boolean>>({
   memory: true,
-  battery: true,
+  battery: false,
   storage: false,
   janky: false,
 })
@@ -108,97 +112,40 @@ const curveNotice = computed(() => {
     return `当前没有可显示的曲线：${missing.join('、') || '所选指标本次运行没有采样数据'}。`
   }
   if (!metricAvailable.value.app_fps) {
-    return `应用渲染帧率不可用：${metricUnavailableText('app_fps')}。可在设置中调整采样间隔或确认设备支持 gfxinfo。`
+    return `应用渲染帧率不可用：${metricUnavailableText('app_fps')}。可在设置中调整采样间隔或确认系统可读取 SurfaceFlinger 帧统计。`
   }
   return ''
 })
 
-// ---- 运行摘要（先给结论，再看曲线） ----
-const summaryCards = computed(() => {
-  const d = data.value
-  const run = runQuery.data.value
-  if (!d && !run) return []
-  const startMs = isoToMs(d?.run.range.start ?? run?.started_at ?? null)
-  const endMs = isoToMs(d?.run.range.end ?? run?.ended_at ?? null)
-  const durationText =
-    startMs !== null && endMs !== null ? formatDuration(Math.max(0, endMs - startMs)) : '—'
-
-  const steps = d?.steps ?? []
-  const passed = steps.filter((step) => step.status === 'passed').length
-  const failed = steps.filter((step) => step.status === 'failed' || step.status === 'error').length
-  const skipped = steps.filter((step) => step.status === 'skipped').length
-  const totalSteps = steps.length || run?.total_steps || 0
-
-  const fpsStats = (key: 'app_fps' | 'mirror_fps'): { avg: number; min: number } | null => {
-    const values = (d?.series[key]?.points ?? [])
-      .map((point) => point.value)
-      .filter((value): value is number => typeof value === 'number' && Number.isFinite(value))
-    if (values.length === 0) return null
-    const sum = values.reduce((acc, value) => acc + value, 0)
-    return { avg: sum / values.length, min: Math.min(...values) }
-  }
-  const mirrorFps = fpsStats('mirror_fps')
-  const appFps = fpsStats('app_fps')
-  const primaryFps = mirrorFps ?? appFps
-  const fpsParts: string[] = []
-  if (mirrorFps) fpsParts.push(`镜像均 ${mirrorFps.avg.toFixed(1)} / 最低 ${mirrorFps.min.toFixed(1)}`)
-  if (appFps) fpsParts.push(`应用均 ${appFps.avg.toFixed(1)} / 最低 ${appFps.min.toFixed(1)}`)
-
-  const memoryPoints = d?.tracks.memory?.points ?? []
-  const pssValues = memoryPoints
-    .map((point) => Number(point.pss_kb))
-    .filter((value) => Number.isFinite(value))
-  const memoryPeak = pssValues.length > 0 ? formatBytes(Math.max(...pssValues) * 1024) : '—'
-
-  const batteryPoints = d?.tracks.battery?.points ?? []
-  const levels = batteryPoints
-    .map((point) => Number(point.level))
-    .filter((value) => Number.isFinite(value))
-  const batteryDelta = levels.length > 1 ? levels[levels.length - 1]! - levels[0]! : null
-
-  return [
-    {
-      key: 'duration',
-      label: '运行时长',
-      value: durationText,
-      hint: totalSteps > 0 ? `共 ${totalSteps} 个节点` : '无节点数据',
-    },
-    {
-      key: 'steps',
-      label: '节点结果',
-      value: `${passed} 通过 / ${failed} 失败`,
-      hint: skipped > 0 ? `跳过 ${skipped} · 共 ${totalSteps} 个节点` : `共 ${totalSteps} 个节点`,
-    },
-    {
-      key: 'fps',
-      label: '帧率 (fps)',
-      value: primaryFps ? `平均 ${primaryFps.avg.toFixed(1)}` : '—',
-      hint: fpsParts.length > 0 ? fpsParts.join(' · ') : '本次运行无帧率采样',
-    },
-    {
-      key: 'memory',
-      label: '内存峰值 (PSS)',
-      value: memoryPeak,
-      hint: memoryPoints.length > 0 ? `${memoryPoints.length} 个采样点` : '本次运行无内存采样',
-    },
-    {
-      key: 'battery',
-      label: '电量',
-      value: levels.length > 0 ? `${levels[0]}% → ${levels[levels.length - 1]}%` : '—',
-      hint:
-        batteryDelta !== null
-          ? `变化 ${batteryDelta > 0 ? '+' : ''}${batteryDelta}%`
-          : '本次运行无电量采样',
-    },
+// 只有部分采样有效、曲线中间断开时才列缺口；整段无有效点已由 curveNotice 说明原因，不再刷「断点」误导。
+const partialGaps = computed(() => {
+  const out: Array<{ key: string; label: string }> = []
+  if (!data.value) return out
+  const groups: Array<{
+    label: string
+    series?: { points: unknown[]; gaps: Array<{ start: string; end: string; reason: string }> }
+  }> = [
+    { label: '应用帧率', series: data.value.series.app_fps },
+    { label: '镜像帧率', series: data.value.series.mirror_fps },
   ]
+  for (const group of groups) {
+    const s = group.series
+    if (!s || s.points.length === 0) continue
+    for (const [index, gap] of s.gaps.entries()) {
+      const reason = GAP_REASON_LABEL[gap.reason] ?? gap.reason
+      out.push({
+        key: `${group.label}-${index}-${gap.start}`,
+        label: `${group.label} · ${reason} · ${formatDateTime(gap.start)} → ${formatDateTime(gap.end)}`,
+      })
+    }
+  }
+  return out
 })
 
-/** 采样桶/框选/缩放后只显示子区间时，给一个明确的窗口提示。 */
-const narrowedWindow = computed(() => {
-  if (!data.value) return null
-  if (!selection.value && !zoom.value) return null
-  return { start: data.value.selection.start, end: data.value.selection.end }
-})
+// ---- 运行摘要（先给结论，再看曲线） ----
+const summaryCards = computed(() =>
+  buildSummaryCards(data.value, runQuery.data.value ?? null),
+)
 
 const networkHost = ref('')
 const networkResult = ref('')
@@ -206,26 +153,43 @@ const networkCursor = ref<string | null>(null)
 const logcatQ = ref('')
 const logcatCursor = ref<string | null>(null)
 
-const params = computed<TimelineQueryParams>(() => {
-  const window = selection.value ?? zoom.value
-  return {
-    from: window?.start,
-    to: window?.end,
-    layers: TIMELINE_LAYERS_PARAM,
-    buckets: zoom.value || selection.value ? 800 : undefined,
-    kind: selection.value?.kind,
-    logcat_limit: 200,
-    logcat_cursor: networkCursor.value ? undefined : logcatCursor.value,
-    logcat_q: logcatQ.value || undefined,
-    network_limit: 200,
-    network_cursor: networkCursor.value,
-    network_host: networkHost.value || undefined,
-    network_result: networkResult.value || undefined,
-  }
-})
+// 主图查询：只随 dataZoom 缩放变化，详情选窗不影响曲线与步骤列表；不拉取详情分页数据。
+const chartParams = computed<TimelineQueryParams>(() => ({
+  from: zoom.value?.start,
+  to: zoom.value?.end,
+  layers: TIMELINE_LAYERS_PARAM,
+  buckets: zoom.value ? 800 : undefined,
+  logcat_limit: 1,
+  network_limit: 1,
+}))
 
-const timelineQuery = useRunTimeline(computed(() => (validId.value ? runId.value : undefined)), params)
+const timelineQuery = useRunTimeline(
+  computed(() => (validId.value ? runId.value : undefined)),
+  chartParams,
+)
 const data = computed<RunTimeline | null>(() => timelineQuery.data.value ?? null)
+
+// 详情证据查询：独立按选中窗口请求，layers 只开 device_state 避免重复计算与传输曲线序列。
+const detailParams = computed<TimelineQueryParams>(() => ({
+  from: selection.value?.start ?? zoom.value?.start,
+  to: selection.value?.end ?? zoom.value?.end,
+  kind: selection.value ? selection.value.kind : zoom.value ? 'custom' : undefined,
+  layers: 'device_state',
+  logcat_limit: 200,
+  logcat_cursor: logcatCursor.value,
+  logcat_q: logcatQ.value || undefined,
+  network_limit: 200,
+  network_cursor: networkCursor.value,
+  network_host: networkHost.value || undefined,
+  network_result: networkResult.value || undefined,
+}))
+const detailQuery = useRunTimeline(
+  computed(() => (validId.value ? runId.value : undefined)),
+  detailParams,
+)
+const detailData = computed<RunTimeline | null>(() => detailQuery.data.value ?? null)
+const visibleDetailData = computed<RunTimeline | null>(() => detailData.value ?? data.value)
+
 const statusMeta = computed(() =>
   runStatusMeta(runQuery.data.value?.status ?? data.value?.run.status ?? ''),
 )
@@ -252,6 +216,12 @@ async function downloadRunReport(): Promise<void> {
     downloadingReport.value = false
   }
 }
+
+function refreshAll(): void {
+  void timelineQuery.refetch()
+  void detailQuery.refetch()
+}
+
 const runRange = computed(() => ({
   startMs: isoToMs(data.value?.run.range.start) ?? 0,
   endMs: isoToMs(data.value?.run.range.end) ?? 0,
@@ -263,25 +233,36 @@ const runRangeText = computed(() => {
   if (!start || !end) return '—'
   return `${formatDateTime(start)} - ${formatDateTime(end)}`
 })
-const visibleSelectedStep = computed(() =>
-  data.value?.steps.find((step) => step.step_result_id === selectedStep.value?.step_result_id) ?? null,
+
+/** 右侧详情当前展示的节点：优先取主图最新数据里的同 ID 节点，缩放移出主图视野时仍保留选中对象。 */
+const visibleSelectedStep = computed(() => {
+  if (!selectedStep.value) return null
+  return (
+    data.value?.steps.find((step) => step.step_result_id === selectedStep.value?.step_result_id) ??
+    selectedStep.value
+  )
+})
+
+const selectionOverlayRange = computed(() =>
+  selection.value ? { start: selection.value.start, end: selection.value.end } : null,
 )
 
-function stepStatusLabel(status: string): string {
-  return ({ passed: '成功', failed: '失败', error: '错误', skipped: '跳过' } as Record<string, string>)[status] ?? status
-}
-function stepStatusClass(status: string): string {
-  if (status === 'failed' || status === 'error') return 'failed'
-  if (status === 'skipped') return 'skipped'
-  return 'passed'
+function resetCursors(): void {
+  networkCursor.value = null
+  logcatCursor.value = null
 }
 
 function resetWindow(): void {
   selection.value = null
   selectedStep.value = null
   zoom.value = null
-  networkCursor.value = null
-  logcatCursor.value = null
+  resetCursors()
+  chartRef.value?.resetZoom()
+}
+
+function clearZoom(): void {
+  zoom.value = null
+  resetCursors()
   chartRef.value?.resetZoom()
 }
 
@@ -296,40 +277,26 @@ function onPickAt(atMs: number): void {
   if (!bucket) return
   selection.value = makeSelection(bucket.start, bucket.end, startMs, endMs, 'bucket')
   selectedStep.value = null
-  networkCursor.value = null
-  logcatCursor.value = null
+  resetCursors()
 }
 
 function onSelectRange(payload: { startMs: number; endMs: number }): void {
   const { startMs, endMs } = runRange.value
   selection.value = selectionFromCustom(payload.startMs, payload.endMs, startMs, endMs)
   selectedStep.value = null
-  networkCursor.value = null
-  logcatCursor.value = null
+  resetCursors()
 }
 
 function onZoomRange(payload: { from: string; to: string } | null): void {
   zoom.value = payload ? { start: payload.from, end: payload.to } : null
-  selection.value = null
-  selectedStep.value = null
-  networkCursor.value = null
-  logcatCursor.value = null
+  resetCursors()
 }
 
 function onSelectStep(step: TimelineStep): void {
-  // 选中节点只做题注/联动高亮，不把查询窗口缩到该节点，否则其余节点和曲线都会消失。
+  // 选中节点只切右侧详情证据窗口到该节点起止，不改变主图缩放，节点列表和曲线保持完整。
   selectedStep.value = step
-  selection.value = null
-  networkCursor.value = null
-  logcatCursor.value = null
-}
-
-function onSelectNode(node: TimelineNode): void {
-  const step = data.value?.steps.find((item) => item.step_id === node.step_id)
-  selectedStep.value = step ?? null
-  selection.value = null
-  networkCursor.value = null
-  logcatCursor.value = null
+  selection.value = selectionForStep(step, runRange.value.startMs, runRange.value.endMs)
+  resetCursors()
 }
 
 function onNetworkFilter(payload: { host?: string; result?: string; cursor?: string | null }): void {
@@ -370,7 +337,7 @@ function onLogcatFilter(payload: { q?: string; cursor?: string | null }): void {
           下载报告
         </el-button>
         <el-button @click="resetWindow">回到全段</el-button>
-        <el-button :icon="Refresh" :loading="timelineQuery.isFetching.value" @click="timelineQuery.refetch()">刷新</el-button>
+        <el-button :icon="Refresh" :loading="timelineQuery.isFetching.value" @click="refreshAll">刷新</el-button>
       </template>
     </PageHead>
 
@@ -401,7 +368,10 @@ function onLogcatFilter(payload: { q?: string; cursor?: string | null }): void {
     <template v-else-if="data">
       <div class="tl-summary" role="list" aria-label="运行摘要">
         <div v-for="card in summaryCards" :key="card.key" class="tl-kpi" role="listitem">
-          <span class="tl-kpi-label">{{ card.label }}</span>
+          <span class="tl-kpi-label">
+            <i v-if="card.swatch" class="tl-swatch tl-kpi-swatch" :class="card.swatch" />
+            {{ card.label }}
+          </span>
           <strong class="tl-kpi-value">{{ card.value }}</strong>
           <span class="tl-kpi-hint">{{ card.hint }}</span>
         </div>
@@ -410,61 +380,76 @@ function onLogcatFilter(payload: { q?: string; cursor?: string | null }): void {
       <TimelineLayerStatus :data="data" />
 
       <section class="card tl-chart-card">
-        <div class="card-head">
-          <h2>运行指标与节点</h2>
-          <div class="tl-legend">
-            <button
-              type="button"
-              class="tl-tag"
-              :class="{ active: visibleMetrics.app_fps && metricAvailable.app_fps, disabled: !metricAvailable.app_fps }"
-              :disabled="!metricAvailable.app_fps"
-              :aria-pressed="visibleMetrics.app_fps && metricAvailable.app_fps"
-              :title="metricAvailable.app_fps ? '显示/隐藏应用渲染帧率' : metricUnavailableText('app_fps')"
-              @click="toggleMetric('app_fps')"
-            >
-              <span class="tl-swatch app" />应用渲染帧率
-            </button>
-            <button
-              type="button"
-              class="tl-tag"
-              :class="{ active: visibleMetrics.mirror_fps && metricAvailable.mirror_fps, disabled: !metricAvailable.mirror_fps }"
-              :disabled="!metricAvailable.mirror_fps"
-              :aria-pressed="visibleMetrics.mirror_fps && metricAvailable.mirror_fps"
-              :title="metricAvailable.mirror_fps ? '显示/隐藏镜像输出帧率' : metricUnavailableText('mirror_fps')"
-              @click="toggleMetric('mirror_fps')"
-            >
-              <span class="tl-swatch mirror" />镜像输出帧率
-            </button>
-            <button
-              v-for="tag in TRACK_TAGS"
-              :key="tag.key"
-              type="button"
-              class="tl-tag"
-              :class="{ active: visibleTracks[tag.key] && trackAvailable[tag.key], disabled: !trackAvailable[tag.key] }"
-              :disabled="!trackAvailable[tag.key]"
-              :aria-pressed="visibleTracks[tag.key] && trackAvailable[tag.key]"
-              :title="trackAvailable[tag.key] ? `显示/隐藏${tag.label}` : `${tag.label}：本次运行无采样数据`"
-              @click="toggleTrack(tag.key)"
-            >
-              <span class="tl-swatch" :class="`track-${tag.key}`" />{{ tag.label }}
-            </button>
-            <span class="hint">横轴：时间 · 节点：<span class="tl-dot pass" />成功 <span class="tl-dot skipped" />跳过 <span class="tl-dot failed" />失败 · 选中的指标叠加显示</span>
+        <div class="card-head tl-chart-head">
+          <div class="tl-card-title">
+            <h2>运行指标与节点</h2>
+            <HelpTip
+              text="交互说明：点击步骤泳道或下方节点列表 → 右侧显示该节点时间窗内发生的事；点击曲线或空白 → 显示所在采样桶；直接拖拽框选 → 右侧显示框选窗口内的证据（均不缩小主图曲线）。缩放主图请用右上角缩放工具或 Shift+滚轮。"
+            />
+          </div>
+          <div class="tl-chart-head-side">
+            <span v-if="zoom" class="tl-zoom-chip">
+              曲线已缩放：<strong class="code-text">{{ formatDateTime(zoom.start) }} ~ {{ formatDateTime(zoom.end) }}</strong>
+              <button type="button" class="tl-link-btn" @click="clearZoom">恢复全图</button>
+            </span>
+            <span class="hint">色带与泳道 = 完整窗口：<i class="tl-seg-key before" />前置等待 <i class="tl-seg-key exec" />执行 <i class="tl-seg-key after" />后置停顿 · 状态 <i class="tl-dot pass" /> 通过 <i class="tl-dot skipped" /> 跳过 <i class="tl-dot failed" /> 失败</span>
           </div>
         </div>
         <div class="card-body">
-          <div v-if="narrowedWindow" class="tl-window-bar">
-            <span>
-              当前窗口：<strong class="code-text">{{ formatDateTime(narrowedWindow.start) }} - {{ formatDateTime(narrowedWindow.end) }}</strong>
-            </span>
-            <button type="button" class="tl-window-reset" @click="resetWindow">回到全段</button>
+          <div class="tl-metric-bar" role="group" aria-label="曲线指标开关">
+            <div class="tl-metric-group">
+              <button
+                type="button"
+                class="tl-tag"
+                :class="{ active: visibleMetrics.app_fps && metricAvailable.app_fps, disabled: !metricAvailable.app_fps }"
+                :disabled="!metricAvailable.app_fps"
+                :aria-pressed="visibleMetrics.app_fps && metricAvailable.app_fps"
+                :title="metricAvailable.app_fps ? '显示/隐藏应用渲染帧率' : metricUnavailableText('app_fps')"
+                @click="toggleMetric('app_fps')"
+              >
+                <span class="tl-swatch app" />应用渲染帧率
+              </button>
+              <button
+                type="button"
+                class="tl-tag"
+                :class="{ active: visibleMetrics.mirror_fps && metricAvailable.mirror_fps, disabled: !metricAvailable.mirror_fps }"
+                :disabled="!metricAvailable.mirror_fps"
+                :aria-pressed="visibleMetrics.mirror_fps && metricAvailable.mirror_fps"
+                :title="metricAvailable.mirror_fps ? '显示/隐藏镜像输出帧率' : metricUnavailableText('mirror_fps')"
+                @click="toggleMetric('mirror_fps')"
+              >
+                <span class="tl-swatch mirror" />镜像输出帧率
+              </button>
+            </div>
+            <span class="tl-metric-divider" aria-hidden="true" />
+            <div class="tl-metric-group">
+              <button
+                v-for="tag in TRACK_TAGS"
+                :key="tag.key"
+                type="button"
+                class="tl-tag"
+                :class="{ active: visibleTracks[tag.key] && trackAvailable[tag.key], disabled: !trackAvailable[tag.key] }"
+                :disabled="!trackAvailable[tag.key]"
+                :aria-pressed="visibleTracks[tag.key] && trackAvailable[tag.key]"
+                :title="trackAvailable[tag.key] ? `显示/隐藏${tag.label}` : `${tag.label}：本次运行无采样数据`"
+                @click="toggleTrack(tag.key)"
+              >
+                <span class="tl-swatch" :class="`track-${tag.key}`" />{{ tag.label }}
+              </button>
+            </div>
           </div>
-          <Notice v-if="curveNotice" severity="info" class="tl-curve-notice">
-            {{ curveNotice }}
-          </Notice>
-          <div v-if="data.series.app_fps?.gaps.length || data.series.mirror_fps?.gaps.length" class="tl-gaps">
-            断点：
-            <span v-for="(gap, index) in [...(data.series.app_fps?.gaps ?? []), ...(data.series.mirror_fps?.gaps ?? [])]" :key="index" class="tl-gap-chip">
-              {{ formatDateTime(gap.start) }} → {{ formatDateTime(gap.end) }}
+
+          <Notice
+            v-if="curveNotice"
+            severity="warning"
+            variant="compact"
+            class="tl-curve-notice"
+            :title="curveNotice"
+          />
+          <div v-if="partialGaps.length" class="tl-gaps">
+            曲线缺口：
+            <span v-for="gap in partialGaps" :key="gap.key" class="tl-gap-chip">
+              {{ gap.label }}
             </span>
           </div>
           <TimelineChart
@@ -473,50 +458,43 @@ function onLogcatFilter(payload: { q?: string; cursor?: string | null }): void {
             :visible-metrics="visibleMetrics"
             :visible-tracks="visibleTracks"
             :selected-step-id="selectedStep?.step_id ?? null"
+            :selection-range="selectionOverlayRange"
             @pick-at="onPickAt"
             @select-node="onSelectStep"
             @select-range="onSelectRange"
             @zoom-range="onZoomRange"
           />
-          <div class="tl-node-info" :class="visibleSelectedStep ? `s-${stepStatusClass(visibleSelectedStep.status)}` : ''">
-            <template v-if="visibleSelectedStep">
-              <span class="tl-node-badge">{{ stepStatusLabel(visibleSelectedStep.status) }}</span>
-              <strong>{{ visibleSelectedStep.name }}</strong>
-              <span class="code-text muted">{{ visibleSelectedStep.step_id }}</span>
-              <span class="hint">类型 {{ visibleSelectedStep.type || '—' }} · 耗时 {{ formatDuration(visibleSelectedStep.duration_ms) }}</span>
-              <span class="hint code-text">{{ formatDateTime(visibleSelectedStep.started_at) }} ~ {{ formatDateTime(visibleSelectedStep.ended_at) }}</span>
-              <span v-if="visibleSelectedStep.error" class="tl-node-error">
-                {{ typeof visibleSelectedStep.error === 'object' && visibleSelectedStep.error && 'message' in visibleSelectedStep.error ? String(visibleSelectedStep.error.message) : JSON.stringify(visibleSelectedStep.error) }}
-              </span>
-            </template>
-            <span v-else class="hint">点击曲线上的彩色节点或右侧步骤列表，查看节点信息并联动时间窗证据</span>
-          </div>
-          <div class="tl-gap-note hint">
-            曲线按各自采样间隔独立采样、不合并也不求平均；缺口不插值、不连线（value=null 与真实 0 分开）。
-          </div>
+          <p class="tl-foot-hint hint">曲线独立采样、缺口不插值；虚线框标出右侧详情对应的证据窗口。</p>
         </div>
       </section>
 
       <div class="tl-bottom">
-        <section class="card">
-          <div class="card-head"><h2>步骤与节点</h2><span class="hint">键盘可操作</span></div>
-          <div class="card-body">
+        <section class="card tl-steps-card">
+          <div class="card-head">
+            <h2>步骤与节点</h2>
+            <span class="hint">{{ data.steps.length }} 个</span>
+          </div>
+          <div class="card-body tl-steps-body">
             <TimelineStepList
               :data="data"
-              :active-step-id="selectedStep?.step_id ?? data.selection.step_id"
+              :active-step-id="selectedStep?.step_id ?? selection?.step_id ?? null"
               @select-step="onSelectStep"
-              @select-node="onSelectNode"
             />
           </div>
         </section>
 
         <TimelineSelectionDetail
-          :data="data"
+          v-if="visibleDetailData"
+          :data="visibleDetailData"
+          :selected-step="visibleSelectedStep"
+          :can-clear="selection !== null || selectedStep !== null || zoom !== null"
+          :refreshing="detailQuery.isFetching.value && detailData !== null"
           :network-host="networkHost"
           :network-result="networkResult"
           :logcat-q="logcatQ"
           @network-filter="onNetworkFilter"
           @logcat-filter="onLogcatFilter"
+          @clear-selection="resetWindow"
         />
       </div>
     </template>

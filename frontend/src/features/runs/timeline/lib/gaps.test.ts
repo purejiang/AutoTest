@@ -73,13 +73,24 @@ describe('buildChartOption', () => {
     expect(yAxes.some((a) => a.name.includes('电量'))).toBe(true)
     expect((option.xAxis as Array<{ axisLabel: { show: boolean } }>).filter((a) => a.axisLabel.show)).toHaveLength(1)
 
-    const nodes = series.find((s) => s.name === '节点') as { type: string; data: Array<{ itemStyle: { color: string; borderWidth?: number }; step: { step_id: string } }> }
-    expect(nodes.type).toBe('scatter')
-    expect(nodes.data.map((item) => item.itemStyle.color)).toEqual([
-      PALETTE.pass, PALETTE.warn, PALETTE.fail,
-    ])
-    expect(nodes.data[2].step.step_id).toBe('s3')
-    expect(nodes.data[2].itemStyle.borderWidth).toBe(2.5)
+    const laneSeries = series.find((s) => s.name === '步骤泳道') as {
+      type: string
+      renderItem: (
+        params: { dataIndex: number },
+        api: { coord: (v: number[]) => number[]; size: (v: number[]) => number[] },
+      ) => { children: Array<{ style: { fill?: string; stroke?: string } }> }
+      data: Array<{ step: { step_id: string } }>
+    }
+    expect(laneSeries.type).toBe('custom')
+    const api = { coord: ([x]: number[]) => [x, 0], size: () => [0, 20] }
+    const laneFills = laneSeries.data.map((_item, index) =>
+      laneSeries.renderItem({ dataIndex: index }, api).children[0].style.fill,
+    )
+    expect(laneFills).toEqual([PALETTE.pass, PALETTE.warn, PALETTE.fail])
+    expect(laneSeries.data[2].step.step_id).toBe('s3')
+    // 选中步骤（s3）在泳道条最外层画描边高亮框
+    const selectedChildren = laneSeries.renderItem({ dataIndex: 2 }, api).children
+    expect(selectedChildren[selectedChildren.length - 1].style.stroke).toBe(PALETTE.ink)
     expect(stepStatusColor(PALETTE, 'error')).toBe(PALETTE.fail)
 
     // 选中的节点对应步骤色块加描边
