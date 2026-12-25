@@ -121,7 +121,7 @@ async function stopCapture(): Promise<void> {
       <el-skeleton v-if="statusQuery.isLoading.value" :rows="6" animated />
 
       <Notice v-else-if="disabled" severity="info" title="网络抓包未启用">
-        在「设置 → 录制与采集 → 采集 → 允许网络域名抓包」打开开关，保存后立即生效，无需重启。
+        在「设置 → 录制与采集 → 日志与抓包 → 允许网络域名抓包」打开开关，保存后立即生效，无需重启。
         <template #actions>
           <el-button size="small" type="primary" plain @click="goSettings">去设置开启</el-button>
         </template>

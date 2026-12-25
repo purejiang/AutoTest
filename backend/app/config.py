@@ -82,6 +82,9 @@ DEFAULTS: dict[str, Any] = {
     # 截图节点专用下限：截图走 adb screencap，大图/高负载设备可能远超默认 8s。
     # 只在节点没有显式 timeout_ms 时生效，仍受 step_max_timeout_ms 限制。
     "engine.screenshot_timeout_ms": 60_000,
+    # 脚本三态 screenshot_on_fail / screenshot_each_step 的「跟随设置」默认值。
+    "engine.screenshot_on_fail": True,
+    "engine.screenshot_each_step": False,
     # 失败截图是旁路证据：主引擎最多等这么久，超时后取消并丢弃，不能阻塞 stop/最终状态。
     "engine.failure_screenshot_timeout_ms": 5_000,
     # 新建脚本的默认停顿初值：只在 create_script 时写入脚本 settings，运行时不兜底
@@ -126,6 +129,8 @@ DEFAULTS: dict[str, Any] = {
     # v0.5.0：运行期设备状态只读采样（总开关 + 脚本 settings.device_state 双开）。
     "capture.device_state.enabled": True,
     "capture.device_state.interval_s": 10,
+    # v0.5.1：应用渲染帧率（gfxinfo）独立采样间隔；0 = 关闭这部分额外 adb。
+    "capture.app_fps.interval_s": 5,
     # v0.5.0：运行结束自动生成报告（不含视频）。
     "report.auto_generate": True,
     "retention.days": 30,
@@ -185,6 +190,20 @@ SETTINGS_SCHEMA: list[dict[str, Any]] = [
         "max": 600000,
         "desc": "截图节点未显式设置超时时使用",
         "help": "截图走 adb screencap，大图/高负载设备可能较慢；显式节点超时优先。",
+    },
+    {
+        "key": "engine.screenshot_on_fail",
+        "type": "bool",
+        "title": "默认失败截图（跟随设置）",
+        "desc": "脚本「失败截图」选择「跟随设置」时的默认开关",
+        "help": "脚本选「开」或「关」时以脚本为准；节点自身关闭了失败截图的节点仍不截图。",
+    },
+    {
+        "key": "engine.screenshot_each_step",
+        "type": "bool",
+        "title": "默认每步截图（跟随设置）",
+        "desc": "脚本「每步截图」选择「跟随设置」时的默认开关",
+        "help": "默认关闭；开启后每个节点执行完补拍截图，脚本选「开」或「关」时以脚本为准。",
     },
     {
         "key": "engine.default_delay_before_ms",
@@ -399,8 +418,8 @@ SETTINGS_SCHEMA: list[dict[str, Any]] = [
         "key": "capture.device_state.enabled",
         "type": "bool",
         "title": "允许采集设备状态",
-        "desc": "总开关；只读采样存储/当前网络/电量",
-        "help": "默认开启。关闭后脚本的设备状态开关置灰，运行与手动采样都不执行额外 adb 采样。",
+        "desc": "总开关；只读采样网络/应用内存/电量与温度（存储仅开始采样基础信息），并联动应用与镜像帧率指标",
+        "help": "默认开启。关闭后脚本的设备状态开关置灰，运行与手动采样都不执行额外 adb 采样，也不写运行帧率指标。",
     },
     {
         "key": "capture.device_state.interval_s",
@@ -409,7 +428,16 @@ SETTINGS_SCHEMA: list[dict[str, Any]] = [
         "min": 0,
         "max": 600,
         "desc": "0 = 仅在开始/结束/失败时采样",
-        "help": "默认每 10 秒一次批量只读 adb shell；上一次未返回则跳过本轮，单次超时 4 秒。",
+        "help": "默认每 10 秒一次批量只读 adb shell；存储作为设备基础信息仅开始/手动采样（周期/结束/失败不算存储）；上一次未返回则跳过本轮。",
+    },
+    {
+        "key": "capture.app_fps.interval_s",
+        "type": "int",
+        "title": "应用渲染帧率采样间隔（秒）",
+        "min": 0,
+        "max": 300,
+        "desc": "0 = 关闭这部分额外 adb；镜像输出帧率仍按 1 秒只读内存计数",
+        "help": "默认每 5 秒只读一次 gfxinfo 统计前台应用渲染帧率与卡顿率；与 device_state 同开同关。镜像输出帧率不受此值影响。",
     },
     {
         "key": "retention.days",

@@ -1,7 +1,7 @@
 <script setup lang="ts">
-// 设置页容器：六分组 tab 与 URL 同步、草稿状态（provide 给各 tab）、页头、未保存操作条、
+// 设置页容器：七分组 tab 与 URL 同步、草稿状态（provide 给各 tab）、页头、未保存操作条、
 // 快捷键 / 离开确认。各 tab 的界面在 ./tabs/ 下，共用 ./settings.css。
-// 分组：通用 / 镜像与性能 / 录制与采集 / 工具链 / 数据与危险区 / 关于；旧 ?tab= key 自动映射。
+// 分组：通用 / 脚本与运行 / 镜像与显示 / 录制与采集 / 应用组件 / 数据 / 关于；旧 ?tab= key 自动映射。
 import { Check, MoreFilled, Refresh, RefreshLeft } from '@element-plus/icons-vue'
 import { ElMessageBox } from 'element-plus'
 import { computed, defineComponent, h, onBeforeUnmount, onMounted, watch, type Component } from 'vue'
@@ -17,6 +17,7 @@ import type { SignalIconName } from '@/components/icons'
 import AboutTab from './tabs/AboutTab.vue'
 import CaptureTab from './tabs/CaptureTab.vue'
 import DataTab from './tabs/DataTab.vue'
+import EngineTab from './tabs/EngineTab.vue'
 import GeneralTab from './tabs/GeneralTab.vue'
 import MirrorTab from './tabs/MirrorTab.vue'
 import ToolchainTab from './tabs/ToolchainTab.vue'
@@ -28,10 +29,11 @@ import './settings.css'
 // 这样图标统一走 @/components/SignalIcon.vue（不混用 Element Plus 图标）。
 const TAB_ICON_NAMES: Record<SettingsTab, SignalIconName> = {
   general: 'grid',
+  engine: 'script',
   mirror: 'phone',
   capture: 'record',
   tools: 'cpu',
-  data: 'alert',
+  data: 'folder',
   about: 'user',
 }
 
@@ -197,6 +199,7 @@ onBeforeRouteLeave(async () => {
 
       <div class="settings-main" :class="{ 'has-unsaved': showSavebar }">
         <GeneralTab v-show="activeTab === 'general'" />
+        <EngineTab v-show="activeTab === 'engine'" />
         <MirrorTab v-show="activeTab === 'mirror'" />
         <CaptureTab v-show="activeTab === 'capture'" />
         <ToolchainTab v-show="activeTab === 'tools'" />

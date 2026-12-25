@@ -302,7 +302,7 @@ function openSettings(): void {
           />
         </div>
 
-        <p class="dp-hint">完整设置见「设置 → 镜像与性能 → 触控与同步」。</p>
+        <p class="dp-hint">完整设置见「设置 → 镜像与显示 → 触控回显」。</p>
 
         <button type="button" class="dp-btn" @click="previewEffects">
           <SignalIcon name="play" :size="12" />

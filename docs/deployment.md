@@ -193,7 +193,7 @@ sh scripts/setup.sh
 sh scripts/start.sh --open
 ```
 
-也可以双击项目根目录的 `启动AutoTest.command`。没有 USB 权限问题（不需要 udev），
+也可以双击项目根目录的 `start.command`。没有 USB 权限问题（不需要 udev），
 第一次连接手机时在手机上点“允许 USB 调试”。
 
 ### 5.2 打包

@@ -1,48 +1,65 @@
-// 设置项 → 分组映射（纯逻辑）。
+// 设置项 → 设置组映射（纯逻辑），每个设置组对应页内一个 SettingsSection。
 //
 // 后端 SETTINGS_SCHEMA 的 key 分三类落位：
-//  1) 普通设置项：按 GROUP_KEYS 落到某个表单卡片；
-//  2) 镜像画质项：由 MirrorConfigCard 的画质预设/自定义区渲染，不走 GROUP_KEYS；
-//  3) 启动项（bootstrap）：只读展示在「数据与危险区 → 位置」。
+//  1) 普通设置项：按 GROUP_KEYS 落到某个表单小节；
+//  2) 镜像画质项：由 MirrorConfigCard 的画质/帧率区渲染，不走 GROUP_KEYS；
+//  3) 启动项（bootstrap）：只读展示在「数据 → 位置」。
 // 新增设置项时在这里登记，分组单测会校验「每个 schema key 恰好落位一次」。
 import type { SettingsTab } from './settingsTabs'
 
-export type KeyGroup = 'adb' | 'scrcpyJar' | 'engine' | 'recording' | 'capture' | 'security' | 'storage'
+export type KeyGroup =
+  | 'security'
+  | 'engineLimits'
+  | 'scriptDefaults'
+  | 'recordingBehavior'
+  | 'recordingVideo'
+  | 'captureLogNetwork'
+  | 'captureDeviceMetrics'
+  | 'components'
+  | 'storage'
 
 export const GROUP_KEYS: Record<KeyGroup, readonly string[]> = {
-  adb: ['adb.path', 'adb.connect_timeout_s'],
-  scrcpyJar: ['scrcpy.jar'],
-  engine: [
+  security: ['security.token'],
+  engineLimits: [
     'engine.poll_interval_ms',
     'engine.default_timeout_ms',
     'engine.screenshot_timeout_ms',
-    'engine.default_delay_before_ms',
-    'engine.default_delay_after_ms',
-    'engine.default_on_fail',
     'engine.max_total_ms',
     'engine.max_steps',
   ],
-  recording: [
+  scriptDefaults: [
+    'engine.default_delay_before_ms',
+    'engine.default_delay_after_ms',
+    'engine.default_on_fail',
+    'engine.screenshot_on_fail',
+    'engine.screenshot_each_step',
+  ],
+  recordingBehavior: [
     'recording.click_dump',
     'recording.confirm_before_save',
-    'recording.target_mode',
     'recording.screenshot',
+    'recording.target_mode',
     'recording.gap_cap_ms',
+  ],
+  recordingVideo: [
     'recording.video',
     'recording.video_size',
     'recording.video_bit_rate',
     'recording.video_max_minutes',
     'recording.video_min_free_mb',
   ],
-  capture: [
+  captureLogNetwork: [
     'capture.logcat_auto_attach',
     'capture.network.enabled',
     'capture.network.mode',
     'capture.network.port',
+  ],
+  captureDeviceMetrics: [
     'capture.device_state.enabled',
     'capture.device_state.interval_s',
+    'capture.app_fps.interval_s',
   ],
-  security: ['security.token'],
+  components: ['adb.path', 'adb.connect_timeout_s', 'scrcpy.jar'],
   storage: [
     'retention.days',
     'retention.report_exclude_video',
@@ -63,14 +80,16 @@ export const MIRROR_QUALITY_KEYS = [
 /** 启动项：只读展示，改配置文件/环境变量后重启。 */
 export const BOOTSTRAP_KEYS = ['runtime.data_dir'] as const
 
-/** 每个表单卡所属的 tab（分组映射的单一来源）。 */
+/** 每个设置组所属的 tab（分组映射的单一来源）。 */
 export const GROUP_TAB: Record<KeyGroup, SettingsTab> = {
-  engine: 'general',
   security: 'general',
-  recording: 'capture',
-  capture: 'capture',
-  adb: 'tools',
-  scrcpyJar: 'tools',
+  engineLimits: 'engine',
+  scriptDefaults: 'engine',
+  recordingBehavior: 'capture',
+  recordingVideo: 'capture',
+  captureLogNetwork: 'capture',
+  captureDeviceMetrics: 'capture',
+  components: 'tools',
   storage: 'data',
 }
 

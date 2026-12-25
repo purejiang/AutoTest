@@ -9,6 +9,7 @@ import { describeApiError, validationErrorsOf } from '@/api/client'
 import { useStartRun } from '@/api/runs'
 import { exportScript, useScript, useScripts, useUpdateScript, useValidateScriptData } from '@/api/scripts'
 import { useRootVariables } from '@/api/variables'
+import { useSettings } from '@/api/settings'
 import { useCopy } from '@/composables/useCopy'
 import { provideScriptVariables } from '@/composables/useScriptVariables'
 import {
@@ -39,11 +40,20 @@ import {
   duplicateStep,
   nextNodeName,
   normalizeDraft,
+  resolveTriState,
   normalizeScriptData,
 } from './nodeDefaults'
 import './scripts.css'
 
 const { copy } = useCopy()
+const settingsQuery = useSettings()
+const scriptScreenshotOnFail = computed(() =>
+  resolveTriState(
+    draft.value?.settings.screenshot_on_fail,
+    (settingsQuery.data.value?.effective as Record<string, unknown> | undefined)?.['engine.screenshot_on_fail'] !== false,
+  ),
+)
+
 const route = useRoute()
 const router = useRouter()
 const id = computed(() => String(route.params.id ?? ''))
@@ -834,7 +844,7 @@ function jumpToPath(path: string): void {
             :steps="draft.steps"
             :default-on-fail="draft.settings.on_fail"
             :default-retry="draft.settings.retry"
-            :script-screenshot-on-fail="draft.settings.screenshot_on_fail"
+            :script-screenshot-on-fail="scriptScreenshotOnFail"
             :default-timeout-ms="draft.settings.default_timeout_ms"
             :default-delay-before-ms="draft.settings.default_delay_before_ms"
             :default-delay-after-ms="draft.settings.default_delay_after_ms"

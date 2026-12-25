@@ -49,6 +49,23 @@ Current Battery Service state:
   Wireless powered: false
   status: 2
   level: 86
+@@FOCUS
+  mCurrentFocus=null
+  mCurrentFocus=Window{67b88b4 u0 com.example.shop/com.example.shop.MainActivity}
+@@PKG
+com.example.shop
+@@MEM
+Applications Memory Usage (in Kilobytes):
+Uptime: 582960118 Realtime: 1136490470
+
+** MEMINFO in pid 1234 [com.example.shop] **
+ App Summary
+           TOTAL PSS:   219911            TOTAL RSS:   170544       TOTAL SWAP PSS:   64098
+@@GFX
+Applications Graphics Acceleration Info:
+Uptime: 999500
+Total frames rendered: 300
+Janky frames: 3 (1.00%)
 """
 
 
@@ -316,12 +333,27 @@ def test_parse_batch_output_and_build_record() -> None:
         "proxy": None,
     }
     assert start["battery"] == {"level": 86, "charging": True}
+    # v0.5.1：帧率/帧数/卡顿率不再写进 device_state，改由 metrics 源独立采样。
+    assert start["app"] == {
+        "package": "com.example.shop",
+        "pss_kb": 219911,
+        "rss_kb": 170544,
+    }
+    assert "gfxinfo" not in device_state._INTERVAL_BATCH_SCRIPT
+    assert "gfxinfo" not in device_state._BATCH_SCRIPT
     assert start["device"] == {"model": "Xiaomi 15", "android": "16", "sdk": 36}
     assert "step_id" not in start
 
     interval = device_state.build_record(RAW, "interval")
     assert "device" not in interval
     assert "step_id" not in interval
+    # 周期采样不算存储；存储只在开始/结束/失败/手动等关键点采集。
+    assert interval["storage"] is None
+    assert interval["app"]["package"] == "com.example.shop"
+    assert interval["app"]["pss_kb"] == 219911
+    # 显式要求时仍可解析存储（用于自定义采样）。
+    forced = device_state.build_record(RAW, "interval", include_storage=True)
+    assert forced["storage"]["used_kb"] == 180000000
 
     failed = device_state.build_record(
         RAW,
@@ -337,6 +369,103 @@ def test_parse_batch_output_and_build_record() -> None:
     assert isinstance(failed["step_result_id"], int)
 
 
+def test_parse_foreground_package_and_meminfo_variants() -> None:
+    focus = (
+        "  mCurrentFocus=null\n"
+        "  mCurrentFocus=Window{67b88b4 u0 com.example.shop/com.example.shop.MainActivity}\n"
+        "  mFocusedApp=ActivityRecord{241710515 u0 com.example.shop/.MainActivity t357}\n"
+    )
+    assert device_state.parse_foreground_package(focus) == "com.example.shop"
+    assert device_state.parse_foreground_package(
+        "  mFocusedApp=ActivityRecord{1 u0 com.android.systemui/.SystemUI t2}"
+    ) == "com.android.systemui"
+    assert device_state.parse_foreground_package("mCurrentFocus=null\n") is None
+    assert device_state.parse_package_name("com.example.shop\r\n") == "com.example.shop"
+    assert device_state.parse_package_name("not a package") is None
+    assert device_state.parse_package_name("") is None
+
+    assert device_state.parse_meminfo(
+        "App Summary\n"
+        "           TOTAL PSS:   219,911            TOTAL RSS:   170,544       TOTAL SWAP PSS:   64098\n"
+    ) == {"pss_kb": 219911, "rss_kb": 170544}
+    # 旧版 meminfo 只有明细 TOTAL 行时回退到 Pss Total 首列。
+    assert device_state.parse_meminfo(
+        "                   Pss  Private  Private  SwapPss\n"
+        "  TOTAL          123456    1000       20       30\n"
+    ) == {"pss_kb": 123456, "rss_kb": None}
+    assert device_state.parse_meminfo("No process found for: missing") == {
+        "pss_kb": None,
+        "rss_kb": None,
+    }
+
+
+def test_parse_gfxinfo_frames_jank_and_recent_fps() -> None:
+    now_ns = 10_000_000_000_000
+    stamps = [now_ns - (9 - i) * 16_666_667 - 100_000_000 for i in range(10)]
+    rows = "\n".join(f"0,{stamp},{stamp},{stamp}" for stamp in stamps)
+    text = (
+        "Applications Graphics Acceleration Info:\n"
+        "Uptime: 10000000 Realtime: 12000000\n"
+        "Total frames rendered: 1200\n"
+        "Janky frames (legacy): 9 (9.00%)\n"
+        "Janky frames: 3 (0.25%)\n"
+        "---PROFILEDATA---\n"
+        "Flags,IntendedVsync,Vsync,FrameCompleted\n"
+        f"{rows}\n"
+        "---PROFILEDATA---\n"
+    )
+    parsed = device_state.parse_gfxinfo(text)
+    assert parsed["frames"] == 1200
+    assert parsed["janky_pct"] == 0.25
+    assert parsed["fps_recent"] == 60.0
+
+    # 应用已静止：时间戳全部落在最近窗口之外 → 当前 FPS 归零。
+    stale = "\n".join(
+        f"0,{now_ns - 5_000_000_000},{now_ns - 5_000_000_000},{now_ns - 5_000_000_000}"
+        for _ in range(4)
+    )
+    assert device_state.parse_gfxinfo(
+        "Uptime: 10000000\nTotal frames rendered: 50\n---PROFILEDATA---\n"
+        "Flags,IntendedVsync,Vsync,FrameCompleted\n" + stale + "\n"
+    )["fps_recent"] == 0.0
+    # 没有 PROFILEDATA 时仅保留累计帧数，交给相邻采样求差。
+    assert device_state.parse_gfxinfo("Total frames rendered: 80\n") == {
+        "frames": 80,
+        "janky_pct": None,
+        "fps_recent": None,
+    }
+    assert device_state.parse_gfxinfo("No process found for: missing") == {
+        "frames": None,
+        "janky_pct": None,
+        "fps_recent": None,
+    }
+
+
+def test_interval_batch_excludes_gfxinfo_and_storage_only_baseline_and_manual(
+    ds_env, monkeypatch
+) -> None:
+    adb = FakeAdb(stdout=RAW.replace("Total frames rendered: 300", "Total frames rendered: 1000"))
+    monkeypatch.setattr(device_state, "_run_adb", adb)
+    record = device_state._sample_record("device-1", "interval", 4.0)
+    assert record is not None
+    assert record["storage"] is None
+    assert record["app"] == {
+        "package": "com.example.shop",
+        "pss_kb": 219911,
+        "rss_kb": 170544,
+    }
+    assert "df -k /data" not in adb.calls[-1][0][3]
+    assert "gfxinfo" not in adb.calls[-1][0][3]
+    end_sample = device_state._sample_record("device-1", "end", 4.0)
+    assert end_sample is not None
+    assert end_sample["storage"] is None
+    assert "df -k /data" not in adb.calls[-1][0][3]
+    assert "gfxinfo" not in adb.calls[-1][0][3]
+    manual_sample = device_state._sample_record("device-1", "manual", 4.0)
+    assert manual_sample is not None and manual_sample["storage"] is not None
+    assert "df -k /data" in adb.calls[-1][0][3]
+
+
 def test_build_record_missing_sections_degrade() -> None:
     record = device_state.build_record("", "start")
     assert record["storage"] is None
@@ -347,6 +476,11 @@ def test_build_record_missing_sections_degrade() -> None:
         "proxy": None,
     }
     assert record["battery"] == {"level": None, "charging": False}
+    assert record["app"] == {
+        "package": None,
+        "pss_kb": None,
+        "rss_kb": None,
+    }
     assert record["device"] == {"model": None, "android": None, "sdk": None}
     # 单行 JSON 可序列化
     line = json.dumps(record, ensure_ascii=False)
@@ -461,10 +595,20 @@ def test_capture_interval_thread_singleflight_skips_slow_round(ds_env, monkeypat
         json.loads(line)["trigger"]
         for line in Path(str(summary["path"])).read_text(encoding="utf-8").splitlines()
     ]
+    lines = [
+        json.loads(line)
+        for line in Path(str(summary["path"])).read_text(encoding="utf-8").splitlines()
+    ]
     assert triggers[0] == "start"
     assert "interval" in triggers
     assert triggers[-1] == "end" or "end" in triggers
     assert summary["samples"] >= 2
+    # 存储仅开始采样作为基础信息；周期/结束样本不算存储。
+    by_trigger = {line["trigger"]: line for line in lines}
+    assert by_trigger["start"]["storage"] is not None
+    assert any(line["storage"] is None for line in lines if line["trigger"] == "interval")
+    assert by_trigger["end"]["storage"] is None
+    assert "df -k /data" not in adb.calls[1][0][3]
 
 
 def test_capture_stop_times_out_join_and_is_idempotent(ds_env, monkeypatch) -> None:
@@ -535,7 +679,8 @@ def test_sample_once_and_latest_and_disabled(ds_env, monkeypatch) -> None:
     assert device_state.enabled() is False
     assert device_state.sample_once("device-1") is None
     assert len(adb.calls) == before
-    assert device_state.wants_run_capture({"device_state": True}) is False
+    assert device_state.wants_run_capture({"device_state": "follow"}) is False
+    assert device_state.wants_run_capture({"device_state": "on"}) is True
 
 
 def _all_artifacts() -> list[Artifact]:
@@ -633,7 +778,7 @@ def test_snapshot_fallback_writes_node_slice_without_inserting_row(ds_env, monke
     )
     assert (
         device_state.snapshot_step_failure(
-            RunCaptureContext(7, "device-1", {"device_state": True}, []), step_ctx
+            RunCaptureContext(7, "device-1", {"device_state": "follow"}, []), step_ctx
         )
         == []
     )
@@ -664,3 +809,21 @@ def test_source_skips_fake_serial_and_baseline_failure_isolated(ds_env, monkeypa
     with pytest.raises(device_state.DeviceStateError):
         source.start(RunCaptureContext(9, "device-1", {"device_state": True}, []))
     assert device_state.active_for_run(9) is None
+
+
+def test_parse_battery_includes_temperature_when_present() -> None:
+    raw = "  level: 80\n  status: 3\n  temperature: 325\n  USB powered: true\n"
+    assert device_state.parse_battery(raw) == {"level": 80, "charging": True, "temperature_c": 32.5}
+    # 缺失 temperature 时不写 temperature_c（向后兼容）
+    assert device_state.parse_battery("  level: 80\n  status: 3\n") == {"level": 80, "charging": False}
+    # 异常值忽略
+    assert "temperature_c" not in device_state.parse_battery("  temperature: 9999\n")
+
+
+def test_device_state_tri_state_overrides_global_default() -> None:
+    config.set_file_layer({"capture.device_state.enabled": False})
+    assert device_state.wants_run_capture({"device_state": "on"}) is True
+    assert device_state.wants_run_capture({"device_state": "follow"}) is False
+    config.set_file_layer({"capture.device_state.enabled": True})
+    assert device_state.wants_run_capture({"device_state": "off"}) is False
+    assert device_state.wants_run_capture({"device_state": "follow"}) is True

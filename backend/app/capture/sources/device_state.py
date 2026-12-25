@@ -1,7 +1,10 @@
 """设备状态只读采样（v0.5.0，契约 §7.1 / §7.3）。
 
 - 只执行只读命令：一次 ``adb -s <serial> shell <script>`` 批量取型号/版本/存储/
-  飞行模式/移动数据/代理/网络类型/电量，按 ``echo @@MARKER`` 分段并在宿主侧解析；
+  飞行模式/移动数据/代理/网络类型/电量，以及前台应用的 PSS/RSS，
+  按 ``echo @@MARKER`` 分段并在宿主侧解析；帧率由 v0.5.1 独立 ``metrics`` 源按 5s 采集；
+- 存储作为设备基础信息只在开始/手动采样（开始/手动执行 ``df``），周期 ``interval``、结束与失败不执行 ``df``，
+  降低持续采样的开销。电量与应用性能随每次采样更新。
 - 解析器对 Android 10–16、HarmonyOS/EMUI 等 ROM 的字段缺失/差异全部降级
   （缺失为 ``None``/``false``，网络类型解析不了记 ``unknown``）；
 - 运行期由 ``RunCollector`` 通过 ``DeviceStateSource`` 启动 ``DeviceStateCapture``：
@@ -32,6 +35,7 @@ from ...artifacts import artifact_row, safe_artifact_name, safe_serial
 from ...db import session_scope
 from ...logs import logger
 from ...models import now_iso
+from ..mode import get_setting, resolve_mode
 
 _LOCK = threading.RLock()
 _ACTIVE: dict[int, DeviceStateCapture] = {}
@@ -44,19 +48,37 @@ SAMPLE_TIMEOUT_S = 4.0
 SNAPSHOT_TIMEOUT_S = 3.0
 STOP_JOIN_TIMEOUT_S = 2.0
 
-_BATCH_SCRIPT = "\n".join(
-    [
+# 存储作为设备基础信息只在开始/手动采样；周期、结束、失败均不跑 df。
+_STORAGE_TRIGGERS = frozenset({"start", "manual"})
+
+
+def _batch_script(*, include_storage: bool) -> str:
+    lines = [
         "echo @@MODEL; getprop ro.product.model",
         "echo @@RELEASE; getprop ro.build.version.release",
         "echo @@SDK; getprop ro.build.version.sdk",
-        "echo @@DF; df -k /data",
+    ]
+    if include_storage:
+        lines.append("echo @@DF; df -k /data")
+    lines += [
         "echo @@AIRPLANE; settings get global airplane_mode_on",
         "echo @@MOBILE; settings get global mobile_data",
         "echo @@PROXY; settings get global http_proxy",
         "echo @@CONN; dumpsys connectivity",
         "echo @@BATTERY; dumpsys battery",
+        # 当前焦点窗口 → 应用包名；随后只读采该应用的 PSS/RSS。
+        "FOCUS=$(dumpsys window | grep -E 'mCurrentFocus=Window|mFocusedApp=ActivityRecord' "
+        "| grep -v '=null' | tail -n 1)",
+        "PKG=$(echo \"$FOCUS\" | sed -E 's/.* ([A-Za-z0-9_.]+)\\/[^ ]*.*/\\1/')",
+        "echo @@FOCUS; echo \"$FOCUS\"",
+        "echo @@PKG; echo \"$PKG\"",
+        "echo @@MEM; [ -n \"$PKG\" ] && dumpsys meminfo \"$PKG\"",
     ]
-)
+    return "\n".join(lines)
+
+
+_BATCH_SCRIPT = _batch_script(include_storage=True)
+_INTERVAL_BATCH_SCRIPT = _batch_script(include_storage=False)
 _SECTION_KEYS = (
     "model",
     "release",
@@ -67,9 +89,13 @@ _SECTION_KEYS = (
     "proxy",
     "conn",
     "battery",
+    "focus",
+    "pkg",
+    "mem",
+    "gfx",
 )
 _MARKER_RE = re.compile(
-    r"(?m)^@@(MODEL|RELEASE|SDK|DF|AIRPLANE|MOBILE|PROXY|CONN|BATTERY)\s*$"
+    r"(?m)^@@(MODEL|RELEASE|SDK|DF|AIRPLANE|MOBILE|PROXY|CONN|BATTERY|FOCUS|PKG|MEM|GFX)\s*$"
 )
 
 
@@ -88,21 +114,13 @@ def enabled() -> bool:
 
 
 def script_enabled(script_settings: Any) -> bool:
-    """脚本 settings.device_state：缺省/null 视为 True，仅显式 False 关闭。"""
-    if isinstance(script_settings, dict):
-        value = script_settings.get("device_state", True)
-    elif script_settings is not None:
-        value = getattr(script_settings, "device_state", True)
-    else:
-        value = True
-    if value is None:
-        return True
-    return bool(value)
+    """脚本 device_state 有效开关（三态）：follow 用全局默认，on/off 覆盖。"""
+    return resolve_mode(get_setting(script_settings, "device_state", "follow"), enabled())
 
 
 def wants_run_capture(script_settings: Any = None) -> bool:
-    """运行期是否采设备状态：总开关 + 脚本开关（默认开）。"""
-    return enabled() and script_enabled(script_settings)
+    """运行期是否采设备状态：按三态与全局默认解析。"""
+    return script_enabled(script_settings)
 
 
 def configured_interval_s() -> int:
@@ -297,7 +315,7 @@ def parse_connectivity(text: Any) -> str:
 
 
 def parse_battery(text: Any) -> dict[str, Any]:
-    """解析 ``dumpsys battery``：level（0–100 或缺省 None）与 charging。"""
+    """解析 ``dumpsys battery``：level（0–100 或缺省 None）、charging 与可选 temperature_c（℃）。"""
     raw_text = str(text or "").replace("\r", "")
     level: int | None = None
     level_match = re.search(r"(?im)^\s*level:\s*(-?\d+)", raw_text)
@@ -315,7 +333,147 @@ def parse_battery(text: Any) -> dict[str, Any]:
         status_match = re.search(r"(?im)^\s*status:\s*(\d+)", raw_text)
         if status_match is not None and int(status_match.group(1)) in (2, 5):
             charging = True
-    return {"level": level, "charging": bool(charging)}
+    battery: dict[str, Any] = {"level": level, "charging": bool(charging)}
+    temp_match = re.search(r"(?im)^\s*temperature\s*:\s*(-?\d+)\s*$", raw_text)
+    if temp_match is not None:
+        celsius = int(temp_match.group(1)) / 10.0
+        if -20.0 <= celsius <= 120.0:
+            battery["temperature_c"] = round(celsius, 1)
+    return battery
+
+
+_PACKAGE_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+$")
+_FOCUS_PACKAGE_RE = re.compile(r"\b([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)/")
+
+
+def parse_package_name(text: Any) -> str | None:
+    """解析 shell 提取出的前台包名；非法/空返回 None。"""
+    value = _last_line(text)
+    if not value or not _PACKAGE_NAME_RE.match(value):
+        return None
+    return value
+
+
+def parse_foreground_package(text: Any) -> str | None:
+    """从 ``dumpsys window`` 的 mCurrentFocus/mFocusedApp 行提取前台包名。"""
+    raw = str(text or "").replace("\r", "")
+    for line in reversed(raw.splitlines()):
+        if "mCurrentFocus=" not in line and "mFocusedApp=" not in line:
+            continue
+        if "=null" in line or "Window{null" in line:
+            continue
+        match = _FOCUS_PACKAGE_RE.search(line)
+        if match is not None:
+            return match.group(1)
+    return parse_package_name(raw)
+
+
+def parse_meminfo(text: Any) -> dict[str, int | None]:
+    """解析 ``dumpsys meminfo <package>`` 的 App Summary TOTAL PSS/RSS（KB）。"""
+    raw = str(text or "").replace("\r", "")
+    pss: int | None = None
+    rss: int | None = None
+
+    def _value(pattern: str) -> int | None:
+        match = re.search(pattern, raw, re.IGNORECASE | re.MULTILINE)
+        if match is None:
+            return None
+        try:
+            number = int(match.group(1).replace(",", ""))
+        except ValueError:
+            return None
+        return number if number >= 0 else None
+
+    pss = _value(r"\bTOTAL\s+PSS\s*:\s*([\d,]+)")
+    rss = _value(r"\bTOTAL\s+RSS\s*:\s*([\d,]+)")
+    if pss is None:
+        # 旧版/精简 meminfo 没有 App Summary 时，退回明细表的 TOTAL 行首列（Pss Total）。
+        pss = _value(r"^\s*TOTAL\s+([\d,]+)\b")
+    return {"pss_kb": pss, "rss_kb": rss}
+
+
+def parse_gfxinfo(text: Any) -> dict[str, Any]:
+    """解析 ``dumpsys gfxinfo <package> framestats`` 的帧数/卡顿率与近期 FPS。
+
+    - ``frames``：进程累计渲染帧数，可用于相邻两次采样的差值 FPS；
+    - ``fps_recent``：基于 FrameCompleted 时间戳与 gfxinfo Uptime 的最近约 2s FPS；
+      若没有可用时间戳/上限，返回 None（由采样会话在下一轮用帧数差补齐）。
+    """
+    raw = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    frames: int | None = None
+    janky_pct: float | None = None
+    fps_recent: float | None = None
+    frames_match = re.search(r"(?im)^\s*Total\s+frames\s+rendered\s*:\s*(\d+)", raw)
+    if frames_match is not None:
+        frames = int(frames_match.group(1))
+    janky_match = re.search(
+        r"(?im)^\s*Janky\s+frames\s*:\s*\d+\s*\(([\d.]+)%\)", raw
+    )
+    if janky_match is not None:
+        try:
+            janky_pct = round(float(janky_match.group(1)), 2)
+        except ValueError:
+            janky_pct = None
+
+    uptime_ns: int | None = None
+    uptime_match = re.search(r"(?im)^\s*Uptime\s*:\s*(\d+)", raw)
+    if uptime_match is not None:
+        try:
+            uptime_ns = int(uptime_match.group(1)) * 1_000_000
+        except ValueError:
+            uptime_ns = None
+
+    header: list[str] | None = None
+    stamps: list[int] = []
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("Flags,"):
+            header = [part.strip() for part in stripped.split(",")]
+            continue
+        if header is None or not stripped or not stripped[0].isdigit():
+            continue
+        parts = [part.strip() for part in stripped.split(",")]
+        if len(parts) < len(header):
+            continue
+        row = dict(zip(header, parts, strict=False))
+        column = next(
+            (
+                name
+                for name in ("FrameCompleted", "IntendedVsync", "Vsync")
+                if name in row and row.get(name)
+            ),
+            None,
+        )
+        if column is None:
+            continue
+        try:
+            stamp = int(row[column].split()[0])
+        except (ValueError, IndexError):
+            continue
+        if 0 < stamp < 9_000_000_000_000_000_000:
+            stamps.append(stamp)
+
+    if stamps:
+        # timestamps 通常随 PROFILEDATA 行递增；排序后取最近窗口，避免乱序/回绕。
+        stamps.sort()
+        if uptime_ns is not None:
+            window_start = uptime_ns - 2_000_000_000
+            recent = [stamp for stamp in stamps if window_start <= stamp <= uptime_ns + 2_000_000_000]
+            if len(recent) >= 2:
+                span_s = (recent[-1] - recent[0]) / 1_000_000_000
+                if span_s > 0:
+                    fps_recent = round(min(1000.0, (len(recent) - 1) / span_s), 1)
+            elif stamps[-1] < window_start:
+                fps_recent = 0.0
+        else:
+            recent = stamps[-90:]
+            if len(recent) >= 2:
+                span_s = (recent[-1] - recent[0]) / 1_000_000_000
+                if span_s > 0:
+                    fps_recent = round(min(1000.0, (len(recent) - 1) / span_s), 1)
+    elif frames == 0:
+        fps_recent = 0.0
+    return {"frames": frames, "janky_pct": janky_pct, "fps_recent": fps_recent}
 
 
 def parse_batch_output(text: Any) -> dict[str, str]:
@@ -349,14 +507,26 @@ def build_record(
     node_address: str | None = None,
     step_result_id: int | None = None,
     ts: str | None = None,
+    include_storage: bool | None = None,
 ) -> dict[str, Any]:
-    """把批量输出/分段字典构造成一条 DeviceStateRecord。"""
+    """把批量输出/分段字典构造成一条 DeviceStateRecord。
+
+    仅 ``start``/``manual`` 默认解析存储（基础信息）；周期/结束/失败默认不解析。帧率/卡顿率不在此处
+    采样，由独立 ``metrics`` 源负责。
+    """
     sections = raw if isinstance(raw, dict) else parse_batch_output(raw)
     trigger_name = str(trigger)
+    storage_enabled = (
+        trigger_name in _STORAGE_TRIGGERS if include_storage is None else bool(include_storage)
+    )
+    mem = parse_meminfo(sections.get("mem", ""))
+    package = parse_foreground_package(sections.get("focus", "")) or parse_package_name(
+        sections.get("pkg", "")
+    )
     record: dict[str, Any] = {
         "ts": str(ts) if ts else now_iso(),
         "trigger": trigger_name,
-        "storage": parse_df(sections.get("df", "")),
+        "storage": parse_df(sections.get("df", "")) if storage_enabled else None,
         "network": {
             "type": parse_connectivity(sections.get("conn", "")),
             "airplane": parse_settings_bool(sections.get("airplane", "")),
@@ -364,6 +534,11 @@ def build_record(
             "proxy": parse_proxy(sections.get("proxy", "")),
         },
         "battery": parse_battery(sections.get("battery", "")),
+        "app": {
+            "package": package,
+            "pss_kb": mem.get("pss_kb"),
+            "rss_kb": mem.get("rss_kb"),
+        },
     }
     if trigger_name == "start":
         record["device"] = {
@@ -392,9 +567,14 @@ def _sample_record(
     timeout_s: float,
     *,
     step_fields: dict[str, Any] | None = None,
+    include_storage: bool | None = None,
 ) -> dict[str, Any] | None:
     """执行一次只读批处理采样；任何异常/超时/非 0 退出码返回 None 不抛出。"""
-    args = ["-s", str(serial), "shell", _BATCH_SCRIPT]
+    storage_enabled = (
+        str(trigger) in _STORAGE_TRIGGERS if include_storage is None else bool(include_storage)
+    )
+    script = _BATCH_SCRIPT if storage_enabled else _INTERVAL_BATCH_SCRIPT
+    args = ["-s", str(serial), "shell", script]
     try:
         result = _run_adb(args, timeout_s=timeout_s)
     except Exception as exc:  # noqa: BLE001 - 采样失败只告警
@@ -419,7 +599,12 @@ def _sample_record(
             return None
         stdout = str(getattr(result, "stdout", "") or "")
     try:
-        return build_record(stdout, trigger, **(step_fields or {}))
+        return build_record(
+            stdout,
+            trigger,
+            include_storage=storage_enabled,
+            **(step_fields or {}),
+        )
     except Exception as exc:  # noqa: BLE001 - 解析失败只告警
         logger.warning("device state parse failed for %s (%s): %s", serial, trigger, exc)
         return None
@@ -533,7 +718,9 @@ class DeviceStateCapture:
         return True
 
     def start(self) -> DeviceStateCapture:
-        baseline = _sample_record(self.serial, "start", SAMPLE_TIMEOUT_S)
+        baseline = _sample_record(
+            self.serial, "start", SAMPLE_TIMEOUT_S, include_storage=True
+        )
         if baseline is None:
             raise DeviceStateError(f"device state baseline sample failed: {self.serial}")
         path: Path | None = None
@@ -595,7 +782,9 @@ class DeviceStateCapture:
             if not self._sample_lock.acquire(blocking=False):
                 continue
             try:
-                record = _sample_record(self.serial, "interval", SAMPLE_TIMEOUT_S)
+                record = _sample_record(
+                    self.serial, "interval", SAMPLE_TIMEOUT_S, include_storage=False
+                )
             finally:
                 self._sample_lock.release()
             if record is not None:
@@ -605,7 +794,9 @@ class DeviceStateCapture:
         if not self._sample_lock.acquire(blocking=False):
             return
         try:
-            record = _sample_record(self.serial, "end", SAMPLE_TIMEOUT_S)
+            record = _sample_record(
+                self.serial, "end", SAMPLE_TIMEOUT_S, include_storage=False
+            )
         finally:
             self._sample_lock.release()
         if record is not None:
@@ -629,6 +820,7 @@ class DeviceStateCapture:
                 "step_fail",
                 SNAPSHOT_TIMEOUT_S,
                 step_fields=step_fields,
+                include_storage=False,
             )
         finally:
             self._sample_lock.release()
@@ -796,9 +988,7 @@ def snapshot_step_failure(ctx: Any, step_ctx: Any) -> list[Any]:
     否则单次采样写节点切片 JSONL artifact 行（不落库，由调用方 session.add_all）。
     """
     serial = str(getattr(ctx, "serial", "") or "")
-    if not serial or not enabled():
-        return []
-    if not script_enabled(getattr(ctx, "script_settings", None)):
+    if not serial or not wants_run_capture(getattr(ctx, "script_settings", None)):
         return []
     try:
         run_id = int(ctx.run_id)
@@ -955,7 +1145,9 @@ __all__ = [
     "parse_battery",
     "parse_connectivity",
     "parse_df",
+    "parse_foreground_package",
     "parse_getprop",
+    "parse_gfxinfo",
     "parse_proxy",
     "parse_settings_bool",
     "sample_once",

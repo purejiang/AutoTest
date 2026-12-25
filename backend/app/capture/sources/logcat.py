@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import threading
@@ -33,6 +34,7 @@ from ...db import session_scope
 from ...errors import ApiError
 from ...logs import logger
 from ...models import now_iso
+from ..mode import get_setting, resolve_mode
 
 _ACTIVE: dict[str, LogcatCapture] = {}
 # serial -> 最近一次 stop 的摘要（status 在无活跃采集时仍可返回保存路径）
@@ -180,6 +182,8 @@ class LogcatCapture:
         self.package = self.packages[0] if len(self.packages) == 1 else None
         self.max_lines = int(max_lines or config.get("capture.logcat_max_lines") or _LINE_LIMIT)
         self._lines: deque[str] = deque(maxlen=self.max_lines)
+        # v0.5.1：与 _lines 同进同出的后端接收时间（UTC ISO ms），用于报表按时间窗归日志。
+        self._received_at: deque[str] = deque(maxlen=self.max_lines)
         self._lock = threading.Lock()
         self._stop_lock = threading.Lock()
         self._stop_event = threading.Event()
@@ -306,6 +310,7 @@ class LogcatCapture:
                     if include_line:
                         with self._lock:
                             self._lines.append(line)
+                            self._received_at.append(now_iso())
         except Exception as exc:  # pragma: no cover - 流异常
             logger.debug("logcat read loop ended: %s", exc)
         finally:
@@ -352,7 +357,8 @@ class LogcatCapture:
 
             with self._lock:
                 lines = list(self._lines)
-            path = self._write_artifact(lines)
+                received_at = list(self._received_at)
+            path = self._write_artifact(lines, received_at)
             self._path = path
             self._stopped_at = now_iso()
             state = self.state()
@@ -363,7 +369,9 @@ class LogcatCapture:
             logger.info("logcat capture stopped: %s lines=%s path=%s", self.serial, len(lines), path)
             return path
 
-    def _write_artifact(self, lines: list[str]) -> Path | None:
+    def _write_artifact(
+        self, lines: list[str], received_at: list[str] | None = None
+    ) -> Path | None:
         directory = config.artifacts_dir() / "logcat"
         directory.mkdir(parents=True, exist_ok=True)
         timestamp = time.strftime("%Y%m%d_%H%M%S", time.localtime())
@@ -373,8 +381,43 @@ class LogcatCapture:
         except OSError as exc:  # pragma: no cover - 磁盘异常
             logger.warning("logcat artifact write failed: %s", exc)
             return None
+        index_path: Path | None = None
+        index_lines = 0
+        try:
+            index_path = path.with_suffix(".idx.jsonl")
+            offsets: list[str] = []
+            offset = 0
+            times = list(received_at or [])
+            for line_no, line in enumerate(lines):
+                if line_no < len(times) and times[line_no]:
+                    entry = {
+                        "line": line_no,
+                        "received_at": times[line_no],
+                        "offset": offset,
+                    }
+                    offsets.append(json.dumps(entry, ensure_ascii=False))
+                offset += len((line + "\n").encode("utf-8"))
+            index_path.write_text(
+                "".join(item + "\n" for item in offsets), encoding="utf-8"
+            )
+            index_lines = len(offsets)
+        except OSError as exc:  # pragma: no cover - 索引写失败不阻塞 artifact
+            logger.warning("logcat index write failed for %s: %s", path, exc)
+            index_path = None
+            index_lines = 0
         try:
             with session_scope() as db:
+                meta: dict[str, Any] = {
+                    "serial": self.serial,
+                    "lines": len(lines),
+                    "started_at": self._started_at,
+                    "duration_ms": int((time.monotonic() - self._started_monotonic) * 1000),
+                    "started_by_run": self.started_by_run,
+                    "package": self.package,
+                }
+                if index_path is not None:
+                    meta["index_path"] = str(index_path)
+                    meta["index_lines"] = index_lines
                 db.add(
                     artifact_row(
                         run_id=self.run_id,
@@ -383,14 +426,7 @@ class LogcatCapture:
                         name=f"logcat {self.serial}",
                         path=path,
                         size=path.stat().st_size,
-                        meta={
-                            "serial": self.serial,
-                            "lines": len(lines),
-                            "started_at": self._started_at,
-                            "duration_ms": int((time.monotonic() - self._started_monotonic) * 1000),
-                            "started_by_run": self.started_by_run,
-                            "package": self.package,
-                        },
+                        meta=meta,
                     )
                 )
         except Exception as exc:  # pragma: no cover - 落库失败不丢文件
@@ -422,14 +458,7 @@ def attach_if_needed(
     幂等：本 run 已 attach 过则返回同一会话；若该 serial 已有**用户手动**采集
     （或别的 run 的采集），不抢占，返回 None。
     """
-    if not enabled():
-        return None
-    script_enabled = False
-    if isinstance(script_settings, dict):
-        script_enabled = bool(script_settings.get("logcat"))
-    elif script_settings is not None:
-        script_enabled = bool(getattr(script_settings, "logcat", False))
-    if not script_enabled:
+    if not wants_run_capture(script_settings):
         return None
     try:
         run_key = int(run_id)
@@ -603,19 +632,13 @@ def shutdown_all() -> None:
 
 # ================================================================ 采集源适配（RunCollector 用）
 def script_flag(script_settings: Any) -> bool:
-    """从脚本 settings 读 logcat 开关；缺省/null 一律按关闭处理。"""
-    if isinstance(script_settings, dict):
-        value = script_settings.get("logcat")
-    elif script_settings is not None:
-        value = getattr(script_settings, "logcat", False)
-    else:
-        value = False
-    return bool(value)
+    """脚本 logcat 有效开关（三态）：follow 用全局默认，on/off 覆盖。"""
+    return resolve_mode(get_setting(script_settings, "logcat", "follow"), enabled())
 
 
 def wants_run_capture(script_settings: Any = None) -> bool:
-    """本次运行是否要开 logcat：总开关打开 + 脚本显式打开，缺一不可。"""
-    return enabled() and script_flag(script_settings)
+    """本次运行是否要开 logcat：按三态与全局默认解析。"""
+    return script_flag(script_settings)
 
 
 def _run_owns(capture: Any, run_id: int) -> bool:

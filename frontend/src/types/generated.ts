@@ -1100,7 +1100,7 @@ export interface paths {
         };
         /**
          * Get Run Capture
-         * @description 运行三通道采集状态：运行中实时，结束后取最近摘要/artifact，不触发采集。
+         * @description 运行四通道采集状态：运行中实时，结束后取最近摘要/artifact，不触发采集。
          */
         get: operations["get_run_capture_api_runs__run_id__capture_get"];
         put?: never;
@@ -1224,6 +1224,26 @@ export interface paths {
         put?: never;
         /** Stop Run */
         post: operations["stop_run_api_runs__run_id__stop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/runs/{run_id}/timeline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Run Timeline
+         * @description 读取一次已结束运行的报表数据：指标曲线、步骤区间与时间窗证据。
+         */
+        get: operations["get_run_timeline_api_runs__run_id__timeline_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1711,6 +1731,10 @@ export interface components {
              * @default false
              */
             active: boolean;
+            /** App Fps Interval S */
+            app_fps_interval_s?: number | null;
+            /** App Fps Samples */
+            app_fps_samples?: number | null;
             /** Domain Count */
             domain_count?: number | null;
             /**
@@ -1720,6 +1744,10 @@ export interface components {
             enabled: boolean;
             /** Lines */
             lines?: number | null;
+            /** Mirror Fps Interval S */
+            mirror_fps_interval_s?: number | null;
+            /** Mirror Fps Samples */
+            mirror_fps_samples?: number | null;
             /** Path */
             path?: string | null;
             /** Record Count */
@@ -2071,6 +2099,8 @@ export interface components {
         };
         /** ReportCreateRequest */
         ReportCreateRequest: {
+            /** Force */
+            force?: boolean | null;
             /** Include Video */
             include_video?: boolean | null;
         };
@@ -2107,7 +2137,7 @@ export interface components {
         };
         /**
          * RunCaptureOut
-         * @description GET /api/runs/{run_id}/capture：三采集通道的实时/最近状态。
+         * @description GET /api/runs/{run_id}/capture：四采集通道的实时/最近状态。
          */
         RunCaptureOut: {
             /**
@@ -2335,6 +2365,53 @@ export interface components {
              * @default
              */
             until: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * RunTimelineOut
+         * @description GET /api/runs/{run_id}/timeline：运行报表（时间轴指标与时间窗证据）。
+         */
+        RunTimelineOut: {
+            /** Evidence */
+            evidence?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Generated At
+             * @default
+             */
+            generated_at: string;
+            /** Layers */
+            layers?: {
+                [key: string]: components["schemas"]["TimelineLayerOut"];
+            };
+            /** Nodes */
+            nodes?: {
+                [key: string]: unknown;
+            };
+            /** Run */
+            run?: {
+                [key: string]: unknown;
+            };
+            /** Selection */
+            selection?: {
+                [key: string]: unknown;
+            };
+            /** Series */
+            series?: {
+                [key: string]: components["schemas"]["TimelineSeriesOut"];
+            };
+            /** Steps */
+            steps?: {
+                [key: string]: unknown;
+            }[];
+            /** Tracks */
+            tracks?: {
+                [key: string]: {
+                    [key: string]: unknown;
+                };
+            };
         } & {
             [key: string]: unknown;
         };
@@ -2916,6 +2993,63 @@ export interface components {
             clear_first: boolean;
             /** Text */
             text: string;
+        };
+        /**
+         * TimelineLayerOut
+         * @description 单层覆盖状态：available|not_enabled|unsupported|failed|empty。
+         */
+        TimelineLayerOut: {
+            /** Coverage */
+            coverage?: components["schemas"]["TimelineRangeOut"][];
+            /** Reason */
+            reason?: string | null;
+            /**
+             * State
+             * @default not_enabled
+             */
+            state: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** TimelineRangeOut */
+        TimelineRangeOut: {
+            /**
+             * End
+             * @default
+             */
+            end: string;
+            /**
+             * Start
+             * @default
+             */
+            start: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** TimelineSeriesOut */
+        TimelineSeriesOut: {
+            /**
+             * Downsampled
+             * @default false
+             */
+            downsampled: boolean;
+            /** Gaps */
+            gaps?: {
+                [key: string]: unknown;
+            }[];
+            /** Metric */
+            metric: string;
+            /** Points */
+            points?: {
+                [key: string]: unknown;
+            }[];
+            /**
+             * Unit
+             * @default
+             */
+            unit: string;
+        } & {
+            [key: string]: unknown;
         };
         /** ToScriptRequest */
         ToScriptRequest: {
@@ -5464,6 +5598,56 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_run_timeline_api_runs__run_id__timeline_get: {
+        parameters: {
+            query?: {
+                /** @description 起始时间（UTC ISO） */
+                from?: string | null;
+                /** @description 结束时间（UTC ISO，半开） */
+                to?: string | null;
+                /** @description 逗号分隔的层名 */
+                layers?: string | null;
+                /** @description 曲线降采样桶数 */
+                buckets?: number | null;
+                logcat_limit?: number;
+                logcat_cursor?: string | null;
+                /** @description 日志搜索高亮词 */
+                logcat_q?: string | null;
+                network_limit?: number;
+                network_cursor?: string | null;
+                network_host?: string | null;
+                network_result?: string | null;
+                /** @description 选中类型 step|bucket|context|custom|full */
+                kind?: string | null;
+            };
+            header?: never;
+            path: {
+                run_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunTimelineOut"];
                 };
             };
             /** @description Validation Error */

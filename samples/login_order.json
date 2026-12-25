@@ -10,7 +10,7 @@
   "settings": {
     "default_timeout_ms": 8000,
     "on_fail": "abort",
-    "logcat": true,
+    "logcat": "on",
     "retry": null,
     "screenshot_on_fail": true
   },

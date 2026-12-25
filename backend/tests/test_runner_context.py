@@ -239,22 +239,27 @@ def test_save_screenshot_writes_file_and_artifact(runner_env):
     ctx = make_ctx(runner_env, script, run_id=run_id)
     ctx.current_step_id = "s1"
 
+    before = models.now_iso()
     info = ctx.save_screenshot("my-shot", step_result_id=None)
+    after = models.now_iso()
     path = Path(info["path"])
     assert path.is_file()
     assert path.read_bytes().startswith(b"\x89PNG")
     assert path.parent == config.artifacts_dir() / f"run_{run_id}"
+    assert before <= info["captured_at"] <= after
 
     artifacts = get_artifacts_rows(run_id)
     assert len(artifacts) == 1
     assert artifacts[0].name == "my-shot"
     assert artifacts[0].size == info["size"]
     assert info["artifact_id"] == artifacts[0].id
+    assert artifacts[0].meta["captured_at"] == info["captured_at"]
 
     screenshots = [event for event in get_events(run_id) if event["type"] == "screenshot"]
     assert screenshots
     assert screenshots[-1]["payload"]["artifact_id"] == artifacts[0].id
     assert screenshots[-1]["payload"]["step_id"] == "s1"
+    assert screenshots[-1]["payload"]["captured_at"] == info["captured_at"]
 
 
 # ---------------------------------------------------------------- 子上下文

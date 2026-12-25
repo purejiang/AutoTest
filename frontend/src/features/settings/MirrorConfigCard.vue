@@ -157,7 +157,7 @@ function defaultLabel(key: string): string {
 </script>
 
 <template>
-  <SettingsSection title="显示与性能" desc="影响镜像画面质量与资源占用；保存后需停止并重新启动镜像。">
+  <SettingsSection title="画质与帧率" desc="影响镜像画面质量与资源占用；保存后需停止并重新启动镜像。">
     <template #actions>
       <StatusTag tone="blue">scrcpy {{ serverVersion || '—' }}</StatusTag>
     </template>

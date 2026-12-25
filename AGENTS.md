@@ -18,8 +18,9 @@ AutoTest 是本地单机的 Android UI 自动化测试平台：**连接手机 �
 
 - `frontend/` 是唯一主前端；`frontend-react/` 是 v0.1.3 冻结回滚备份，**不要修改、不要加功能**。
 - `backend/vendor/scrcpy-server-v5.0.1.jar` 和 `scrcpy.lock.json` 是离线运行资产，版本 + SHA256 锁定，不要删除或替换。
-- 当前迭代是 v0.5.0（运行期统一采集器与设备状态报告），计划和进度见
-  [docs/v0.5.0-development-plan.md](docs/v0.5.0-development-plan.md)；上一期 v0.4.3（运行期弹窗防护 Boundary Guard）见
+- 当前迭代是 v0.5.1（运行报表：时间轴指标与时间窗证据），计划和进度见
+  [docs/v0.5.1-development-plan.md](docs/v0.5.1-development-plan.md)；上一期 v0.5.0（运行期统一采集器与设备状态报告）见
+  [docs/v0.5.0-development-plan.md](docs/v0.5.0-development-plan.md)；更早的 v0.4.3（运行期弹窗防护 Boundary Guard）见
   [docs/v0.4.3-development-plan.md](docs/v0.4.3-development-plan.md)；更早的计划文档只作历史参考。
 
 ## 2. 环境与常用命令
@@ -269,7 +270,8 @@ cd backend && uv run python ../scripts/export_openapi.py --check
 | [docs/deployment.md](docs/deployment.md) | 长期部署：Windows 服务、systemd、udev、反向代理、安全边界 |
 | [docs/real-device-notes.md](docs/real-device-notes.md) | 真机联调实测、踩坑、脚本编写最佳实践 |
 | [docs/device-testing-checklist.md](docs/device-testing-checklist.md) | 真机回归清单 |
-| [docs/v0.5.0-development-plan.md](docs/v0.5.0-development-plan.md) | 当前迭代计划与进度（运行期统一采集器与设备状态报告） |
+| [docs/v0.5.1-development-plan.md](docs/v0.5.1-development-plan.md) | 当前迭代计划与进度（运行报表：时间轴指标与时间窗证据） |
+| [docs/v0.5.0-development-plan.md](docs/v0.5.0-development-plan.md) | 上一期计划（运行期统一采集器与设备状态报告） |
 | [docs/v0.4.3-development-plan.md](docs/v0.4.3-development-plan.md) | 上一期计划（运行期弹窗防护 Boundary Guard） |
 | [docs/v0.4.2-development-plan.md](docs/v0.4.2-development-plan.md) | 上一期计划（对外入口 CLI + MCP） |
 | [docs/openapi.json](docs/openapi.json) | 后端 OpenAPI 快照（由脚本生成，勿手改） |

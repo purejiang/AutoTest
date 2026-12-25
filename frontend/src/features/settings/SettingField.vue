@@ -153,7 +153,7 @@ function intPlaceholder(entry: SettingEntry): string {
   padding: 6px 0;
 }
 
-/* 宽卡片：一行一个设置，标签/说明在左、控件在右；窄卡片（如工具链）自动退回上下排列。 */
+/* 宽卡片：一行一个设置，标签/说明在左、控件在右；窄卡片（如应用组件）自动退回上下排列。 */
 @container (min-width: 640px) {
   .setting-field-body {
     display: grid;

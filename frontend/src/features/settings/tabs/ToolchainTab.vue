@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 设置 → 工具链：ADB / uiautomator2 / scrcpy-server 状态与路径配置。
+// 设置 → 应用组件：ADB / uiautomator2 / scrcpy-server 组件状态与路径参数。
 // 原型里的「浏览」「重装」「adb server 端口」没有对应后端能力，未做（见交付说明）。
 import { useHealth } from '@/api/settings'
 import StatusTag from '@/components/StatusTag.vue'
@@ -12,10 +12,8 @@ import { useSettingsDraftContext } from '../useSettingsDraft'
 const healthQuery = useHealth()
 const health = healthQuery.data
 
-const { values, entriesFor, sourceOf, configFile, setValue, deleteOverride, scrcpyVersion, scrcpyJar, scrcpyStatus } =
+const { values, entriesFor, sourceOf, configFile, setValue, deleteOverride, scrcpyVersion, scrcpyStatus } =
   useSettingsDraftContext()
-
-const backendHost = typeof window === 'undefined' ? '—' : window.location.host
 </script>
 
 <template>
@@ -54,9 +52,9 @@ const backendHost = typeof window === 'undefined' ? '—' : window.location.host
       </PrefRow>
     </SettingsSection>
 
-    <SettingsSection title="组件路径" desc="随应用分发，通常不需要修改；替换后会立即校验版本。">
+    <SettingsSection title="组件路径与参数" desc="组件随应用分发，通常不需要修改；替换后会立即校验版本。">
       <SettingField
-        v-for="entry in [...entriesFor('adb'), ...entriesFor('scrcpyJar')]"
+        v-for="entry in entriesFor('components')"
         :key="entry.key"
         :entry="entry"
         :model-value="values[entry.key]"
@@ -66,12 +64,6 @@ const backendHost = typeof window === 'undefined' ? '—' : window.location.host
         @update:model-value="setValue(entry.key, $event)"
         @clear="deleteOverride(entry)"
       />
-    </SettingsSection>
-
-    <SettingsSection title="端口" desc="与设备、后端通信使用的本地端口。">
-      <PrefRow label="后端端口" hint="Web 界面与 API 共用；与前端同源，通常无需修改。">
-        <el-input :model-value="backendHost" readonly size="small" class="code-text" aria-label="后端端口" />
-      </PrefRow>
     </SettingsSection>
   </div>
 </template>

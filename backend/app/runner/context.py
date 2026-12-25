@@ -18,6 +18,7 @@ from ..artifacts import artifact_row, safe_artifact_name
 from ..db import session_scope
 from ..events import RunEventBus
 from ..logs import logger
+from ..models import now_iso
 from ..schemas import ScriptData
 from . import boundary
 
@@ -653,6 +654,7 @@ class RunContext:
         path = run_dir / filename
 
         raw = self.driver.screenshot()
+        captured_at = now_iso()  # v0.5.1：拍摄时间（driver 返回后立即记录，UTC ISO ms）
         # 设备调用期间节点可能已超时/被停止，或失败现场线程已超时：迟到截图直接丢弃。
         if cancel_event is not None and cancel_event.is_set():
             raise StepTimeout("screenshot cancelled after capture")
@@ -682,6 +684,7 @@ class RunContext:
                     meta={
                         "step_id": step_id,
                         "node_address": address,
+                        "captured_at": captured_at,
                         **({"annotated": True} if annotation else {}),
                         **dict(meta or {}),
                     },
@@ -699,6 +702,13 @@ class RunContext:
                 "step_id": step_id,
                 "node_address": address,
                 "name": safe,
+                "captured_at": captured_at,
             },
         )
-        return {"artifact_id": artifact_id, "name": safe, "path": str(path), "size": len(data)}
+        return {
+            "artifact_id": artifact_id,
+            "name": safe,
+            "path": str(path),
+            "size": len(data),
+            "captured_at": captured_at,
+        }

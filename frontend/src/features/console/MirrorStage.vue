@@ -147,6 +147,7 @@ const hierarchyError = computed(() => {
   return error instanceof Error ? error.message : String(error)
 })
 const hierarchyRaw = computed(() => hierarchyData.value?.raw ?? null)
+const hierarchyRawUnavailable = computed(() => hierarchyData.value?.rawUnavailable ?? null)
 const hierarchyElapsed = computed(() => hierarchyData.value?.elapsedMs ?? null)
 
 function openHierarchy(): void {
@@ -690,6 +691,7 @@ defineExpose({
             :loading="hierarchyLoading"
             :error="hierarchyError"
             :raw-xml="hierarchyRaw"
+            :raw-unavailable="hierarchyRawUnavailable"
             :elapsed-ms="hierarchyElapsed"
             @update:selected-key="selectedHierarchyKey = $event"
             @update:depth="setHierarchyDepth"

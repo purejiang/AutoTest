@@ -462,7 +462,7 @@ def list_run_events(
 
 @router.get("/{run_id}/capture", response_model=RunCaptureOut)
 def get_run_capture(run_id: int) -> dict[str, Any]:
-    """运行三通道采集状态：运行中实时，结束后取最近摘要/artifact，不触发采集。"""
+    """运行四通道采集状态：运行中实时，结束后取最近摘要/artifact，不触发采集。"""
     _get_run_or_404(run_id)
     return collector.status(int(run_id))
 
@@ -706,6 +706,9 @@ def _insert_run(
 def _delete_run_rows(run_id: int) -> None:
     with session_scope() as session:
         session.execute(delete(Run).where(Run.id == int(run_id)))
+    from ..report import query as report_query
+
+    report_query.invalidate(run_id)
 
 
 def _run_exists(run_id: int) -> bool:

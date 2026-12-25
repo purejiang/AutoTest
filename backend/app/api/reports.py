@@ -49,6 +49,17 @@ def create_report(run_id: int, request: ReportCreateRequest | None = None) -> di
     else:
         # 未显式指定时尊重设置项（默认 true = 报告排除视频）
         include_video = not bool(config.get("retention.report_exclude_video"))
+    # 幂等单份：同一 run 已有同口径导出时直接返回，除非显式 force 重新生成。
+    if not (request is not None and request.force):
+        with session_scope() as db:
+            existing = db.scalar(
+                select(Report)
+                .where(Report.run_id == int(run_id))
+                .order_by(Report.created_at.desc(), Report.id.desc())
+            )
+            if existing is not None and bool((existing.summary or {}).get("include_video", False)) == include_video:
+                return _report_dict(existing)
+
     result = build_report(run_id, include_video=include_video)
     report = _get_report_row(result["report_id"])
     payload = _report_dict(report)

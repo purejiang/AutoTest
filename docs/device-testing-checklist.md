@@ -151,6 +151,9 @@
 
 - [ ] 至少一台 Android 12+ 与一台 HarmonyOS/EMUI：解析设备型号/Android/SDK、`/data` 存储总量/已用/可用、当前网络类型、飞行模式/移动数据/代理、电量；字段缺失时报告显示「—」而不报错
 - [ ] 打开全局采集（`capture.device_state.enabled` 默认开）与脚本「设备状态采样」跑含失败节点的脚本：运行中约每 10s 一次采样，开始/结束/失败均有记录；产物 `artifacts/device_state/device_state_<serial>_<ts>.jsonl` 为合法 JSONL
+- [ ] 检查周期 `interval` 样本的 `storage=null` 且采集命令不包含 `df`，开始/结束/失败/手动样本带存储；报告环境卡的存储样本数只统计带存储的关键点
+- [ ] 前台应用为 HWUI 应用时：样本 `app.package/pss_kb/rss_kb/frames/fps` 有合理值，帧率与页面实际滑动/动画流畅度一致；Impeller/受限 ROM 无帧统计时 `fps=null`，报告显示「—」且不影响其他指标
+- [ ] 报告环境区展示「应用性能（前台应用）」与「电池」卡；节点设备状态表含内存/帧率/电量列，旧样本缺字段显示「—」
 - [ ] 关闭设备状态总开关或脚本开关复跑：不产生 `device_state` artifact、不执行额外设备状态 adb 采样、运行与报告正常
 - [ ] 同时启用设备状态 + logcat + 域名抓包：运行结束有三类运行级 artifact 与 `capture_summary` 事件；`GET /api/runs/{id}/capture` 运行中为实时状态、结束后可查路径/计数
 - [ ] 手动 logcat/网络采集活跃时启动运行：run 不抢占手动会话，run 结束后手动采集仍在继续

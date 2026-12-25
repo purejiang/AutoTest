@@ -428,7 +428,7 @@ def test_logcat_packages_from_script_settings() -> None:
 def test_runner_hooks_network_capture_lifecycle(runner_env, monkeypatch):
     install_selectors(monkeypatch)
     calls: list[tuple] = []
-    # 引擎必须把脚本 settings 传给抓包决策（network_capture 默认 false）。
+    # 引擎必须把脚本 settings 传给抓包决策（network_capture 默认 follow）。
     monkeypatch.setattr(
         network,
         "attach_if_needed",
@@ -443,7 +443,7 @@ def test_runner_hooks_network_capture_lifecycle(runner_env, monkeypatch):
     )
     run_id, run = run_script(make_script([click_step("s1")]))
     assert run["status"] == "succeeded"
-    assert calls[0] == ("attach", run_id, False)
+    assert calls[0] == ("attach", run_id, "follow")
     assert calls[-1] == ("stop", run_id, "fake-test")
 
 

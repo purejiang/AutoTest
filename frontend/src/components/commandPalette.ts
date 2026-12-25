@@ -48,7 +48,7 @@ export const NAV_COMMANDS: readonly PaletteCommand[] = [
     group: '导航',
     label: '设置',
     icon: 'settings',
-    keywords: ['settings', '配置', '关于', '工具链'],
+    keywords: ['settings', '配置', '关于', '应用组件', '工具链'],
     action: { kind: 'navigate', path: '/settings' },
   },
   {

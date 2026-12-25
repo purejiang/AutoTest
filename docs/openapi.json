@@ -124,6 +124,28 @@
             "title": "Active",
             "type": "boolean"
           },
+          "app_fps_interval_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Fps Interval S"
+          },
+          "app_fps_samples": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Fps Samples"
+          },
           "domain_count": {
             "anyOf": [
               {
@@ -150,6 +172,28 @@
               }
             ],
             "title": "Lines"
+          },
+          "mirror_fps_interval_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mirror Fps Interval S"
+          },
+          "mirror_fps_samples": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mirror Fps Samples"
           },
           "path": {
             "anyOf": [
@@ -972,6 +1016,17 @@
       "ReportCreateRequest": {
         "additionalProperties": false,
         "properties": {
+          "force": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Force"
+          },
           "include_video": {
             "anyOf": [
               {
@@ -1052,7 +1107,7 @@
       },
       "RunCaptureOut": {
         "additionalProperties": true,
-        "description": "GET /api/runs/{run_id}/capture：三采集通道的实时/最近状态。",
+        "description": "GET /api/runs/{run_id}/capture：四采集通道的实时/最近状态。",
         "properties": {
           "active": {
             "default": false,
@@ -1525,6 +1580,69 @@
           }
         },
         "title": "RunRangeStatsOut",
+        "type": "object"
+      },
+      "RunTimelineOut": {
+        "additionalProperties": true,
+        "description": "GET /api/runs/{run_id}/timeline：运行报表（时间轴指标与时间窗证据）。",
+        "properties": {
+          "evidence": {
+            "additionalProperties": true,
+            "title": "Evidence",
+            "type": "object"
+          },
+          "generated_at": {
+            "default": "",
+            "title": "Generated At",
+            "type": "string"
+          },
+          "layers": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/TimelineLayerOut"
+            },
+            "title": "Layers",
+            "type": "object"
+          },
+          "nodes": {
+            "additionalProperties": true,
+            "title": "Nodes",
+            "type": "object"
+          },
+          "run": {
+            "additionalProperties": true,
+            "title": "Run",
+            "type": "object"
+          },
+          "selection": {
+            "additionalProperties": true,
+            "title": "Selection",
+            "type": "object"
+          },
+          "series": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/TimelineSeriesOut"
+            },
+            "title": "Series",
+            "type": "object"
+          },
+          "steps": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Steps",
+            "type": "array"
+          },
+          "tracks": {
+            "additionalProperties": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Tracks",
+            "type": "object"
+          }
+        },
+        "title": "RunTimelineOut",
         "type": "object"
       },
       "ScreenRecordStartRequest": {
@@ -2906,6 +3024,94 @@
           "text"
         ],
         "title": "TextRequest",
+        "type": "object"
+      },
+      "TimelineLayerOut": {
+        "additionalProperties": true,
+        "description": "单层覆盖状态：available|not_enabled|unsupported|failed|empty。",
+        "properties": {
+          "coverage": {
+            "items": {
+              "$ref": "#/components/schemas/TimelineRangeOut"
+            },
+            "title": "Coverage",
+            "type": "array"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "state": {
+            "default": "not_enabled",
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "title": "TimelineLayerOut",
+        "type": "object"
+      },
+      "TimelineRangeOut": {
+        "additionalProperties": true,
+        "properties": {
+          "end": {
+            "default": "",
+            "title": "End",
+            "type": "string"
+          },
+          "start": {
+            "default": "",
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "title": "TimelineRangeOut",
+        "type": "object"
+      },
+      "TimelineSeriesOut": {
+        "additionalProperties": true,
+        "properties": {
+          "downsampled": {
+            "default": false,
+            "title": "Downsampled",
+            "type": "boolean"
+          },
+          "gaps": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Gaps",
+            "type": "array"
+          },
+          "metric": {
+            "title": "Metric",
+            "type": "string"
+          },
+          "points": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Points",
+            "type": "array"
+          },
+          "unit": {
+            "default": "",
+            "title": "Unit",
+            "type": "string"
+          }
+        },
+        "required": [
+          "metric"
+        ],
+        "title": "TimelineSeriesOut",
         "type": "object"
       },
       "ToScriptRequest": {
@@ -6314,7 +6520,7 @@
     },
     "/api/runs/{run_id}/capture": {
       "get": {
-        "description": "运行三通道采集状态：运行中实时，结束后取最近摘要/artifact，不触发采集。",
+        "description": "运行四通道采集状态：运行中实时，结束后取最近摘要/artifact，不触发采集。",
         "operationId": "get_run_capture_api_runs__run_id__capture_get",
         "parameters": [
           {
@@ -6747,6 +6953,244 @@
         "tags": [
           "runs"
         ]
+      }
+    },
+    "/api/runs/{run_id}/timeline": {
+      "get": {
+        "description": "读取一次已结束运行的报表数据：指标曲线、步骤区间与时间窗证据。",
+        "operationId": "get_run_timeline_api_runs__run_id__timeline_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "起始时间（UTC ISO）",
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "起始时间（UTC ISO）",
+              "title": "From"
+            }
+          },
+          {
+            "description": "结束时间（UTC ISO，半开）",
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "结束时间（UTC ISO，半开）",
+              "title": "To"
+            }
+          },
+          {
+            "description": "逗号分隔的层名",
+            "in": "query",
+            "name": "layers",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "逗号分隔的层名",
+              "title": "Layers"
+            }
+          },
+          {
+            "description": "曲线降采样桶数",
+            "in": "query",
+            "name": "buckets",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 2000,
+                  "minimum": 2,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "曲线降采样桶数",
+              "title": "Buckets"
+            }
+          },
+          {
+            "in": "query",
+            "name": "logcat_limit",
+            "required": false,
+            "schema": {
+              "default": 200,
+              "maximum": 1000,
+              "minimum": 1,
+              "title": "Logcat Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "logcat_cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Logcat Cursor"
+            }
+          },
+          {
+            "description": "日志搜索高亮词",
+            "in": "query",
+            "name": "logcat_q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "日志搜索高亮词",
+              "title": "Logcat Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "network_limit",
+            "required": false,
+            "schema": {
+              "default": 200,
+              "maximum": 1000,
+              "minimum": 1,
+              "title": "Network Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "network_cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Network Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "network_host",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Network Host"
+            }
+          },
+          {
+            "in": "query",
+            "name": "network_result",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Network Result"
+            }
+          },
+          {
+            "description": "选中类型 step|bucket|context|custom|full",
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "选中类型 step|bucket|context|custom|full",
+              "title": "Kind"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunTimelineOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Run Timeline"
       }
     },
     "/api/scripts": {

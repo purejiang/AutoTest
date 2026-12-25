@@ -85,11 +85,6 @@ const selectedSerial = computed(() => ui.selectedSerial)
 const selectedDevice = computed<Device | null>(
   () => devices.value.find((device) => device.serial === ui.selectedSerial) ?? null,
 )
-const selectedDeviceName = computed(() => {
-  const device = selectedDevice.value
-  if (!device) return selectedSerial.value
-  return [device.brand, device.model].filter(Boolean).join(' ') || device.serial
-})
 const selectedDeviceOnline = computed(() => selectedDevice.value?.state === 'device')
 
 const gridRef = ref<HTMLDivElement | null>(null)
@@ -423,7 +418,7 @@ function openMirrorSettings(): void {
     >
       <!-- 左列：设备列表 / 运行监控 -->
       <aside class="console-devcol">
-        <ConsoleRunMonitor v-if="monitorVisible" :device-name="selectedDeviceName" />
+        <ConsoleRunMonitor v-if="monitorVisible" />
         <DeviceColumn
           v-else
           :devices="devices"

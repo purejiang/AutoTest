@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 设置 → 数据与危险区：数据位置、保留策略、存储统计（科目 + 占比）、清理中心（多选一键清理）。
+// 设置 → 数据：数据位置、保留与报告、存储统计（科目 + 占比）、清理中心（多选一键清理）。
 // 清理统一走 POST /api/maintenance/cleanup-selected（dry_run 预览 / 真清理），
 // 高风险操作（清除全部运行记录、恢复默认设置）保持独立二次确认。
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -351,7 +351,7 @@ async function deleteAllTerminalRuns(): Promise<{ deleted: number; failed: numbe
       </div>
     </SettingsSection>
 
-    <SettingsSection title="保留策略" desc="运行记录与产物的保留天数、报告体积上限。">
+    <SettingsSection title="保留与报告" desc="运行记录与产物的保留天数、报告体积上限与自动报告。">
       <SettingField
         v-for="entry in entriesFor('storage')"
         :key="entry.key"

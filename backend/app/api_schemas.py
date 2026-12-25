@@ -99,17 +99,56 @@ class CaptureChannelOut(OutModel):
     domain_count: int | None = None
     record_count: int | None = None
     samples: int | None = None
+    app_fps_samples: int | None = None
+    mirror_fps_samples: int | None = None
+    app_fps_interval_s: int | None = None
+    mirror_fps_interval_s: int | None = None
     path: str | None = None
     size: int | None = None
 
 
 class RunCaptureOut(OutModel):
-    """GET /api/runs/{run_id}/capture：三采集通道的实时/最近状态。"""
+    """GET /api/runs/{run_id}/capture：四采集通道的实时/最近状态。"""
 
     run_id: int
     serial: str = ""
     active: bool = False
     channels: dict[str, CaptureChannelOut] = Field(default_factory=dict)
+
+
+class TimelineRangeOut(OutModel):
+    start: str = ""
+    end: str = ""
+
+
+class TimelineLayerOut(OutModel):
+    """单层覆盖状态：available|not_enabled|unsupported|failed|empty。"""
+
+    state: str = "not_enabled"
+    reason: str | None = None
+    coverage: list[TimelineRangeOut] = Field(default_factory=list)
+
+
+class TimelineSeriesOut(OutModel):
+    metric: str
+    unit: str = ""
+    downsampled: bool = False
+    points: list[dict[str, Any]] = Field(default_factory=list)
+    gaps: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class RunTimelineOut(OutModel):
+    """GET /api/runs/{run_id}/timeline：运行报表（时间轴指标与时间窗证据）。"""
+
+    run: dict[str, Any] = Field(default_factory=dict)
+    selection: dict[str, Any] = Field(default_factory=dict)
+    layers: dict[str, TimelineLayerOut] = Field(default_factory=dict)
+    series: dict[str, TimelineSeriesOut] = Field(default_factory=dict)
+    tracks: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    steps: list[dict[str, Any]] = Field(default_factory=list)
+    nodes: dict[str, Any] = Field(default_factory=dict)
+    evidence: dict[str, Any] = Field(default_factory=dict)
+    generated_at: str = ""
 
 
 class RunRangeStatsOut(OutModel):
@@ -564,6 +603,7 @@ class ToScriptRequest(ApiModel):
 # ---------------------------------------------------------------- 报告/维护/设置
 class ReportCreateRequest(ApiModel):
     include_video: bool | None = None
+    force: bool | None = None
 
 
 class MaintenanceCleanupSelectedRequest(ApiModel):

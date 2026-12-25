@@ -311,21 +311,31 @@ v0.3.x 补上（契约 §3 `settings.screenshot_each_step` + §「截图标注�
 
 - 启动顺序 `device_state → logcat → network`，停止逆序 `network → logcat → device_state`；
   设备状态结束后采样发生在网络代理恢复之后，避免代理状态污染结束样本。
-- `device_state` 使用一次批量只读 `adb shell`（`getprop` / `df -k /data` /
-  `settings get global` / `dumpsys connectivity` / `dumpsys battery`，echo 标记分段），
+- `device_state` 使用一次批量只读 `adb shell`（`getprop` / 关键点 `df -k /data` /
+  `settings get global` / `dumpsys connectivity` / `dumpsys battery` / `dumpsys window` 前台包名 /
+  `dumpsys meminfo <pkg>` / 过滤后的 `dumpsys gfxinfo <pkg> framestats`，echo 标记分段），
   默认每 10s 一次，开始/结束/节点失败固定采样，后台 daemon 线程单飞不排队；
-  任意字段缺失或 ROM 输出差异都降级为空值/`unknown`，采样失败不会改变运行终态或阻塞设备释放。
+  存储只在开始/结束/失败/手动等关键点计算，周期采样不跑 `df`；
+  任意字段缺失或 ROM 输出差异都降级为空值/`unknown`/`null`，采样失败不会改变运行终态或阻塞设备释放。
+- 应用性能取当前前台窗口包名：`dumpsys meminfo` 的 `TOTAL PSS/RSS` 作为内存占用；
+  帧率优先用同一应用相邻样本的 `Total frames rendered` 差值 / 实际耗时（区间平均），
+  首样本/应用切换时用 `FrameCompleted` 时间戳相对 gfxinfo `Uptime` 的近期窗口值。
+  2026-12-23 在 Xiaomi 23127PN0CC / Android 17（SDK 37）实测批量采样：前台包名、PSS 225596 KB、
+  RSS 177992 KB、电池 100% 充电中、存储 65% 均正常解析；启动器使用 Impeller(Vulkan) 时
+  `dumpsys gfxinfo` 不输出 `Total frames rendered`/`framestats`，因此该场景 `fps=null`（报告显示「—」），
+  使用框架 HWUI 的应用可按标准 `framestats` 解析。
 - 设备状态 JSONL 写主机 UTC 时间（与域名记录一致）；logcat 时间线仍依赖设备与后端同时区。
   设备状态只读采集存储、当前网络类型、飞行模式/移动数据/代理、电量与型号版本，不采 SSID/内容。
-- 报告按节点时间窗归类设备状态，头部展示环境概要与内联 SVG 存储曲线，节点明细只展示变化点，
+- 报告按节点时间窗归类设备状态，头部展示环境概要（设备/存储/应用性能/电池/网络/采样）与内联 SVG 存储曲线，
+  节点明细展示变化点并列出内存/帧率/电量列，
   失败节点保留失败时刻快照；完整 JSONL 放 zip 的 `device_state/`。域名记录 P1 追加
   `result`（connected/failed/timeout）与 `duration_ms`（不含后续流量耗时）。
 - 自动报告默认开启（`report.auto_generate=true`），在设备释放后、`run_finished` 前同步生成
   （不含视频）；失败只记 `report_failed`，不改变 run 终态。
 
 **验收状态**：解析器、采集器、引擎接入、报告聚合、前端开关与自动刷新均由单元测试/FakeDriver
-覆盖（见 `docs/device-testing-checklist.md` §8.1）；真机 Android 12+ 与 HarmonyOS/EMUI 的
-`dumpsys connectivity`/`df`/电量输出、运行中切换 Wi‑Fi/蜂窝与失败快照仍需按清单实测后回填本节。
+覆盖（见 `docs/device-testing-checklist.md` §8.1）；真机只读 batched shell 已在本机 Android 17 设备上验证
+前台包名/meminfo/电量/存储；运行中切换 Wi‑Fi/蜂窝、应用帧率（HWUI vs Impeller）与失败快照仍需按清单实测后回填本节。
 
 ## 4. 脚本编写最佳实践（真机踩出来的）
 

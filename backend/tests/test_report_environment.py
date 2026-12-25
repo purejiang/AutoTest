@@ -26,7 +26,7 @@ from app.report.builder import (
     _junit_xml,
     _node_event_view,
     _step_device_states,
-    _storage_curve,
+    _memory_curve,
     _unassigned_view,
     build_report,
 )
@@ -714,6 +714,73 @@ def test_environment_summary_device_falls_back_to_artifact_meta(tmp_path: Path) 
     assert env["device"] == {"model": "Redmi Note", "android": "14", "sdk": 34}
 
 
+def test_environment_summary_app_performance_and_battery(tmp_path: Path) -> None:
+    app = {
+        "package": "com.example.shop",
+        "pss_kb": 200000,
+        "rss_kb": 150000,
+        "fps": 58.0,
+        "frames": 100,
+        "janky_pct": 0.5,
+    }
+    entries = _read_entries(
+        tmp_path,
+        [
+            _state_record(
+                BOX,
+                "start",
+                storage=_storage(100, 900),
+                network=_net("wifi"),
+                battery={"level": 90, "charging": True},
+                app=app,
+            ),
+            _state_record(
+                BOX + timedelta(seconds=1),
+                "interval",
+                storage=None,
+                network=_net("wifi"),
+                battery={"level": 88, "charging": True},
+                app={**app, "pss_kb": 240000, "rss_kb": 170000, "fps": 60.0, "frames": 160, "janky_pct": 1.25},
+            ),
+            _state_record(
+                BOX + timedelta(seconds=2),
+                "end",
+                storage=_storage(110, 890),
+                network=_net("wifi"),
+                battery={"level": 85, "charging": False},
+                app={**app, "pss_kb": 210000, "rss_kb": 160000, "fps": 0.0, "frames": 160, "janky_pct": 1.25},
+            ),
+        ],
+    )
+    run = SimpleNamespace(started_at=_iso(BOX), ended_at=_iso(BOX + timedelta(seconds=2)))
+    env = _environment_summary(
+        entries,
+        run,
+        [SimpleNamespace(kind="device_state", meta={"interval_s": 10})],
+    )
+    assert env is not None
+    assert env["app"] == {
+        "package": "com.example.shop",
+        "pss_kb": 210000,
+        "pss_max_kb": 240000,
+        "rss_kb": 160000,
+        "fps": 0.0,
+        "fps_avg": round((58.0 + 60.0 + 0.0) / 3, 1),
+        "janky_pct": 1.25,
+        "samples": 3,
+    }
+    assert env["battery"] == {
+        "start_level": 90,
+        "end_level": 85,
+        "min_level": 85,
+        "min_at": _iso(BOX + timedelta(seconds=2)),
+        "charging_samples": 2,
+        "charging": False,
+        "samples": 3,
+    }
+    assert env["storage"]["samples"] == 2  # interval 不算存储，仅 start/end
+
+
 def test_environment_summary_total_prefers_end_sample(tmp_path: Path) -> None:
     entries = _read_entries(
         tmp_path,
@@ -740,67 +807,32 @@ def test_environment_summary_total_prefers_end_sample(tmp_path: Path) -> None:
     assert env["storage"]["min_free_at"] == _iso(BOX + timedelta(seconds=1))
 
 
-# ================================================================ 存储曲线
-def test_storage_curve_change_points_failure_marker_and_fallbacks(tmp_path: Path) -> None:
-    assert _storage_curve([]) == []
-    assert _storage_curve([{"ts": _iso(BOX), "trigger": "interval", "storage": None}]) == []
+# ================================================================ 应用内存曲线
+def test_memory_curve_pss_rss_segments_and_fallbacks(tmp_path: Path) -> None:
+    assert _memory_curve([]) is None
+    assert _memory_curve([{"ts": _iso(BOX), "trigger": "interval", "app": {"package": "com.demo"}}]) is None
 
     entries = _read_entries(
         tmp_path,
         [
-            _state_record(BOX, "start", storage=_storage(100, 1000), network=_net("wifi")),
-            _state_record(BOX + timedelta(seconds=10), "interval", storage=_storage(100, 1000), network=_net("wifi")),
-            _state_record(BOX + timedelta(seconds=20), "interval", storage=_storage(200, 900), network=_net("wifi")),
-            _state_record(
-                BOX + timedelta(seconds=30),
-                "step_fail",
-                storage=_storage(200, 900),
-                network=_net("wifi"),
-            ),
-            _state_record(BOX + timedelta(seconds=40), "interval", storage=_storage(200, 900), network=_net("wifi")),
-            _state_record(BOX + timedelta(seconds=50), "end", storage=_storage(300, 800), network=_net("wifi")),
+            _state_record(BOX, "start", app={"package": "com.demo", "pss_kb": 204800, "rss_kb": 102400}),
+            _state_record(BOX + timedelta(seconds=10), "interval", app={"package": "com.demo", "pss_kb": 204800, "rss_kb": 102400}),
+            _state_record(BOX + timedelta(seconds=20), "interval", app={"package": "com.demo", "pss_kb": 409600, "rss_kb": 204800}),
+            _state_record(BOX + timedelta(seconds=30), "interval", app={"package": "com.demo"}),
+            _state_record(BOX + timedelta(seconds=40), "end", app={"package": "com.demo", "pss_kb": 409600, "rss_kb": 204800}),
         ],
     )
-    points = _storage_curve(entries)
-
-    # 仅变化点 + 失败样本 + 最后一条：t=10 与 t=40 的重复值被压缩。
-    assert [point["free_kb"] for point in points] == [1000, 900, 900, 800]
-    assert [point["is_failure"] for point in points] == [False, False, True, False]
-    assert [point["ts"] for point in points] == [
-        _iso(BOX),
-        _iso(BOX + timedelta(seconds=20)),
-        _iso(BOX + timedelta(seconds=30)),
-        _iso(BOX + timedelta(seconds=50)),
-    ]
-    assert [point["ts_short"] for point in points] == [
-        _local_clock(BOX + timedelta(seconds=offset)) for offset in (0, 20, 30, 50)
-    ]
-    assert all(8.0 <= point["x"] <= 412.0 for point in points)
-    assert all(8.0 <= point["y"] <= 68.0 for point in points)
-    assert [point["x"] for point in points] == sorted(point["x"] for point in points)
-    # 剩余空间越少 y 越大；首个点剩余最多 → y 最小。
-    assert points[0]["y"] < points[1]["y"] < points[3]["y"]
-    assert points[-1]["y"] == 68.0
-    assert points[0]["y"] == 8.0
-
-    single = _storage_curve(
-        _read_entries(tmp_path, [_state_record(BOX, "start", storage=_storage(100, 1000))])
-    )
-    assert len(single) == 1
-    assert single[0]["x"] == 210.0
-    assert single[0]["y"] == 38.0
-
-    flat = _storage_curve(
-        _read_entries(
-            tmp_path,
-            [
-                _state_record(BOX + timedelta(seconds=index), "interval", storage=_storage(100, 1000))
-                for index in range(10)
-            ],
-        )
-    )
-    assert len(flat) == 2
-    assert {point["y"] for point in flat} == {38.0}
+    curve = _memory_curve(entries)
+    assert curve is not None
+    assert [len(seg) for seg in curve["pss"]] == [3, 1]
+    assert [len(seg) for seg in curve["rss"]] == [3, 1]
+    assert curve["y_max"] >= 409600
+    # 内存越大 y 越小；同一段内 x 单调递增。
+    pss = curve["pss"][0]
+    assert pss[0]["y"] > pss[2]["y"]
+    assert [point["x"] for point in pss] == sorted(point["x"] for point in pss)
+    assert all(8.0 <= point["x"] <= 412.0 for point in pss)
+    assert all(12.0 <= point["y"] <= 76.0 for point in pss)
 
 
 # ================================================================ 节点内设备状态
@@ -1079,26 +1111,16 @@ def test_build_report_renders_environment_html_svg_steps_json_and_junit(report_e
     assert "Xiaomi 15" in html
     assert "Android 16" in html
     assert "SDK 36" in html
-    assert "171.7 GB → 173.6 GB / 232.7 GB" in html
-    assert "剩余最低 62.3 GB" in html
-    assert f"（{_local_clock(BOX + timedelta(seconds=5))}）" in html
-    assert "已用变化 +1.9 GB" in html
-    assert "存储样本 7 个" in html
+    assert "存储剩余" in html and "（基础信息）" in html
     assert "Wi‑Fi → Wi‑Fi" in html
     assert "切换 2 次" in html
     assert "7 次 · 间隔 10 秒" in html
     assert "设备状态为采样值，间隔 10 秒" in html
     assert "失败节点展示失败时刻快照" in html
 
-    # 内联 SVG 曲线：viewBox、polyline、失败样本红色描边 circle。
-    assert 'viewBox="0 0 420 80"' in html
-    assert "<svg" in html and "<polyline" in html
-    polyline = re.search(r'<polyline[^>]*points="([^"]+)"', html)
-    assert polyline is not None
-    points = polyline.group(1).split()
-    assert len(points) == 6
-    assert re.search(r'<circle[^>]*stroke="#b91c1c"[^>]*>', html) is not None
-    assert "失败时刻 " in html and "红圈为失败时刻" in html
+    # 存储曲线已移除；无内存/帧率样本时不渲染内联 SVG 曲线。
+    assert "存储剩余空间曲线" not in html
+    assert "<polyline" not in html
 
     # 网络切换列表（2 次）。
     transitions = re.search(
@@ -1126,7 +1148,8 @@ def test_build_report_renders_environment_html_svg_steps_json_and_junit(report_e
         assert needle not in lowered, needle
 
     # ---- steps.json 新信封
-    assert set(payload) == {"environment", "steps"}
+    assert set(payload) == {"environment", "steps", "metrics"}
+    assert payload["metrics"] is None
     env = payload["environment"]
     assert env["samples"] == 7
     assert env["interval_s"] == 10
@@ -1185,20 +1208,24 @@ def test_build_report_renders_environment_html_svg_steps_json_and_junit(report_e
     assert "--- device state" not in skipped_out
 
 
-def test_storage_curve_in_html_and_node_state_table_rendering(report_env, tmp_path: Path) -> None:
+def test_memory_curve_in_html(report_env, tmp_path: Path) -> None:
+    records = _default_device_records(0)
+    for index, record in enumerate(records):
+        record["app"] = {"package": "com.demo", "pss_kb": 204800 + index * 1024, "rss_kb": 102400 + index * 512}
+    seed = _seed_state_report(tmp_path, run_id=33, records=records)
+    result = build_report(seed["run_id"])
+    html = _read_zip(result)[1]["index.html"]
+    assert "存储剩余空间曲线" not in html
+    assert "应用内存曲线" in html
+    assert 'stroke="#0a8f5c"' in html
+    assert 'stroke="#a16207"' in html
+
+
+def test_node_state_table_rendering(report_env, tmp_path: Path) -> None:
     seed = _seed_state_report(tmp_path, run_id=32)
     result = build_report(seed["run_id"])
     _names, texts = _read_zip(result)
     html = texts["index.html"]
-    curve = _storage_curve(
-        read_device_state(seed["device_state_path"])
-    )
-    assert len(curve) == 6
-    assert [point["is_failure"] for point in curve] == [False, False, False, False, True, False]
-    polyline = re.search(r'<polyline[^>]*points="([^"]+)"', html)
-    assert polyline is not None
-    assert polyline.group(1).split() == [f"{point['x']},{point['y']}" for point in curve]
-    assert html.count("<circle") == 2  # 1 个失败样本红圈 + 1 个末尾样本点
     # 失败节点的 3 行（t2 / t4 / step_fail）+ 其余节点行：失败行带 fail-row，时间列用本地 HH:MM:SS。
     fail_row = re.search(r'<tr class="fail-row">(.*?)</tr>', html, flags=re.S)
     assert fail_row is not None
@@ -1224,7 +1251,8 @@ def test_build_report_without_device_state_keeps_old_output_compatible(report_en
 
     assert "index.html" in names and "junit.xml" in names and "steps.json" in names
     assert not any(name.startswith("device_state/") for name in names)
-    assert set(payload) == {"environment", "steps"}
+    assert set(payload) == {"environment", "steps", "metrics"}
+    assert payload["metrics"] is None
     assert payload["environment"] is None
     assert [item["step_id"] for item in payload["steps"]] == ["s1"]
     assert payload["steps"][0]["timeline"]["device_state"] == []
@@ -1243,6 +1271,79 @@ def test_build_report_without_device_state_keeps_old_output_compatible(report_en
         assert needle not in html.lower(), needle
 
 
+def test_build_report_renders_app_performance_battery_and_metric_columns(
+    report_env, tmp_path: Path
+) -> None:
+    def records(failed_id: int) -> list[dict[str, Any]]:
+        return [
+            _state_record(
+                BOX,
+                "start",
+                storage=_storage(180000000, 65536000),
+                network=_net("wifi"),
+                battery={"level": 90, "charging": True, "temperature_c": 33.5},
+                app={
+                    "package": "com.example.shop",
+                    "pss_kb": 200000,
+                    "rss_kb": 150000,
+                    "fps": 58.0,
+                    "frames": 100,
+                    "janky_pct": 0.5,
+                },
+            ),
+            _state_record(
+                BOX + timedelta(seconds=1),
+                "interval",
+                storage=None,
+                network=_net("wifi"),
+                battery={"level": 88, "charging": True},
+                app={
+                    "package": "com.example.shop",
+                    "pss_kb": 240000,
+                    "rss_kb": 170000,
+                    "fps": 60.0,
+                    "frames": 160,
+                    "janky_pct": 1.25,
+                },
+            ),
+            _state_record(
+                BOX + timedelta(seconds=5),
+                "end",
+                storage=_storage(182000000, 65336000),
+                network=_net("wifi"),
+                battery={"level": 85, "charging": False},
+                app={
+                    "package": "com.example.shop",
+                    "pss_kb": 210000,
+                    "rss_kb": 160000,
+                    "fps": 0.0,
+                    "frames": 160,
+                    "janky_pct": 1.25,
+                },
+            ),
+        ]
+
+    seed = _seed_state_report(tmp_path, run_id=46, records=records)
+    result = build_report(seed["run_id"])
+    _names, texts = _read_zip(result)
+    html = texts["index.html"]
+
+    assert "应用性能（前台应用）" in html
+    assert "com.example.shop · 205.1 MB" in html  # 最新 PSS 210000 KB
+    assert "当前帧率 0.0 fps" in html
+    assert "峰值 PSS 234.4 MB" in html  # 240000 KB
+    assert "平均 39.3 fps" in html
+    assert "卡顿 1.25%" in html
+    assert "电池" in html
+    assert "90% → 85%" in html
+    assert "最低 85%" in html
+    assert "最高温度" in html
+    assert ">内存</th>" in html and ">帧率</th>" in html and ">电量</th>" in html
+    assert "195.3 MB" in html and "58 fps" in html  # start 样本行
+    assert "234.4 MB" in html and "60 fps" in html  # interval 样本行
+    assert "88% · 充电中" in html  # 节点表格里的电量列
+
+
 def test_build_report_device_state_without_storage_hides_curve_but_keeps_env(report_env, tmp_path: Path) -> None:
     records = [
         _state_record(BOX, "start", storage=None, network=_net("wifi"), device={"model": "Pixel 9", "android": "15", "sdk": 35}),
@@ -1257,7 +1358,7 @@ def test_build_report_device_state_without_storage_hides_curve_but_keeps_env(rep
 
     assert '<section class="env">' in html
     assert "Pixel 9" in html and "Android 15" in html and "SDK 35" in html
-    assert "未采集到存储数据" in html
+    assert "（基础信息）" not in html
     assert '<div class="env-main">—</div>' in html
     assert "存储剩余空间曲线" not in html
     assert "<svg" not in html
@@ -1401,14 +1502,9 @@ def test_build_report_run_level_device_state_full_file_in_zip_with_tail_preview(
     assert payload["environment"]["samples"] == 45
     assert payload["environment"]["storage"]["samples"] == 45
     assert "45 次 · 间隔 10 秒" in html
-    assert "存储样本 45 个" in html
-    # 曲线只嵌入变化点 + 末尾一条（45 条样本压缩为 4 个点），不嵌入全部 45 条。
-    curve = _storage_curve(read_device_state(seed["device_state_path"]))
-    assert len(curve) == 4
-    assert [point["free_kb"] for point in curve] == [65536000, 65000000, 64000000, 64000000]
-    polyline = re.search(r'<polyline[^>]*points="([^"]+)"', html)
-    assert polyline is not None
-    assert len(polyline.group(1).split()) == 4
+    assert "存储样本 45 个" not in html
+    assert "存储剩余空间曲线" not in html
+    assert "<polyline" not in html
 
 
 def test_build_report_node_slice_device_state_goes_to_evidence_and_timeline(

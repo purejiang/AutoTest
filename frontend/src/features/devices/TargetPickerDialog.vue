@@ -65,12 +65,16 @@ function resolveSerial(): void {
 
 const snapshot = useDeviceSnapshot(serial, {
   enabled: computed(() => props.open && Boolean(serial.value)),
+  // 原始 XML 供层级面板「原始 XML」页签展示选中元素（raw=true 后端仍只 dump 一次）。
+  raw: true,
 })
 const { imageUrl, hierarchy, isFetching, error } = snapshot
 
 const treeRoot = computed(() => hierarchy.value?.node ?? null)
 const tree = computed(() => buildInspectorTree(treeRoot.value))
 const hierarchyMs = computed(() => hierarchy.value?.elapsedMs ?? null)
+const hierarchyRaw = computed(() => hierarchy.value?.raw ?? null)
+const hierarchyRawUnavailable = computed(() => hierarchy.value?.rawUnavailable ?? null)
 const errorText = computed(() => (error.value ? describeApiError(error.value) : null))
 
 // ---------------------------------------------------------------- 拾取状态（舞台 / 面板受控）
@@ -258,6 +262,8 @@ function goConsole(): void {
           :depth="depth"
           :only-clickable="onlyClickable"
           :loading="isFetching"
+          :raw-xml="hierarchyRaw"
+          :raw-unavailable="hierarchyRawUnavailable"
           :elapsed-ms="hierarchyMs"
           @update:selected-key="onSelect"
           @update:depth="setDepth"

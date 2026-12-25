@@ -127,7 +127,7 @@ recording_events/reports，索引见 models.py。
   - `partial`（部分通过）：运行正常跑完，存在失败节点但都按 `on_fail=continue/goto` 或子脚本 `handled` 处理；`Run.error` 保留最后一次已处理错误并带 `handled=true`，节点仍为 `failed`。
 - step_results.status：`passed|failed|skipped|error`
 - recording.status：`recording|paused|stopped`
-- artifact.kind：`screenshot|video|logcat|hierarchy|report|screenrecord|network|device_state`
+- artifact.kind：`screenshot|video|logcat|hierarchy|report|screenrecord|network|device_state|metrics`（`metrics` 为 v0.5.1 additive）
 - 失败节点会按需写两类证据 artifact（`step_result_id` 关联）：
   - `kind=logcat`：节点失败时的活跃 logcat 采集尾部（未开启采集则跳过，不额外等 adb dump）；
   - `kind=network`：节点开始时间窗内的域名记录（需网络抓包处于活跃状态）。
@@ -228,9 +228,13 @@ goto 目标、sub_script 存在性 warning）用 `schemas.validate_script()`。
   `retry/delay_before_ms/delay_after_ms/timeout_ms/on_fail/screenshot_on_fail/when/enabled` 作用于
   **整段子脚本调用**（`retry` 会让子脚本从第一步重跑，运行时不受 `rerun_safety` 保护）；运行级 logcat/
   域名采集按根脚本设置挂载，子脚本的采集开关在嵌套调用时不会重新挂载。
-- 运行采集脚本开关（v0.5.0）：`settings.logcat`（默认 false）、`settings.network_capture`（默认 false）、
-  `settings.device_state`（bool，默认 **true**；缺失/null 按 true）。三者均为「全局总开关 + 脚本开关」双开；
-  根脚本设置决定整次运行，子脚本开关不重复挂载。旧脚本缺 `device_state` 字段按开启处理；显式 `false` 关闭。
+- 运行采集/截图脚本三态开关：`settings.logcat`、`settings.network_capture`、`settings.device_state`、
+  `settings.screenshot_on_fail`、`settings.screenshot_each_step` 均为 `TriState = "follow" | "on" | "off"`，默认 `"follow"`。
+  **向后兼容**：旧布尔 `true → "on"`、`false → "off"`、`null`/缺失 → `"follow"`。
+  运行期有效值由「全局默认」解析：`follow` 取全局默认（`capture.logcat_auto_attach`、`capture.network.enabled`、
+  `capture.device_state.enabled`、`engine.screenshot_on_fail`、`engine.screenshot_each_step`），`on`/`off` 覆盖全局默认；
+  例外：`capture.network.mode != domain` 时 `network_capture` 强制不可用；手动采集工具仍受全局开关约束。
+  根脚本设置决定整次运行采集，子脚本开关不重复挂载。
 - 节点停顿 `delay_before_ms` / `delay_after_ms`：动作之外的节奏停顿，不计入节点超时。
   **0 = 跟随脚本默认**（`settings.default_delay_before_ms` / `settings.default_delay_after_ms`，默认 0 即不停顿），
   **非 0 = 该节点自定义**（覆盖默认，不叠加）。录制转换把真实操作间隔还原进节点 `delay_before_ms`
@@ -257,12 +261,12 @@ goto 目标、sub_script 存在性 warning）用 `schemas.validate_script()`。
   3. 重试用尽 / 不可重试 → 节点 failed。
   4. `on_fail`（节点优先，其次脚本 `settings.on_fail`）：`abort` 中止整个运行 / `continue` 继续下一
      节点 / `goto` 跳到目标节点（重入会重置目标及之后节点的重试计数）。
-  5. `screenshot_on_fail`：节点开关 **且** 脚本 `settings.screenshot_on_fail` 都为真才保存截图。
+  5. `screenshot_on_fail`：节点开关为真 **且** 脚本 `settings.screenshot_on_fail` 解析后为真（follow 取 `engine.screenshot_on_fail`）才保存截图。
      失败截图会把「本来要点哪」画上去：目标/起终点是 `by=point` 时会圈出坐标（见 §「截图标注」）。
      子脚本容器因内部节点失败而失败（错误码 `SUB_SCRIPT_FAILED`）时，失败截图与失败现场
      （logcat/域名）只由内部失败节点记录，容器不重复保存；容器错误消息只标明失败节点
      （`sub script <id> failed at step <step_id>`），完整错误留在内部节点结果里。
-  5b. `settings.screenshot_each_step`（默认 false，调试用）：每个**通过**节点执行完补拍一张截图，
+  5b. `settings.screenshot_each_step`（三态，默认 follow 取 `engine.screenshot_each_step`=false）：每个**通过**节点执行完补拍一张截图，
      与失败截图/`screenshot` 节点互不重复（`screenshot` 节点不补拍）。截图写入该节点产物
      （`artifacts` 行 `step_result_id` 指向该步，运行详情「节点证据」可见），步骤 `output`
      追加 `screenshot_artifact_id`。代价：每步多一次 screencap（真机 0.2~0.4s，无线 ADB 更慢）；
@@ -377,7 +381,7 @@ goto 目标、sub_script 存在性 warning）用 `schemas.validate_script()`。
 | step_retry | {step_id, attempt, error} |
 | assert_result | {step_id, kind, passed, detail} |
 | log | {level, message} |
-| screenshot | {artifact_id, step_id, node_address?, name} |
+| screenshot | {artifact_id, step_id, node_address?, name, captured_at?}；`captured_at` 为 v0.5.1 additive，取 `driver.screenshot()` 返回后的 UTC ISO ms |
 | run_paused | {reason: user, at_step_id} |
 | run_resumed | {resume_kind: hot, warnings: []} |
 | manual_intervention | {kind, payload} |
@@ -386,7 +390,7 @@ goto 目标、sub_script 存在性 warning）用 `schemas.validate_script()`。
 | popup_detected | {step_id, node_address, package, activity, rule_id\|null, matched_text?}；检测到越界或规则命中时发一次（pending 阶段同签名去重） |
 | popup_handled | {step_id, node_address, rule_id, package_before, package_after, activity_after, action, duration_ms, rule_handled_count, run_handled_count}；验证通过后发 |
 | boundary_violation | {step_id, node_address, code, reason, package?, activity?, rule_id?, artifact_id?}；终止前发；随后现有 error 事件带同一错误码/详情 |
-| capture_summary | {run_id, serial, channels: {logcat: {started, artifact_id, lines, started_at, ended_at, path, size, error}, network: {started, artifact_id, record_count, domain_count, started_at, ended_at, path, size, error}, device_state: {started, artifact_id, samples, started_at, ended_at, path, size, error}}, errors: [{source, message}]}；运行采集器 shutdown 结束时必发（即使全部通道未启用或失败）；仅观测，不改变 run 终态 |
+| capture_summary | {run_id, serial, channels: {logcat: {started, artifact_id, lines, started_at, ended_at, path, size, error}, network: {started, artifact_id, record_count, domain_count, started_at, ended_at, path, size, error}, device_state: {started, artifact_id, samples, started_at, ended_at, path, size, error}, metrics: {started, artifact_id, samples, app_fps_samples, mirror_fps_samples, started_at, ended_at, path, size, error}}（v0.5.1 追加 `metrics` 通道）, errors: [{source, message}]}；运行采集器 shutdown 结束时必发（即使全部通道未启用或失败）；仅观测，不改变 run 终态 |
 | report_failed | {code, message}；运行结束自动生成报告失败时发；不改变 run 终态，run_finished 仍照常发出 |
 seq：同一 run 单调递增，由 `SELECT MAX(seq)+1` 在短事务内分配，`(run_id, seq)` 唯一约束兜底（冲突重试≤3）。
 WS 订阅者从内存 pubsub 收实时事件；断线用 `?since_seq=n` 从 DB 补。
@@ -468,8 +472,8 @@ POST /api/devices/{serial}/network/start|stop；GET /api/devices/{serial}/networ
 停止时恢复设备原 http_proxy。
 `result`（v0.5.0 P1，additive）为 `connected | failed | timeout`，`duration_ms` 为建立上游连接
 （含失败/超时）的耗时；旧记录缺这两个字段仍可被时间线与报告读取。
-`capture.network.enabled` 是总开关；脚本 `settings.network_capture`（bool，默认 false）决定本次运行是否抓：
-两者同时为 true 才在运行中自动启停并关联 run_id；手动抓包还需总开关打开，且不会被运行结束误停。
+`capture.network.enabled` 是全局默认值；脚本 `settings.network_capture`（三态，默认 `follow`）决定本次运行是否抓：
+`follow` 取全局默认，`on`/`off` 覆盖；运行中自动启停并关联 run_id（不抢占手动会话）。手动抓包仍要求全局开关打开，且不会被运行结束误停。
 `capture.network.mode`（v0.5.0，默认 `domain`）仅接受 `domain`；`http` 为 P2 预留，本期设置保存校验拒绝、
 手动/自动抓包均不启用（fail-closed）。旧配置键值 `off|manual|run` 在读取时仍映射为 enabled（off=false，其余=true）。
 
@@ -479,8 +483,19 @@ POST /api/devices/{serial}/state → `{ok: true, serial, enabled: true, sample: 
 GET /api/devices/{serial}/state → `{ok: true, serial, enabled, sample: DeviceStateRecord | null}`；
   返回该设备最近一次样本（可为运行中样本或最近手动样本），不要求总开关开启；无样本时 `sample=null`。
 DeviceStateRecord 与 artifact JSONL 行同构：
-`{ts, trigger, storage: {total_kb, used_kb, free_kb, use_pct}|null, network: {type, airplane, mobile_data, proxy}, battery: {level, charging}, device?: {model, android, sdk}, step_id?, node_address?, step_result_id?}`；
-设备状态只读取存储/当前网络/飞行模式/移动数据/代理/电量/型号版本，不采 SSID、应用列表或内容，不改设备设置。
+`{ts, trigger, storage: {total_kb, used_kb, free_kb, use_pct}|null, network: {type, airplane, mobile_data, proxy}, battery: {level, charging, temperature_c?}, app: {package, pss_kb, rss_kb}, device?: {model, android, sdk}, step_id?, node_address?, step_result_id?}`；
+设备状态只读取存储/当前网络/飞行模式/移动数据/代理/电量与电池温度/型号版本，以及当前焦点应用的 PSS/RSS，
+不采 SSID、应用列表或内容，不改设备设置。
+- **存储降频**：`storage` 作为设备基础信息仅在 `trigger=start|manual` 采样；周期 `interval`、结束 `end` 与失败 `step_fail`
+  样本均不执行 `df`（`storage=null`，仍保留网络/电量/内存）。
+- **电池温度**：`battery.temperature_c` 来自同一次 `dumpsys battery` 的 `temperature`（0.1℃ 单位除以 10，合理范围 -20~120℃），
+  不增加额外 adb；设备未输出该字段时不写此键（additive）。
+- **应用性能**：`app.package` 取 `mCurrentFocus=Window`（缺失时退回 `mFocusedApp=ActivityRecord`）的当前前台包名；
+  `pss_kb`/`rss_kb` 来自 `dumpsys meminfo <package>` 的 `TOTAL PSS/RSS`（缺 App Summary 时退回明细 `TOTAL` 行）；
+  `frames` 为 `dumpsys gfxinfo <package> framestats` 的 `Total frames rendered` 累计值，`janky_pct` 为卡顿率；
+  `fps` 优先用同一前台应用相邻样本的帧数差 / 实际耗时（区间平均），首样本或应用切换时退回
+  `FrameCompleted` 时间戳相对 gfxinfo `Uptime` 的近期（约 2s）FPS；ROM（如 Impeller/新 SurfaceFlinger）不暴露
+  帧统计或无法解析时对应字段为 `null`，不影响其余采样。`trigger=manual` 的 `fps` 使用近期窗口值。
 POST /api/devices/{serial}/mirror/start|stop；GET /api/devices/{serial}/mirror/status；
 POST /api/devices/{serial}/mirror/diag：浏览器每 5s 上报一条诊断采样（渲染 fps/绘制耗时/解码队列/丢帧），
 落盘 `<data_dir>/diag/mirror-YYYYMMDD.jsonl`（`source=client`；后端每 10s 的 perf 打点为 `source=server`），
@@ -596,9 +611,11 @@ GET /api/runs/stats?since=<iso8601>&until=<iso8601>（区间 `[since, until)` �
 用于回查运行参数；
 DELETE /api/runs/{id}（只允许终态，或没有活跃 future 的 stopping 僵尸；queued/running/paused 与
 active stopping → 409 CONFLICT，需先停止并等终态）；GET /api/runs/{id}/events?since_seq=&limit=；
-GET /api/runs/{id}/capture（v0.5.0）→ `{run_id, serial, active, channels: {logcat: {enabled, requested, active, lines, path, size, ...}, network: {enabled, requested, active, domain_count, record_count, path, size, ...}, device_state: {enabled, requested, active, samples, path, size, ...}}}`：
+GET /api/runs/{id}/capture（v0.5.0；v0.5.1 追加 `metrics` 通道）→ `{run_id, serial, active, channels: {logcat: {enabled, requested, active, lines, path, size, ...}, network: {enabled, requested, active, domain_count, record_count, path, size, ...}, device_state: {enabled, requested, active, samples, path, size, ...}, metrics: {enabled, requested, active, samples, app_fps_samples, mirror_fps_samples, path, size, ...}}}`：
   运行中返回实时状态；结束后返回内存最近摘要或按最新 artifact 行还原（重启后仍可查），run 未采集时各通道
   `requested=false` 且计数为 0/路径为空；run 不存在 → 404 NOT_FOUND。该接口只读，不影响采集生命周期。
+
+`GET /api/runs/{run_id}/timeline`（v0.5.1 运行报表读取接口，契约详见 §7.5）：只读运行产物，不依赖 `reports` 行；仅已结束运行可用，未结束 → `409 CONFLICT`（`details.status`），不存在 → `404 NOT_FOUND`。
 
 自动报告（v0.5.0）：`report.auto_generate=true`（默认）时，引擎在采集收尾、写入 run 终态、`release(serial, "run", ...)`
 之后、发 `run_finished` 之前同步调用 `build_report(run_id, include_video=False)`；所有终态
@@ -684,6 +701,7 @@ POST /api/recordings/{id}/to_script {name?,include_kinds?,exclude_seqs?,include_
 ### 7.5 报告与维护（be-report）
 POST /api/runs/{id}/report {include_video?}；GET /api/reports?run_id=；
 GET /api/reports/{id}/download（zip，支持 Range）；DELETE /api/reports/{id}；
+- 同一 run 最多保留一份离线导出：`POST /api/runs/{id}/report` 幂等——已有同 `include_video` 口径的导出直接返回该份，不重复生成；`{force: true}` 或口径变化时重新生成并删除旧 Report 行与旧 zip 文件。交互报表见 §7.5.1，不依赖导出。
 GET /api/maintenance/stats；POST /api/maintenance/cleanup {retention_days?,dry_run?}；
 POST /api/maintenance/orphans {dry_run?}；POST /api/maintenance/vacuum。
 - `GET /api/maintenance/stats` 字段（只读）：`db_size`（db + -wal + -shm 实际文件大小）、
@@ -732,17 +750,59 @@ POST /api/maintenance/orphans {dry_run?}；POST /api/maintenance/vacuum。
 - `environment` 摘要字段：
   `{device: {model, android, sdk}|null, storage: {start_used_kb, start_free_kb, end_used_kb, end_free_kb,
   total_kb, delta_used_kb, min_free_kb, min_free_at, samples}, network: {start_type, end_type,
-  transitions: [{ts, from, to}], airplane_ever, disconnected_samples}, samples, interval_s, started_at?, ended_at?}`。
+  transitions: [{ts, from, to}], airplane_ever, disconnected_samples}, app: {package, pss_kb, pss_max_kb,
+  rss_kb, fps, fps_avg, janky_pct, samples}, battery: {start_level, end_level, min_level, min_at,
+  charging_samples, charging, samples}, samples, interval_s, started_at?, ended_at?}`。
+  `app` 保留最新 PSS/RSS/FPS 与峰值/平均；`battery` 统计有效电量样本（最低值时刻、充电样本数）。
+  `storage`（含其 `samples`）只统计带存储数值的样本（作为设备基础信息）；`battery` 在存在 `temperature_c` 时汇总最高温度；旧记录缺 `app`/`battery` 时对应字段降级为 null/0。
   无设备状态样本时 `environment=null`，报告不渲染环境卡/曲线，但正常生成其余内容。
-- `index.html` 头部 KPI 下方新增「运行环境」区块：设备型号/Android 版本、存储起始→结束/最低剩余与变化量、
-  网络起始→结束/切换次数/飞行模式与断网提示、采样次数/间隔；存储曲线用内联 SVG（`viewBox="0 0 420 80"`，无外部资源），
-  仅展示变化点与末尾预览；网络切换列表最多 10 条（超出提示见 steps.json）。无样本不渲染该卡。
+- `index.html` 头部 KPI 下方「运行环境」区块：设备卡（型号/Android、存储基础剩余）、应用性能、电池（起止/最低电量与温度）、
+  网络、采样；曲线改为内联 SVG 应用内存曲线（PSS/RSS）与帧率曲线（`app_fps`/`mirror_fps`），`viewBox="0 0 420 92"`、无外部资源、
+  缺口/缺失不连线；不再渲染存储剩余曲线。无样本不渲染该卡。
 - 节点明细新增「设备状态（本节点内变化）」：相邻去重后最多 50 条，仅变化点与最后一条；失败节点固定保留
   失败时刻快照（`trigger=step_fail` 或窗口内最后一条）并标 `is_failure`；折叠行 meta 显示「状态 N」计数。
-  运行级预览末尾 30 条；完整 JSONL 全在 `device_state/`。
+  节点表格列：时间/存储剩余/网络/内存（PSS）/帧率/电量（含温度）/触发；运行级预览末尾 30 条；完整 JSONL 全在 `device_state/`。
 - `junit.xml` 失败/错误节点的 `<system-out>` 在日志/域名后追加
   `--- device state（失败时刻）---` 与一行可读摘要；节点无样本时不影响既有输出。
 - 报告说明文字追加设备状态为采样值（间隔 `interval_s` 秒、失败节点展示失败时刻快照）。
+
+#### 7.5.1 运行报表（v0.5.1，additive）
+
+定位：运行报表是应用内主入口，从运行详情直接读取已落盘产物；`POST /api/runs/{id}/report` 保留为生成离线导出 ZIP，关闭 `report.auto_generate` 或删除导出文件不影响报表。二者共用统计口径。本期报表只针对已结束运行（`succeeded/partial/failed/stopped` 等终态）；运行中实时帧率/进度仍由现有运行监控负责，不并入报表。
+
+**接口** `GET /api/runs/{run_id}/timeline`：未结束 → `409 CONFLICT`（`details.status`）；不存在 → `404 NOT_FOUND`；产物文件缺失不报错，对应层标 `failed`/`reason="artifact_missing"`。查询参数（均 additive）：
+`from`、`to`（ISO UTC，省略=运行全段）、`layers`（逗号分隔 `metrics,steps,device_state,network,screenshots,events,logcat`，默认除 `logcat` 外全部）、`buckets`（曲线降采样桶数，省略=原始点；点过多时服务端仍按上限降采样并标 `downsampled=true`）、
+`logcat_limit`（默认 200，最大 1000）/`logcat_cursor`/`logcat_q`、
+`network_limit`/`network_cursor`/`network_host`/`network_result`。
+首屏曲线、放大细节与点击现场均调用此接口，仅范围/层/分页不同。日志与连接记录分页必返回 `total` 与 `next_cursor`，不静默截断。进程内按 `(run_id, artifact_id, path, mtime_ns, size)` 缓存解析结果；运行删除/产物清理后按 `run_id` 失效。
+
+**时间与区间**：所有时间 UTC 存储与查询、界面按浏览器时区显示；统一半开区间 `[start, end)`，边界记录只落一边；请求范围超出运行范围时裁剪并返回 `selection.clipped=true`。
+选中规则（响应 `selection.kind`）：`step`（点击步骤区间 → 步骤完整起止）、`bucket`（点击折线/空白 → 采样点所在桶，桶边界取相邻采样点中点、桶不重叠）、`context`（点击失败/截图/连接节点，有归属步骤用步骤区间，否则前后各 1.5s 并标上下文窗口）、`custom`（拖拽框选精确窗口）、`full`（首屏全段）。详情顶部始终显示实际选中起止时间与 `kind`。
+
+**两类帧率与 `metrics` 产物**：
+- `app_fps`：前台应用渲染帧率，服务端周期读 `dumpsys gfxinfo <pkg> framestats`（默认 5s，`capture.app_fps.interval_s` 控制，0=关闭额外 adb）。同一前台包用相邻 `frames` 差 / 实际耗时，首点或切换应用用 `fps_recent`。
+- `mirror_fps`：镜像编码输出帧率，1s 读 `mirror.get_session(serial)` 的 `stats()/status()`（只读内存计数，不操作设备、不依赖浏览器诊断上报或全局诊断日志），附 `session_id / max_fps / width / height / scale_pct / subscribers / dropped`。
+- 两条曲线独立呈现，不合并、不求平均；共用的是**同一运行级 `kind=metrics` 产物（JSONL，一行一个指标点）与同一读取接口**，采样适配器分开。指标点格式：
+  `{ts, metric, value(number|null), unit, source, dims{...}, reason?}`；一条曲线只有一个单位；`value=null` 表示缺失（带 `reason`：`unsupported|sample_failed|no_session|not_running|session_changed`），`0` 是有效值。
+- 缺口断线：`null` 点断线；相邻点间隔 `> max(2.5 × interval, interval + 1s)` 断线（`reason="gap"`）；`app_changed`（前台包名变化）、`session_changed` 断线并标注。不插值、不把缺口画成直线、不把 0 当缺失。降采样按桶返回 min/max 保住尖峰，且不跨缺口连线。
+- 高频指标只写 `app_fps`、`app_janky_pct`、`mirror_fps`；存储/网络/电量/内存上下文仍由 `device_state` JSONL 提供，查询层合并为与时间轴同步的附加轨道（不同单位不共用纵轴）。
+
+**日志索引与截图时间**：
+- `kind=logcat` 运行级采集除原 `.log` 外写同 basename 伴随索引 `.idx.jsonl`，每行 `{line, received_at, offset}`：`line` 为最终文件 0-based 行号、`offset` 为起始字节偏移、`received_at` 为后端收到该行的 UTC ISO ms；环形缓冲丢头时索引与最终文件同步对齐；原始 `.log` 内容不变；artifact `meta` 追加 `index_path`、`index_lines`，索引写失败只告警。
+- 有索引的日志按 `received_at` 归窗（续行/堆栈合并到首行条目并跟随首行时间），界面仍展示原文时间；无索引（旧运行、节点切片）返回整份日志并标 `coverage="full"`，不用时区假设硬切；`logcat_q` 高亮匹配但保留上下文与总数。
+- `RunContext.save_screenshot` 在 `driver.screenshot()` 返回后立即记 `captured_at`（UTC ISO ms）写入 artifact `meta` 与 `screenshot` 事件 payload；旧产物无 `captured_at` 时用 `Artifact.created_at` 并标 `approx=true`。截图按拍摄时间排序入轴；失败截图（旁路线程）按拍摄时间定位，不强制归到节点时间窗；证据面板只列窗口内真实拍到的截图。
+
+**设备快照与覆盖状态**：
+- 设备快照取选区 `[start, end)` 起点之前（含等于）最近一条 `device_state` 样本，返回 `sample_ts` 与 `age_ms`；`device` 型号/版本跨样本回溯最近含 `device` 的记录；窗口内变化相邻去重、最多 50 条；窗口内无样本时仍给最近样本并标 `in_window=false`。
+- 每层返回 `{state: available|not_enabled|unsupported|failed|empty, reason?, coverage:[{start,end}]}`；判定来源为 `capture_summary` 通道、各 artifact `meta` 与缺口点，区分「未开启 / 不支持 / 采集失败 / 范围内为空」。
+
+**响应结构（顶层 additive）**：
+`{run: {id,status,started_at,ended_at,range:{start,end}}, selection: {start,end,kind,step_id?,clipped}, layers: {<layer>: {state,reason,coverage}}, series: {app_fps: {metric,unit,downsampled,points,gaps}, mirror_fps: {...}}, tracks: {memory,battery,storage,janky}, steps: [...], nodes: {failures,screenshots,network_switches,network_density}, evidence: {device_state:{snapshot,changes}, network:{items,total,next_cursor}, screenshots, logcat:{items,total,next_cursor,coverage}, events}}`。
+
+**采集与导出兼容**：
+- `metrics` 随 `capture.device_state.enabled` + 脚本 `settings.device_state` 同开同关；`capture_summary` 与 `GET /api/runs/{id}/capture` channels 追加 `metrics: {enabled, requested, active, samples, app_fps_samples, mirror_fps_samples, path, size, error}`。任一采集源失败只形成缺口与原因，不影响 run 终态与设备释放。
+- `device_state` 批处理移除 `@@GFX`，`app` 只保留 `package/pss_kb/rss_kb`；`environment.app.fps/fps_avg/janky_pct` 与节点「帧率」列改从 metrics 汇总，旧运行无 metrics 时回退 `device_state` 旧字段；导出 ZIP 与报表同口径，同一指标数字一致。`steps.json` 顶层 additive 增加 `metrics` 摘要（`app_fps`/`mirror_fps` 的 `samples/min/max/avg/interval_s`，无数据为 null）；`index.html` 仍为无外部资源的静态摘要、既有字段与区块不变。
+- 网络采集仍为域名模式（host/port/scheme + result + duration_ms），报表呈现为「连接记录」；HTTPS 不记录方法/路径/状态/正文。不新增 DB 表、`schema_version` 保持 1、不新增脚本 `settings` 字段与节点类型；旧运行逐层降级。
 
 ### 7.6 设置（be-core）
 GET /api/settings → {effective, sources, schema, config_file}
@@ -756,7 +816,7 @@ GET /api/settings/scrcpy/options（白名单+校验，渲染表单用）；
 GET /api/health → {status,version,db,adb:{path,version,devices},data_dir,scripts_dir,config_file}。
 
 v0.2.5 起 `SETTINGS_SCHEMA` 补充两个 `DEFAULTS` 已有但未展示的 key：
-`adb.connect_timeout_s`（int，1..120，工具链 → ADB）、`scrcpy.jar`（string，工具链 → scrcpy-server，留空用 vendor 内置 jar）。
+`adb.connect_timeout_s`（int，1..120，应用组件 → ADB）、`scrcpy.jar`（string，应用组件 → scrcpy-server，留空用 vendor 内置 jar）。
 v0.2.6 另新增 `scrcpy.scale`（int，50..100，按设备自然长边缩放百分比），`scrcpy.max_size` 改为缩放后的长边上限
 （默认 4096，不再放大）；`scrcpy.max_fps` 范围改为 0..240、**默认 0（不限，跟随设备刷新率，与 scrcpy 一致）**；
 `MirrorStartRequest.max_fps` 同步为 0..240。
@@ -946,10 +1006,23 @@ v0.2.5 手势回放补充：
 
 | key | 类型 | 默认 | 说明 |
 |---|---|---|---|
-| `capture.device_state.enabled` | bool | `true` | 设备状态采集总开关；关闭后运行与手动采样都不执行额外 adb 采样 |
-| `capture.device_state.interval_s` | int | `10` | 设备状态后台采样间隔秒；范围 0–600，0 = 仅在开始/结束/失败时采样 |
+| `capture.device_state.enabled` | bool | `true` | 设备状态全局默认（脚本 `follow` 时生效；脚本 `on` 覆盖）；手动单次采样仍要求此开关开启 |
+| `capture.device_state.interval_s` | int | `10` | 设备状态后台采样间隔秒；范围 0–600，0 = 仅在开始/结束/失败时采样；存储作为基础信息只在开始/手动采样，结束/失败/周期均不算存储 |
 | `report.auto_generate` | bool | `true` | 运行结束自动生成报告（`include_video=false`）；失败只记 `report_failed` |
 | `capture.network.mode` | enum | `domain` | 抓包模式；本期只接受 `domain`，`http` 为 P2 预留（保存校验拒绝，手动/自动抓包 fail-closed） |
+
+**三态「跟随设置」新增默认键**：
+
+| key | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `engine.screenshot_on_fail` | bool | `true` | 脚本 `settings.screenshot_on_fail="follow"` 时的默认开关 |
+| `engine.screenshot_each_step` | bool | `false` | 脚本 `settings.screenshot_each_step="follow"` 时的默认开关 |
+
+**v0.5.1 新增配置键**：
+
+| key | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `capture.app_fps.interval_s` | int | `5` | 应用渲染帧率（gfxinfo）采样间隔秒；范围 0–300，0 = 关闭这部分额外 adb；镜像输出帧率仍按 1s 只读内存计数 |
 
 旧 `capture.network.mode` 值 `off|manual|run` 在读取时映射为 `capture.network.enabled` 并移除旧值；
 新值 `domain|http` 不再移除。`SETTINGS_SCHEMA` 同步登记上述 4 项及默认值/范围/说明。
@@ -976,7 +1049,8 @@ write_file_values()/bootstrap_pending_changes()。
 v0.2.5 路由与导航：
 - 主导航四项：`/console`（控制台）、`/scripts`（脚本）、`/recorder`（录制）、`/settings`（设置）；
   顶部栏不再放页面切换，设备选择在控制台镜像卡头部。
-- `/` → `/console`；`/devices` → `/console`（旧链接兼容）；`/runs` → `/scripts?tab=runs`；`/runs/:id` 保留运行详情。
+- `/` → `/console`；`/devices` → `/console`（旧链接兼容）；`/runs` → `/scripts?tab=runs`；`/runs/:id` 保留运行详情；
+  `/runs/:id/timeline`（v0.5.1）为运行报表页，从运行详情「查看报表」进入，不加入左侧主导航。
 - `/scripts` 用 `?tab=library|runs` 区分脚本库与运行记录，数量来自接口 `total`；`?project=<id>`
   （或 `none`）作为进入页面时的项目筛选初值；`/scripts/:id` 编辑；
   `/recorder?new=physical` 自动打开新建真机录制弹框；`/recorder/:id` 详情。

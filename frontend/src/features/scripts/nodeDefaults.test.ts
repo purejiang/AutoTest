@@ -9,41 +9,44 @@ import {
   createStep,
   duplicateStep,
   normalizeDraft,
+  resolveTriState,
 } from './nodeDefaults'
 
-describe('脚本采集设置', () => {
-  it('network_capture 默认关闭，旧 null 也归一到 false', () => {
-    expect(DEFAULT_SCRIPT_SETTINGS.network_capture).toBe(false)
-    expect(normalizeDraft({ steps: [] }).settings.network_capture).toBe(false)
-    expect(
-      normalizeDraft({ settings: { network_capture: null } as unknown as ScriptSettings })
-        .settings.network_capture,
-    ).toBe(false)
+describe('脚本采集与截图三态设置', () => {
+  it('五项默认均为 follow，null 归一为 follow', () => {
+    for (const key of ['logcat', 'network_capture', 'device_state', 'screenshot_on_fail', 'screenshot_each_step'] as const) {
+      expect(DEFAULT_SCRIPT_SETTINGS[key]).toBe('follow')
+      expect(normalizeDraft({ steps: [] }).settings[key]).toBe('follow')
+      expect(
+        normalizeDraft({ settings: { [key]: null } as unknown as ScriptSettings }).settings[key],
+      ).toBe('follow')
+    }
   })
 
-  it('保留脚本里的显式开关', () => {
-    const on = normalizeDraft({ settings: { network_capture: true } as ScriptSettings })
-    const off = normalizeDraft({ settings: { network_capture: false } as ScriptSettings })
-    expect(on.settings.network_capture).toBe(true)
-    expect(off.settings.network_capture).toBe(false)
+  it('旧布尔归一为 on/off，显式三态保留', () => {
+    const data = normalizeDraft({
+      settings: {
+        logcat: true,
+        network_capture: false,
+        device_state: 'off',
+        screenshot_on_fail: 'on',
+        screenshot_each_step: false,
+      } as unknown as ScriptSettings,
+    })
+    expect(data.settings).toMatchObject({
+      logcat: 'on',
+      network_capture: 'off',
+      device_state: 'off',
+      screenshot_on_fail: 'on',
+      screenshot_each_step: 'off',
+    })
   })
 
-  it('device_state 默认开启：缺省 / null 归一为 true', () => {
-    expect(DEFAULT_SCRIPT_SETTINGS.device_state).toBe(true)
-    expect(normalizeDraft({ steps: [] }).settings.device_state).toBe(true)
-    expect(
-      normalizeDraft({ settings: { device_state: null } as unknown as ScriptSettings }).settings
-        .device_state,
-    ).toBe(true)
-  })
-
-  it('device_state 只有显式 false 才关闭，显式 true 保持 true', () => {
-    expect(normalizeDraft({ settings: { device_state: false } as ScriptSettings }).settings.device_state).toBe(
-      false,
-    )
-    expect(normalizeDraft({ settings: { device_state: true } as ScriptSettings }).settings.device_state).toBe(
-      true,
-    )
+  it('resolveTriState 按 follow 用全局默认、on/off 覆盖', () => {
+    expect(resolveTriState('follow', true)).toBe(true)
+    expect(resolveTriState('follow', false)).toBe(false)
+    expect(resolveTriState('on', false)).toBe(true)
+    expect(resolveTriState('off', true)).toBe(false)
   })
 })
 

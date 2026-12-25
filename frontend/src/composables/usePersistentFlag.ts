@@ -1,7 +1,7 @@
 // localStorage 布尔开关：统一处理 '1'/'0' 编码、隐私模式/禁用 storage 的降级。
 // 返回可写 computed，模板里可直接 v-model；写入时同步持久化。
 //
-// 同一个 key 可能被多个组件同时使用（镜像头「显示」菜单 / 设置页「触控与同步」），
+// 同一个 key 可能被多个组件同时使用（镜像头「显示」菜单 / 设置页「触控回显」），
 // 因此这里维护 key → refs 的注册表：任一处写入，同页面其它实例立即同步；跨标签页
 // 通过 storage 事件同步。避免「设置页关了、控制台还显示」这类各自持有旧状态的问题。
 import { computed, onScopeDispose, ref, type Ref, type WritableComputedRef } from 'vue'

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 设置 → 镜像与性能：画质预设/帧率（MirrorConfigCard）、触控与同步本地开关。
+// 设置 → 镜像与显示：画质/帧率（MirrorConfigCard）、触控回显本地开关。
 // 镜像头「显示」菜单与本页开关共用同一组 localStorage key。
 import { usePersistentFlag } from '@/composables/usePersistentFlag'
 import {
@@ -56,8 +56,8 @@ function setFlag(id: DisplaySwitchId, value: boolean): void {
     />
 
     <SettingsSection
-      title="触控与同步"
-      desc="操作反馈与设备状态同步；与镜像头「显示」菜单同一组开关，即时生效、不写后端配置。"
+      title="触控回显"
+      desc="镜像画面上的触控与脚本回显；与镜像头「显示」菜单同一组开关，即时生效、不写后端配置。"
     >
       <PrefRow
         v-for="def in DISPLAY_SWITCHES"

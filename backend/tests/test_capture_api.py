@@ -24,7 +24,7 @@ def test_run_capture_endpoint_not_found_and_empty_channels(core_client) -> None:
     assert body["run_id"] == 77
     assert body["serial"] == "fake-1"
     assert body["active"] is False
-    assert set(body["channels"]) == {"logcat", "network", "device_state"}
+    assert set(body["channels"]) == {"logcat", "network", "device_state", "metrics"}
     for name, channel in body["channels"].items():
         assert channel["requested"] is False, name
         assert channel["active"] is False, name
@@ -34,6 +34,9 @@ def test_run_capture_endpoint_not_found_and_empty_channels(core_client) -> None:
     assert body["channels"]["network"]["domain_count"] == 0
     assert body["channels"]["network"]["record_count"] == 0
     assert body["channels"]["device_state"]["samples"] == 0
+    assert body["channels"]["metrics"]["samples"] == 0
+    assert body["channels"]["metrics"]["app_fps_samples"] == 0
+    assert body["channels"]["metrics"]["mirror_fps_samples"] == 0
 
 
 def test_run_capture_endpoint_reconstructs_from_artifacts(core_client, tmp_path: Path) -> None:

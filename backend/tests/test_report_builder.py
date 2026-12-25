@@ -171,7 +171,8 @@ def test_build_report_zip_contents_and_db_row(report_env, tmp_path) -> None:
         assert "<failure" in junit
         assert "<skipped" in junit
         payload = json.loads(archive.read("steps.json").decode("utf-8"))
-        assert set(payload) == {"environment", "steps"}
+        assert set(payload) == {"environment", "steps", "metrics"}
+        assert payload["metrics"] is None
         assert payload["environment"] is None
         steps = payload["steps"]
         assert [item["step_id"] for item in steps] == ["s1", "s2", "s3"]
@@ -635,3 +636,90 @@ def test_build_report_partial_status_and_node_address(report_env, tmp_path) -> N
     assert "部分通过" in html
     assert steps[0]["node_address"] == "1-1"
     assert steps[0]["handled"] is True
+
+
+def test_report_export_is_idempotent_per_run(report_app, report_env, tmp_path) -> None:
+    seed = _seed_run(tmp_path)
+    first = report_app.post(f"/api/runs/{seed['run_id']}/report", json={})
+    assert first.status_code == 200
+    second = report_app.post(f"/api/runs/{seed['run_id']}/report", json={})
+    assert second.status_code == 200
+    assert second.json()["report_id"] == first.json()["report_id"]
+    assert len(list(config.reports_dir().glob("*.zip"))) == 1
+    with session_scope() as db:
+        rows = list(db.scalars(select(Report).where(Report.run_id == seed["run_id"])).all())
+        assert len(rows) == 1
+
+
+def test_report_export_replaces_when_include_video_changes(report_app, report_env, tmp_path) -> None:
+    seed = _seed_run(tmp_path, video_bytes=2048)
+    first = report_app.post(f"/api/runs/{seed['run_id']}/report", json={"include_video": False}).json()
+    assert not any(name.startswith("videos/") for name in zipfile.ZipFile(first["path"]).namelist())
+
+    second = report_app.post(f"/api/runs/{seed['run_id']}/report", json={"include_video": True}).json()
+    assert second["report_id"] != first["report_id"]
+    assert not Path(first["path"]).exists()
+    assert any(name.startswith("videos/") for name in zipfile.ZipFile(second["path"]).namelist())
+    assert len(list(config.reports_dir().glob("*.zip"))) == 1
+
+
+def test_build_report_renders_inline_fps_curve_without_external_assets(report_env, tmp_path) -> None:
+    seed = _seed_run(tmp_path)
+    t0 = datetime(2026, 12, 24, 3, 0, 0, tzinfo=UTC)
+    metrics_path = tmp_path / "metrics.jsonl"
+    points = []
+    for offset, app_fps, mirror_fps, pkg in (
+        (0, 60, 30, "com.demo"),
+        (5, 58, 28, "com.demo"),
+        (20, 55, 25, "com.other"),
+        (25, 0, 0, "com.other"),
+    ):
+        ts = (t0 + timedelta(seconds=offset)).isoformat(timespec="milliseconds")
+        for metric, value in (("app_fps", app_fps), ("mirror_fps", mirror_fps)):
+            points.append(
+                {
+                    "ts": ts,
+                    "metric": metric,
+                    "value": value,
+                    "unit": "fps",
+                    "source": "test",
+                    "dims": {"package": pkg},
+                }
+            )
+    metrics_path.write_text("\n".join(json.dumps(p) for p in points) + "\n", encoding="utf-8")
+    with session_scope() as db:
+        run = db.get(Run, seed["run_id"])
+        assert run is not None
+        run.started_at = t0.isoformat()
+        run.ended_at = (t0 + timedelta(seconds=30)).isoformat()
+        db.add(
+            Artifact(
+                run_id=seed["run_id"],
+                step_result_id=None,
+                kind="metrics",
+                name="指标",
+                path=str(metrics_path),
+                size=metrics_path.stat().st_size,
+            )
+        )
+
+    result = build_report(seed["run_id"])
+    with zipfile.ZipFile(result["path"]) as archive:
+        html = archive.read("index.html").decode("utf-8")
+    assert "帧率曲线" in html
+    assert 'stroke="#6a56e0"' in html
+    assert 'stroke="#0b6bcb"' in html
+    # 两类指标各因应用/会话切换产生 2 段，缺口不连线
+    assert html.count("<polyline") == 4
+    assert "<script" not in html
+    assert "<link" not in html
+
+
+def test_report_export_force_regenerates_single_zip(report_app, report_env, tmp_path) -> None:
+    seed = _seed_run(tmp_path)
+    first = report_app.post(f"/api/runs/{seed['run_id']}/report", json={}).json()
+    forced = report_app.post(f"/api/runs/{seed['run_id']}/report", json={"force": True})
+    assert forced.status_code == 200
+    assert forced.json()["report_id"] != first["report_id"]
+    assert not Path(first["path"]).exists()
+    assert len(list(config.reports_dir().glob("*.zip"))) == 1

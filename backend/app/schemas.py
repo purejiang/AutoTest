@@ -521,6 +521,17 @@ STEP_MODELS: dict[str, type[_StepBase]] = {
 }
 
 
+TriState = Literal["follow", "on", "off"]
+
+
+def _tri_state_value(value: Any) -> str:
+    if value is None:
+        return "follow"
+    if isinstance(value, bool):
+        return "on" if value else "off"
+    return str(value)
+
+
 class ScriptSettings(LooseModel):
     default_timeout_ms: int = Field(default=8000, ge=100, le=600_000)
     # 全节点默认停顿：节点自身 delay_*_ms=0（未单独设置）时使用，>0 即节点自定义。
@@ -534,21 +545,21 @@ class ScriptSettings(LooseModel):
     #   最小间隔，引擎用上一动作起点做锚，执行/记账耗时被后续等待吸收，不累积。
     timeline_mode: Literal["gaps", "anchored"] = "gaps"
     on_fail: Literal["abort", "continue"] = "abort"
-    logcat: bool = False
+    # 采集/截图开关三态：follow=跟随设置（全局默认），on=开，off=关；旧布尔兼容为 on/off。
+    logcat: TriState = "follow"
     # logcat 范围：device=整机；app=只保留脚本涉及应用（按运行时 PID 过滤）。
     logcat_scope: Literal["device", "app"] = "device"
     # 可选显式包名；留空时从 app 节点 params.package 推断。
     logcat_package: str = Field(default="", max_length=200)
-    # 域名抓包：本次运行是否启用；还要求全局 capture.network.enabled=true。
-    network_capture: bool = False
-    # 设备状态只读采样（存储/当前网络/可选电量）：默认开启；还要求全局
-    # capture.device_state.enabled=true。旧脚本缺字段/null 按 true 处理。
-    device_state: bool = True
+    # 域名抓包：follow 用全局 capture.network.enabled；network.mode!=domain 仍强制不可用。
+    network_capture: TriState = "follow"
+    # 设备状态只读采样：follow 用全局 capture.device_state.enabled（默认 true）。
+    device_state: TriState = "follow"
     retry: Retry | None = None
-    screenshot_on_fail: bool = True
-    # 运行监听：每个节点执行完补一张截图（自动圈出点击位置）。默认关：
-    # 每步多一次 screencap（真机 ~0.2-0.4s，无线 ADB 更慢），长脚本会明显变慢。
-    screenshot_each_step: bool = False
+    # 失败截图：follow 用全局 engine.screenshot_on_fail（默认 true）；节点级 screenshot_on_fail 仍需开。
+    screenshot_on_fail: TriState = "follow"
+    # 运行监听：每步截图；follow 用全局 engine.screenshot_each_step（默认 false）。
+    screenshot_each_step: TriState = "follow"
     # 新建节点默认重跑安全性：只作为新节点初值，不参与运行时继承。
     default_rerun_safety: Literal["safe", "destructive", "stateful"] = "safe"
     # 运行边界（v0.4.3）：缺省/ null 等价于 mode="off"；旧脚本解析结果不变。
@@ -559,10 +570,17 @@ class ScriptSettings(LooseModel):
     def _default_boundary(cls, value: Any) -> Any:
         return {} if value is None else value
 
-    @field_validator("device_state", mode="before")
+    @field_validator(
+        "logcat",
+        "network_capture",
+        "device_state",
+        "screenshot_on_fail",
+        "screenshot_each_step",
+        mode="before",
+    )
     @classmethod
-    def _default_device_state(cls, value: Any) -> Any:
-        return True if value is None else value
+    def _coerce_tri_state(cls, value: Any) -> str:
+        return _tri_state_value(value)
 
 
 class ScriptDefaults(LooseModel):
@@ -881,12 +899,14 @@ def empty_script(name: str = "未命名脚本") -> dict[str, Any]:
             "default_delay_before_ms": 0,
             "default_delay_after_ms": 0,
             "on_fail": "abort",
-            "logcat": False,
+            "logcat": "follow",
             "logcat_scope": "device",
             "logcat_package": "",
-            "network_capture": False,
+            "network_capture": "follow",
+            "device_state": "follow",
             "retry": None,
-            "screenshot_on_fail": True,
+            "screenshot_on_fail": "follow",
+            "screenshot_each_step": "follow",
             "default_rerun_safety": "safe",
         },
         "defaults": {"retry": None},

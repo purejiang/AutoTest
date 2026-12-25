@@ -1,13 +1,12 @@
 <script setup lang="ts">
-import { ArrowLeft, Document, EditPen, Refresh } from '@element-plus/icons-vue'
+import { ArrowLeft, DataLine } from '@element-plus/icons-vue'
 import { useQueryClient } from '@tanstack/vue-query'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { describeApiError } from '@/api/client'
-import { ElMessage } from 'element-plus'
 import { runKeys, useRun, useRunEvents } from '@/api/runs'
-import { useRestoreScriptFromRun, useScript } from '@/api/scripts'
+import { useScript } from '@/api/scripts'
 import { useRunEventsWs } from '@/api/useRunEventsWs'
 import {
   formatDateTime,
@@ -26,7 +25,6 @@ import StatusTag from '@/components/StatusTag.vue'
 import RunArtifactsCard from './RunArtifactsCard.vue'
 import RunControls from './RunControls.vue'
 import RunEventsPanel from './RunEventsPanel.vue'
-import RunReportsCard from './RunReportsCard.vue'
 import { useRunProgress } from './useRunProgress'
 import { useRunStepRows } from './useRunStepRows'
 import RunStepsTable from './RunStepsTable.vue'
@@ -41,10 +39,8 @@ const ui = useUiStore()
 const runId = computed(() => Number(route.params.id))
 const validId = computed(() => Number.isFinite(runId.value) && runId.value > 0)
 const activeTab = ref<'steps' | 'events'>('steps')
-const reportOpen = ref(false)
 
 const runQuery = useRun(computed(() => (validId.value ? runId.value : undefined)))
-const restoreScriptMutation = useRestoreScriptFromRun()
 const scriptQuery = useScript(
   computed(() => {
     const run = runQuery.data.value
@@ -55,32 +51,6 @@ const eventsQuery = useRunEvents(computed(() => (validId.value ? runId.value : u
 const ws = useRunEventsWs(computed(() => (validId.value ? runId.value : undefined)))
 
 const run = computed(() => runQuery.data.value)
-
-async function openInEditor(): Promise<void> {
-  const data = run.value
-  if (!data?.script_id) return
-  if (data.script_missing) {
-    try {
-      const script = await restoreScriptMutation.mutateAsync(data.id)
-      ElMessage.success(`已从运行快照恢复脚本「${script.name || script.id}」`)
-      const failed = data.steps.find((step) => step.status === 'failed' || step.status === 'error')
-      const nodeId = failed?.step_id ?? data.current_step_id ?? ''
-      await router.push({
-        path: `/scripts/${encodeURIComponent(script.id)}`,
-        query: nodeId ? { node: nodeId } : {},
-      })
-    } catch {
-      // 全局错误提示
-    }
-    return
-  }
-  const failed = data.steps.find((step) => step.status === 'failed' || step.status === 'error')
-  const nodeId = failed?.step_id ?? data.current_step_id ?? ''
-  void router.push({
-    path: `/scripts/${encodeURIComponent(data.script_id)}`,
-    query: nodeId ? { node: nodeId } : {},
-  })
-}
 
 /** 本次运行实际参数表（根变量已在创建运行时解析）。 */
 const runVariables = computed<Array<{ name: string; value: string }>>(() => {
@@ -174,28 +144,16 @@ function clearEvents(): void {
         <StatusTag :tone="statusMeta.tone">{{ statusMeta.label }}</StatusTag>
         <StatusTag v-if="run.debug?.step_mode" tone="violet">单步调试</StatusTag>
       </template>
-      <template #below-title>
-        <div class="run-meta">
-          <button type="button" class="cell-link" @click="run.script_id && router.push(`/scripts/${run.script_id}`)">
-            {{ run.script_name || run.script_id || '—' }}
-          </button>
-          <span class="mirror-statusline-sep" />
-          <span class="code-text">{{ run.device_serial || '—' }}</span>
-          <span>开始 {{ formatDateTime(run.started_at) }}</span>
-          <span>创建 {{ formatDateTime(run.created_at) }}</span>
-        </div>
-      </template>
       <template #actions>
         <el-button
-          v-if="run.script_id"
-          :icon="EditPen"
-          :loading="restoreScriptMutation.isPending.value"
-          @click="openInEditor"
+          type="primary"
+          :icon="DataLine"
+          :disabled="!isTerminalRunStatus(liveStatus)"
+          :title="isTerminalRunStatus(liveStatus) ? '查看运行报告' : '运行结束后可用'"
+          @click="router.push(`/runs/${run.id}/timeline`)"
         >
-          {{ run.script_missing ? '恢复脚本并打开' : '在编辑器中打开' }}
+          查看运行报告
         </el-button>
-        <el-button :icon="Document" @click="reportOpen = true">报告</el-button>
-        <el-button :icon="Refresh" :loading="runQuery.isFetching.value" @click="runQuery.refetch()">刷新</el-button>
       </template>
     </PageHead>
 
@@ -270,18 +228,18 @@ function clearEvents(): void {
 
       <div class="stack">
         <section class="card">
-          <div class="card-head"><h2>产物</h2><StatusTag>{{ run.artifacts?.length ?? 0 }}</StatusTag></div>
-          <div class="card-body">
-            <RunArtifactsCard :artifacts="run.artifacts ?? []" />
-          </div>
-        </section>
-        <section class="card">
           <div class="card-head"><h2>运行信息</h2></div>
           <div class="card-body">
             <table class="mini-table">
               <tbody>
-                <tr><td>运行 ID</td><td class="code-text">#{{ run.id }}</td></tr>
-                <tr><td>脚本</td><td>{{ run.script_name || run.script_id || '—' }}</td></tr>
+                <tr>
+                  <td>脚本</td>
+                  <td>
+                    <button type="button" class="cell-link" @click="run.script_id && router.push(`/scripts/${run.script_id}`)">
+                      {{ run.script_name || run.script_id || '—' }}
+                    </button>
+                  </td>
+                </tr>
                 <tr><td>设备</td><td class="code-text">{{ run.device_serial || '—' }}</td></tr>
                 <tr>
                   <td>运行参数</td>
@@ -304,11 +262,13 @@ function clearEvents(): void {
             </table>
           </div>
         </section>
+        <section class="card">
+          <div class="card-head"><h2>产物</h2><StatusTag>{{ run.artifacts?.length ?? 0 }}</StatusTag></div>
+          <div class="card-body">
+            <RunArtifactsCard :artifacts="run.artifacts ?? []" />
+          </div>
+        </section>
       </div>
     </div>
-
-    <el-dialog v-model="reportOpen" title="运行报告" width="760px" append-to-body>
-      <RunReportsCard :run-id="run.id" />
-    </el-dialog>
   </div>
 </template>

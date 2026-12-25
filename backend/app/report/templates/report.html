@@ -141,7 +141,7 @@
     }
     .env h2 { margin: 0 0 12px; }
     .env h2 .hint { font-weight: 400; }
-    .env-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(205px, 1fr)); gap: 10px; }
+    .env-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
     .env-card {
       min-width: 0; padding: 11px 13px; border: 1px solid var(--border); border-radius: 12px;
       background: linear-gradient(180deg, #ffffff 0%, #f9fbff 100%);
@@ -322,7 +322,7 @@
       .c-time span { font-size: 10px; }
       .node-body { padding-left: 20px; padding-right: 10px; }
       .env { padding: 13px 12px; }
-      .env-grid { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+      .env-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
     @media (max-width: 560px) {
       .node-head .c-time, .node-line .c-time { display: none; }
@@ -402,34 +402,37 @@
   <div class="alert"><strong>运行错误：</strong>{{ run['error'] }}</div>
   {% endif %}
 
-  {% if environment %}
-  {% set env_storage = environment['storage'] %}
-  {% set env_network = environment['network'] %}
+  {% if environment or memory_curve or fps_curve %}
+  {% set env_storage = (environment or {}).get('storage') or {} %}
+  {% set env_network = (environment or {}).get('network') or {} %}
+  {% set env_app = (environment or {}).get('app') or {} %}
+  {% set env_battery = (environment or {}).get('battery') or {} %}
+  {% set env_device = (environment or {}).get('device') %}
   <section class="env">
-    <h2>运行环境 <span class="hint">设备状态为采样值，间隔 {{ environment['interval_s'] }} 秒；失败节点展示失败时刻快照。</span></h2>
+    <h2>运行环境 <span class="hint">设备状态为采样值，间隔 {{ (environment or {}).get('interval_s', 0) }} 秒；失败节点展示失败时刻快照。</span></h2>
     <div class="env-grid">
       <div class="env-card">
         <div class="env-card-title">设备</div>
-        {% if environment['device'] %}
-        <div class="env-main">{{ environment['device']['model'] or '未知型号' }}</div>
-        <div class="env-sub">Android {{ environment['device']['android'] or '—' }}{% if environment['device']['sdk'] is not none %} · SDK {{ environment['device']['sdk'] }}{% endif %}</div>
+        {% if env_device %}
+        <div class="env-main">{{ env_device['model'] or '未知型号' }}</div>
+        <div class="env-sub">Android {{ env_device['android'] or '—' }}{% if env_device['sdk'] is not none %} · SDK {{ env_device['sdk'] }}{% endif %}</div>
         {% else %}
         <div class="env-main">—</div>
         <div class="env-sub">未采集到设备型号</div>
         {% endif %}
+        {% if env_storage['samples'] %}
+        <div class="env-sub">存储剩余 {{ env_storage['start_free_kb'] | kb }}{% if env_storage['total_kb'] is not none %} / {{ env_storage['total_kb'] | kb }}{% endif %}（基础信息）</div>
+        {% endif %}
       </div>
       <div class="env-card">
-        <div class="env-card-title">存储（已用）</div>
-        {% if env_storage['samples'] %}
-        <div class="env-main">{{ env_storage['start_used_kb'] | kb }} → {{ env_storage['end_used_kb'] | kb }}{% if env_storage['total_kb'] is not none %} / {{ env_storage['total_kb'] | kb }}{% endif %}</div>
-        {% if env_storage['total_kb'] and env_storage['total_kb'] > 0 %}
-        <div class="meter" title="结束已用 / 总容量"><span style="width: {{ ((env_storage['end_used_kb'] / env_storage['total_kb']) * 100) | round(1) }}%"></span></div>
-        {% endif %}
-        <div class="env-sub">剩余最低 {{ env_storage['min_free_kb'] | kb }}{% if env_storage['min_free_at'] %}（{{ env_storage['min_free_at'] | clock }}）{% endif %}</div>
-        <div class="env-sub">已用变化 {{ env_storage['delta_used_kb'] | signed_kb }} · 存储样本 {{ env_storage['samples'] }} 个</div>
+        <div class="env-card-title">应用性能（前台应用）</div>
+        {% if env_app['samples'] %}
+        <div class="env-main">{{ env_app['package'] or '未知应用' }}{% if env_app['pss_kb'] is not none %} · {{ env_app['pss_kb'] | kb }}{% endif %}</div>
+        <div class="env-sub">{% if env_app['fps'] is not none %}当前帧率 {{ '%.1f' | format(env_app['fps']) }} fps{% else %}当前帧率 —{% endif %}{% if env_app['rss_kb'] is not none %} · RSS {{ env_app['rss_kb'] | kb }}{% endif %}</div>
+        <div class="env-sub">{% if env_app['pss_max_kb'] is not none %}峰值 PSS {{ env_app['pss_max_kb'] | kb }}{% endif %}{% if env_app['fps_avg'] is not none %} · 平均 {{ '%.1f' | format(env_app['fps_avg']) }} fps{% endif %}{% if env_app['janky_pct'] is not none %} · 卡顿 {{ env_app['janky_pct'] }}%{% endif %}</div>
         {% else %}
         <div class="env-main">—</div>
-        <div class="env-sub">未采集到存储数据</div>
+        <div class="env-sub">未采集到应用内存/帧率（ROM 可能限制 gfxinfo）</div>
         {% endif %}
       </div>
       <div class="env-card">
@@ -438,36 +441,78 @@
         <div class="env-sub">切换 {{ env_network['transitions'] | length }} 次{% if env_network['airplane_ever'] %} · 检测到飞行模式{% endif %}{% if env_network['disconnected_samples'] %} · 断网样本 {{ env_network['disconnected_samples'] }} 条{% endif %}</div>
       </div>
       <div class="env-card">
+        <div class="env-card-title">电池</div>
+        {% if env_battery['samples'] %}
+        <div class="env-main">{{ env_battery['start_level'] }}% → {{ env_battery['end_level'] }}%{% if env_battery['charging'] %} · 充电中{% endif %}</div>
+        <div class="env-sub">最低 {{ env_battery['min_level'] }}%{% if env_battery['min_at'] %}（{{ env_battery['min_at'] | clock }}）{% endif %}{% if env_battery.get('max_temp_c') is not none %} · 最高温度 {{ '%.1f' | format(env_battery['max_temp_c']) }}℃{% endif %}</div>
+        {% else %}
+        <div class="env-main">—</div>
+        <div class="env-sub">未采集到电量数据</div>
+        {% endif %}
+      </div>
+      <div class="env-card">
         <div class="env-card-title">采样</div>
-        <div class="env-main">{{ environment['samples'] }} 次 · 间隔 {{ environment['interval_s'] }} 秒</div>
-        <div class="env-sub">{% if environment['started_at'] %}{{ environment['started_at'] | clock }}{% endif %}{% if environment['ended_at'] %} → {{ environment['ended_at'] | clock }}{% endif %}</div>
+        <div class="env-main">{{ (environment or {}).get('samples', 0) }} 次 · 间隔 {{ (environment or {}).get('interval_s', 0) }} 秒</div>
+        <div class="env-sub">{% if (environment or {}).get('started_at') %}{{ (environment or {}).get('started_at') | clock }}{% endif %}{% if (environment or {}).get('ended_at') %} → {{ (environment or {}).get('ended_at') | clock }}{% endif %}</div>
       </div>
     </div>
-    {% if storage_curve %}
-    {% set curve_max = storage_curve | map(attribute='free_kb') | max %}
-    {% set curve_min = storage_curve | map(attribute='free_kb') | min %}
+    {% if memory_curve %}
     <div class="env-card env-wide">
-      <div class="env-card-title">存储剩余空间曲线 <span class="hint">仅变化点与末尾样本；红圈为失败时刻</span></div>
-      <svg viewBox="0 0 420 80" class="env-curve" role="img" aria-label="存储剩余空间随时间变化">
-        <line x1="8" y1="20" x2="412" y2="20" stroke="#edf2f7" stroke-width="1" />
+      <div class="env-card-title">应用内存曲线 <span class="hint">PSS / RSS 来自设备状态采样；缺失不连线</span></div>
+      <svg viewBox="0 0 420 92" class="env-curve" role="img" aria-label="应用内存 PSS 与 RSS 曲线">
+        <line x1="8" y1="12" x2="412" y2="12" stroke="#edf2f7" stroke-width="1" />
         <line x1="8" y1="44" x2="412" y2="44" stroke="#edf2f7" stroke-width="1" />
-        <line x1="8" y1="68" x2="412" y2="68" stroke="#dbe4ef" stroke-width="1" />
-        {% if storage_curve | length > 1 %}
-        <polygon fill="#3b82f6" fill-opacity=".10" points="{% for point in storage_curve %}{{ point['x'] }},{{ point['y'] }} {% endfor %}{{ storage_curve[-1]['x'] }},68 {{ storage_curve[0]['x'] }},68" />
-        <polyline fill="none" stroke="#2563eb" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points="{% for point in storage_curve %}{{ point['x'] }},{{ point['y'] }}{% if not loop.last %} {% endif %}{% endfor %}" />
-        {% endif %}
-        {% for point in storage_curve %}
-        {% if point['is_failure'] %}
-        <circle cx="{{ point['x'] }}" cy="{{ point['y'] }}" r="3.5" fill="#ffffff" stroke="#b91c1c" stroke-width="2"><title>失败时刻 {{ point['ts_short'] }} · 剩余 {{ point['free_kb'] | kb }}</title></circle>
+        <line x1="8" y1="76" x2="412" y2="76" stroke="#dbe4ef" stroke-width="1" />
+        <text x="8" y="10" fill="#94a3b8" font-size="9">{{ memory_curve['y_max'] | kb }}</text>
+        {% for seg in memory_curve['pss'] %}
+        {% if seg | length > 1 %}
+        <polyline fill="none" stroke="#0a8f5c" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" points="{% for point in seg %}{{ point['x'] }},{{ point['y'] }}{% if not loop.last %} {% endif %}{% endfor %}" />
+        {% else %}
+        <circle cx="{{ seg[0]['x'] }}" cy="{{ seg[0]['y'] }}" r="2" fill="#0a8f5c" />
         {% endif %}
         {% endfor %}
-        {% set last_point = storage_curve[-1] %}
-        <circle cx="{{ last_point['x'] }}" cy="{{ last_point['y'] }}" r="2.5" fill="#2563eb"><title>{{ last_point['ts_short'] }} · 剩余 {{ last_point['free_kb'] | kb }}</title></circle>
+        {% for seg in memory_curve['rss'] %}
+        {% if seg | length > 1 %}
+        <polyline fill="none" stroke="#a16207" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" points="{% for point in seg %}{{ point['x'] }},{{ point['y'] }}{% if not loop.last %} {% endif %}{% endfor %}" />
+        {% else %}
+        <circle cx="{{ seg[0]['x'] }}" cy="{{ seg[0]['y'] }}" r="2" fill="#a16207" />
+        {% endif %}
+        {% endfor %}
       </svg>
       <div class="curve-meta">
-        <span>{{ storage_curve[0]['ts_short'] }}</span>
-        <span>剩余空间 {{ curve_max | kb }} → {{ curve_min | kb }}（最低）</span>
-        <span>{{ storage_curve[-1]['ts_short'] }}</span>
+        <span>{{ memory_curve['start'] }}</span>
+        <span><span style="color:#0a8f5c">━</span> PSS　<span style="color:#a16207">━</span> RSS</span>
+        <span>{{ memory_curve['end'] }}</span>
+      </div>
+    </div>
+    {% endif %}
+    {% if fps_curve %}
+    <div class="env-card env-wide">
+      <div class="env-card-title">帧率曲线 <span class="hint">应用渲染与镜像输出独立采样，缺口不连线；交互式分析见运行报表</span></div>
+      <svg viewBox="0 0 420 92" class="env-curve" role="img" aria-label="应用帧率与镜像输出帧率曲线">
+        <line x1="8" y1="12" x2="412" y2="12" stroke="#edf2f7" stroke-width="1" />
+        <line x1="8" y1="44" x2="412" y2="44" stroke="#edf2f7" stroke-width="1" />
+        <line x1="8" y1="76" x2="412" y2="76" stroke="#dbe4ef" stroke-width="1" />
+        <text x="8" y="10" fill="#94a3b8" font-size="9">{{ fps_curve['y_max'] }} fps</text>
+        {% for seg in fps_curve['app_fps'] %}
+        {% if seg | length > 1 %}
+        <polyline fill="none" stroke="#6a56e0" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" points="{% for point in seg %}{{ point['x'] }},{{ point['y'] }}{% if not loop.last %} {% endif %}{% endfor %}" />
+        {% else %}
+        <circle cx="{{ seg[0]['x'] }}" cy="{{ seg[0]['y'] }}" r="2" fill="#6a56e0" />
+        {% endif %}
+        {% endfor %}
+        {% for seg in fps_curve['mirror_fps'] %}
+        {% if seg | length > 1 %}
+        <polyline fill="none" stroke="#0b6bcb" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" points="{% for point in seg %}{{ point['x'] }},{{ point['y'] }}{% if not loop.last %} {% endif %}{% endfor %}" />
+        {% else %}
+        <circle cx="{{ seg[0]['x'] }}" cy="{{ seg[0]['y'] }}" r="2" fill="#0b6bcb" />
+        {% endif %}
+        {% endfor %}
+      </svg>
+      <div class="curve-meta">
+        <span>{{ fps_curve['start'] }}</span>
+        <span><span style="color:#6a56e0">━</span> 应用渲染　<span style="color:#0b6bcb">━</span> 镜像输出</span>
+        <span>{{ fps_curve['end'] }}</span>
       </div>
     </div>
     {% endif %}
@@ -526,6 +571,9 @@
                       <th style="width:84px">时间</th>
                       <th>存储剩余</th>
                       <th style="width:120px">网络</th>
+                      <th style="width:88px">内存</th>
+                      <th style="width:78px">帧率</th>
+                      <th style="width:98px">电量</th>
                       <th style="width:84px">触发</th>
                     </tr>
                   </thead>
@@ -535,6 +583,9 @@
                       <td>{{ item['ts_short'] }}</td>
                       <td>{{ item['free_text'] }}</td>
                       <td>{{ item['network_label'] }}</td>
+                      <td>{{ item['memory_text'] }}</td>
+                      <td>{{ item['fps_text'] }}</td>
+                      <td>{{ item['battery_text'] }}</td>
                       <td>{% if item['is_failure'] %}<span class="trigger-fail">{{ item['trigger_label'] }}</span>{% else %}{{ item['trigger_label'] }}{% endif %}</td>
                     </tr>
                     {% endfor %}
@@ -672,10 +723,10 @@
                   <summary class="hint">设备状态末尾（{{ item['preview'] | length }} 条 / 共 {{ item['records'] }} 条）</summary>
                   <div class="table-scroll" style="margin-top:6px">
                     <table class="compact device-table">
-                      <thead><tr><th>时间</th><th>存储剩余</th><th>网络</th><th>触发</th></tr></thead>
+                      <thead><tr><th>时间</th><th>存储剩余</th><th>网络</th><th>内存</th><th>帧率</th><th>电量</th><th>触发</th></tr></thead>
                       <tbody>
                         {% for record in item['preview'] %}
-                        <tr class="{{ 'fail-row' if record['is_failure'] else '' }}"><td>{{ record['ts_short'] }}</td><td>{{ record['free_text'] }}</td><td>{{ record['network_label'] }}</td><td>{{ record['trigger_label'] }}</td></tr>
+                        <tr class="{{ 'fail-row' if record['is_failure'] else '' }}"><td>{{ record['ts_short'] }}</td><td>{{ record['free_text'] }}</td><td>{{ record['network_label'] }}</td><td>{{ record['memory_text'] }}</td><td>{{ record['fps_text'] }}</td><td>{{ record['battery_text'] }}</td><td>{{ record['trigger_label'] }}</td></tr>
                         {% endfor %}
                       </tbody>
                     </table>

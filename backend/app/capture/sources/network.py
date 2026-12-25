@@ -38,6 +38,7 @@ from ...db import session_scope
 from ...errors import ApiError, device_unavailable
 from ...logs import logger
 from ...models import now_iso
+from ..mode import get_setting, resolve_mode
 
 _ACTIVE: dict[str, NetworkCapture] = {}
 _LAST: dict[str, dict[str, Any]] = {}
@@ -907,19 +908,14 @@ def stop(serial: str) -> dict[str, Any]:
 
 
 def script_flag(script_settings: Any) -> bool:
-    """从脚本 settings 读 network_capture；缺省/null 一律按关闭处理。"""
-    if isinstance(script_settings, dict):
-        value = script_settings.get("network_capture")
-    elif script_settings is not None:
-        value = getattr(script_settings, "network_capture", False)
-    else:
-        value = False
-    return bool(value)
+    """脚本 network_capture 有效开关（三态）：follow 用全局默认，on/off 覆盖。"""
+    return wants_run_capture(script_settings)
 
 
 def wants_run_capture(script_settings: Any = None) -> bool:
-    """本次运行是否要开域名抓包：总开关打开 + 脚本显式打开，缺一不可。"""
-    return enabled() and script_flag(script_settings)
+    """本次运行是否开域名抓包：三态与全局默认解析；mode!=domain 仍强制不可用。"""
+    value = get_setting(script_settings, "network_capture", "follow")
+    return resolve_mode(value, enabled(), available=(_mode() == "domain"))
 
 
 def attach_if_needed(run_id: int, script_settings: Any = None) -> NetworkCapture | None:

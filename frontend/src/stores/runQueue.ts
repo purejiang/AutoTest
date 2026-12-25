@@ -145,6 +145,13 @@ export const useRunQueueStore = defineStore('runQueue', () => {
     items.value = setItemStatus(items.value, uid, statusValue)
   }
 
+  /** 运行结束时用实际叶子节点数校正快照，避免队列总进度按旧/缺失的 stepCount 计算。 */
+  function setItemStepCount(uid: string, stepCount: number): void {
+    const next = Math.max(0, Math.round(stepCount))
+    if (!Number.isFinite(next)) return
+    items.value = updateQueueItem(items.value, uid, { stepCount: next })
+  }
+
   function setCurrent(uid: string | null): void {
     currentUid.value = uid
     // 执行到哪一项就选中哪一项：运行变量/参数面板跟着当前脚本走。
@@ -191,6 +198,7 @@ export const useRunQueueStore = defineStore('runQueue', () => {
     setItemVariables,
     setStatus,
     setItem,
+    setItemStepCount,
     setCurrent,
     resetStatuses,
     skipPending,

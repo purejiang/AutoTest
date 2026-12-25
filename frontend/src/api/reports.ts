@@ -9,6 +9,7 @@ import { del, downloadFile, get, itemsOf, post, type ItemsLike } from './client'
 export interface GenerateReportPayload {
   run_id: number
   include_video?: boolean
+  force?: boolean
 }
 
 export const reportKeys = {
@@ -35,8 +36,11 @@ export function useReports(runId: MaybeRefOrGetter<number | undefined>) {
 export function useGenerateReport() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: ({ run_id, include_video }: GenerateReportPayload) =>
-      post<Report>(`/runs/${run_id}/report`, include_video === undefined ? {} : { include_video }),
+    mutationFn: ({ run_id, include_video, force }: GenerateReportPayload) =>
+      post<Report>(`/runs/${run_id}/report`, {
+        ...(include_video === undefined ? {} : { include_video }),
+        ...(force === undefined ? {} : { force }),
+      }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: reportKeys.all })
     },

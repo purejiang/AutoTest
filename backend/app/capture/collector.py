@@ -1,14 +1,14 @@
 """运行级统一采集器（v0.5.0，契约 §5 / §7.3）。
 
 - ``RunCollector`` 每个 run 一个实例，模块级 ``_ACTIVE: dict[int, RunCollector]`` + ``RLock``；
-- attach 顺序 ``device_state → logcat → network``，shutdown 逆序
-  ``network → logcat → device_state``；全程幂等、异常隔离（任一源失败只记日志与
+- attach 顺序 ``device_state → metrics → logcat → network``，shutdown 逆序
+  ``network → logcat → metrics → device_state``；全程幂等、异常隔离（任一源失败只记日志与
   errors/error 字段，绝不抛出到引擎）；
 - 无论通道是否启用/失败，shutdown 都从 ``_ACTIVE`` 移除并写一条 ``capture_summary``
   运行事件（事件发送失败不影响 shutdown）；
 - ``on_step_failure`` 调各源 ``snapshot`` 返回未落库的 Artifact 行列表（由调用方统一
   入库）；没有活跃 collector 时用临时 ctx 遍历默认三源兜底（手动采集/即时采样）；
-- ``status`` 返回 ``{run_id, serial, active, channels:{logcat,network,device_state}}``，
+- ``status`` 返回 ``{run_id, serial, active, channels:{logcat,network,device_state,metrics}}``，
   活跃时实时汇总，结束后读内存 ``_LAST_RUNS``，进程重启后从 DB Run/最新运行级 Artifact
   行还原（不查节点失败 evidence 切片）。
 """
@@ -27,9 +27,10 @@ from ..logs import logger
 from ..models import Artifact, Run, now_iso
 from .sources import device_state as _device_state
 from .sources import logcat as _logcat
+from .sources import metrics as _metrics
 from .sources import network as _network
 
-CHANNEL_NAMES: tuple[str, ...] = ("logcat", "network", "device_state")
+CHANNEL_NAMES: tuple[str, ...] = ("logcat", "network", "device_state", "metrics")
 
 
 @dataclass
@@ -72,9 +73,10 @@ class SourceHandle:
     started: bool
 
 
-# 默认三源（按启动顺序）；测试可替换 collector.DEFAULT_SOURCES 或传 sources 给 RunCollector。
+# 默认四源（按启动顺序）；测试可替换 collector.DEFAULT_SOURCES 或传 sources 给 RunCollector。
 DEFAULT_SOURCES: tuple[Any, ...] = (
     _device_state.device_state_source,
+    _metrics.metrics_source,
     _logcat.logcat_source,
     _network.network_source,
 )
@@ -113,6 +115,8 @@ def _global_enabled(name: str) -> bool:
             return bool(_network.available())
         if name == "device_state":
             return bool(_device_state.enabled())
+        if name == "metrics":
+            return bool(_metrics.enabled())
     except Exception:  # pragma: no cover - 配置读取异常降级
         logger.warning("capture global switch read failed for %s", name, exc_info=True)
     return False
@@ -146,6 +150,12 @@ def _empty_channel(name: str, *, enabled: bool | None = None) -> dict[str, Any]:
         channel["record_count"] = 0
     elif name == "device_state":
         channel["samples"] = 0
+    elif name == "metrics":
+        channel["samples"] = 0
+        channel["app_fps_samples"] = 0
+        channel["mirror_fps_samples"] = 0
+        channel["app_fps_interval_s"] = _metrics.configured_app_fps_interval_s()
+        channel["mirror_fps_interval_s"] = _metrics.MIRROR_FPS_INTERVAL_S
     return channel
 
 
@@ -222,7 +232,7 @@ class RunCollector:
         run_key = int(ctx.run_id)
         now_end = now_iso()
         stop_summaries: dict[str, tuple[dict[str, Any], bool, str | None]] = {}
-        # 逆序停止：network → logcat → device_state
+        # 逆序停止：network → logcat → metrics → device_state
         for source in reversed(self.sources):
             name = str(getattr(source, "name", "") or "")
             if not name:
@@ -285,6 +295,24 @@ class RunCollector:
                 channel["samples"] = _as_int_value(
                     meta.get("samples", raw.get("samples")), 0
                 )
+            elif name == "metrics":
+                channel["samples"] = _as_int_value(
+                    meta.get("samples", raw.get("samples")), 0
+                )
+                channel["app_fps_samples"] = _as_int_value(
+                    meta.get("app_fps_samples", raw.get("app_fps_samples")), 0
+                )
+                channel["mirror_fps_samples"] = _as_int_value(
+                    meta.get("mirror_fps_samples", raw.get("mirror_fps_samples")), 0
+                )
+                channel["app_fps_interval_s"] = _as_int_value(
+                    meta.get("app_fps_interval_s", raw.get("app_fps_interval_s")),
+                    _metrics.configured_app_fps_interval_s(),
+                )
+                channel["mirror_fps_interval_s"] = _as_int_value(
+                    meta.get("mirror_fps_interval_s", raw.get("mirror_fps_interval_s")),
+                    _metrics.MIRROR_FPS_INTERVAL_S,
+                )
             channels[name] = channel
 
         payload: dict[str, Any] = {
@@ -322,6 +350,18 @@ class RunCollector:
                 base["domain_count"] = _as_int_value(summary.get("domain_count"), 0)
             elif name == "device_state":
                 base["samples"] = _as_int_value(summary.get("samples"), 0)
+            elif name == "metrics":
+                base["samples"] = _as_int_value(summary.get("samples"), 0)
+                base["app_fps_samples"] = _as_int_value(summary.get("app_fps_samples"), 0)
+                base["mirror_fps_samples"] = _as_int_value(summary.get("mirror_fps_samples"), 0)
+                base["app_fps_interval_s"] = _as_int_value(
+                    summary.get("app_fps_interval_s"),
+                    _metrics.configured_app_fps_interval_s(),
+                )
+                base["mirror_fps_interval_s"] = _as_int_value(
+                    summary.get("mirror_fps_interval_s"),
+                    _metrics.MIRROR_FPS_INTERVAL_S,
+                )
             status_channels[name] = base
         status_obj: dict[str, Any] = {
             "run_id": run_key,
@@ -480,7 +520,7 @@ def _fallback_context(run_id: int, serial: str | None) -> RunCaptureContext:
 
 
 def status(run_id: int) -> dict[str, Any]:
-    """运行采集状态：{run_id, serial, active, channels:{logcat,network,device_state}}。"""
+    """运行采集状态：{run_id, serial, active, channels:{logcat,network,device_state,metrics}}。"""
     run_key = _as_int(run_id)
     if run_key is None:
         return {
@@ -566,6 +606,18 @@ def _status_from_db(run_key: int) -> dict[str, Any]:
                 channel["domain_count"] = _as_int_value(meta.get("domain_count"), 0)
             elif name == "device_state":
                 channel["samples"] = _as_int_value(meta.get("samples"), 0)
+            elif name == "metrics":
+                channel["samples"] = _as_int_value(meta.get("samples"), 0)
+                channel["app_fps_samples"] = _as_int_value(meta.get("app_fps_samples"), 0)
+                channel["mirror_fps_samples"] = _as_int_value(meta.get("mirror_fps_samples"), 0)
+                channel["app_fps_interval_s"] = _as_int_value(
+                    meta.get("app_fps_interval_s"),
+                    _metrics.configured_app_fps_interval_s(),
+                )
+                channel["mirror_fps_interval_s"] = _as_int_value(
+                    meta.get("mirror_fps_interval_s"),
+                    _metrics.MIRROR_FPS_INTERVAL_S,
+                )
         channels[name] = channel
     return {
         "run_id": run_key,
@@ -584,11 +636,16 @@ def active(run_id: int) -> bool:
 
 
 def owns_capture(source_name: str, run_id: int) -> bool:
-    """该 run 是否拥有指定源的活跃全量采集（日志/域名/设备状态）。"""
+    """该 run 是否拥有指定源的活跃全量采集（日志/域名/设备状态/指标）。"""
     run_key = _as_int(run_id)
     if run_key is None:
         return False
     name = str(source_name or "")
+    if name == "metrics":
+        try:
+            return _metrics.active_for_run(run_key) is not None
+        except Exception:  # pragma: no cover
+            return False
     if name == "device_state":
         try:
             return bool(_device_state.owns_capture(run_key))

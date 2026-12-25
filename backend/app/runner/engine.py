@@ -25,6 +25,7 @@ from sqlalchemy import select, update
 from .. import config
 from ..annotate import marks_from_step_output, marks_from_step_params
 from ..capture import collector, logcat
+from ..capture.mode import resolve_mode
 from ..db import session_scope
 from ..errors import ApiError
 from ..events import RunEventBus
@@ -1502,7 +1503,9 @@ def _should_screenshot_each_step(ctx: RunContext, step: Any) -> bool:
     """
     if str(getattr(step, "type", "") or "") == "screenshot":
         return False
-    return bool(getattr(ctx.script.parsed.settings, "screenshot_each_step", False))
+    settings = ctx.script.parsed.settings
+    global_default = bool(config.get("engine.screenshot_each_step", False))
+    return resolve_mode(getattr(settings, "screenshot_each_step", "follow"), global_default)
 
 
 def _capture_step_screenshot(
@@ -1772,7 +1775,9 @@ def _failure_owned_by_child(step: Any, error: dict[str, Any] | None) -> bool:
 def _should_screenshot(ctx: RunContext, step: Any) -> bool:
     if not bool(getattr(step, "screenshot_on_fail", False)):
         return False
-    return bool(ctx.script.parsed.settings.screenshot_on_fail)
+    settings = ctx.script.parsed.settings
+    global_default = bool(config.get("engine.screenshot_on_fail", True))
+    return resolve_mode(getattr(settings, "screenshot_on_fail", "follow"), global_default)
 
 
 # 让子脚本执行器可以拿到共享异常类型（测试/诊断用）

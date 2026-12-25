@@ -7,6 +7,7 @@ import type {
   ScriptData,
   ScriptSettings,
   StepNode,
+  TriState,
   When,
 } from '@/types/api'
 
@@ -115,18 +116,31 @@ const DEFAULT_SETTINGS: ScriptSettings = {
   default_delay_after_ms: 0,
   timeline_mode: 'gaps',
   on_fail: 'abort',
-  logcat: false,
+  logcat: 'follow',
   logcat_scope: 'device',
   logcat_package: '',
-  network_capture: false,
-  device_state: true,
+  network_capture: 'follow',
+  device_state: 'follow',
   retry: null,
-  screenshot_on_fail: true,
-  screenshot_each_step: false,
+  screenshot_on_fail: 'follow',
+  screenshot_each_step: 'follow',
   default_rerun_safety: 'safe',
 }
 
 export const DEFAULT_SCRIPT_SETTINGS: ScriptSettings = { ...DEFAULT_SETTINGS }
+
+export function normalizeTriState(value: unknown): TriState {
+  if (value === true || value === 'on') return 'on'
+  if (value === false || value === 'off') return 'off'
+  return 'follow'
+}
+
+export function resolveTriState(value: unknown, globalDefault: boolean): boolean {
+  const mode = normalizeTriState(value)
+  if (mode === 'on') return true
+  if (mode === 'off') return false
+  return Boolean(globalDefault)
+}
 
 /** 新节点应用脚本默认值（目前是重跑安全性；清除数据快捷节点会再覆盖为 destructive）。 */
 export function applyNewNodeDefaults(step: StepNode, settings: ScriptSettings): StepNode {
@@ -150,11 +164,12 @@ export function normalizeDraft(raw: Partial<ScriptData>): ScriptData {
   const settings: ScriptSettings = {
     ...DEFAULT_SETTINGS,
     ...(raw.settings ?? {}),
-    // 旧脚本可能没有该字段或存过 null；统一按关闭处理。
-    network_capture: Boolean(raw.settings?.network_capture),
-    // 设备状态采样默认开启：缺省/null 按 true，只有显式 false 才关闭（与 network_capture 不同）。
-    device_state: raw.settings?.device_state !== false,
-    screenshot_each_step: Boolean(raw.settings?.screenshot_each_step),
+    // 采集/截图三态：旧布尔 true/false 归一为 on/off，缺失/null 归一为 follow。
+    logcat: normalizeTriState(raw.settings?.logcat),
+    network_capture: normalizeTriState(raw.settings?.network_capture),
+    device_state: normalizeTriState(raw.settings?.device_state),
+    screenshot_on_fail: normalizeTriState(raw.settings?.screenshot_on_fail),
+    screenshot_each_step: normalizeTriState(raw.settings?.screenshot_each_step),
     logcat_scope: raw.settings?.logcat_scope === 'app' ? 'app' : 'device',
     logcat_package: String(raw.settings?.logcat_package ?? ''),
     default_rerun_safety:

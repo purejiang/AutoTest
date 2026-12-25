@@ -29,6 +29,7 @@ from ..errors import ApiError, not_found
 from ..logs import logger
 from ..models import Artifact, Report, Run, RunEvent, StepResult, now_iso
 from ..run_status import RUN_STATUS_LABELS
+from . import query as report_query
 from .node_tree import ordered_steps
 from .timeline import (
     as_number,
@@ -485,11 +486,14 @@ def _utc_iso_ms(value: Any) -> str | None:
     return parsed.astimezone(UTC).isoformat(timespec="milliseconds")
 
 
-def _device_state_view(item: dict[str, Any], *, is_failure: bool) -> dict[str, Any]:
+def _device_state_view(
+    item: dict[str, Any], *, is_failure: bool, fps_override: float | None = None
+) -> dict[str, Any]:
     """把一条设备状态原始条目转成报告展示用的视图（节点表格 / 证据预览共用）。"""
     storage = item.get("storage") if isinstance(item.get("storage"), dict) else None
     network = item.get("network") if isinstance(item.get("network"), dict) else None
     battery = item.get("battery") if isinstance(item.get("battery"), dict) else None
+    app = item.get("app") if isinstance(item.get("app"), dict) else None
     trigger = str(item.get("trigger") or "")
     free_kb = as_number(storage.get("free_kb")) if storage else None
     pct = as_number(storage.get("use_pct")) if storage else None
@@ -508,6 +512,24 @@ def _device_state_view(item: dict[str, Any], *, is_failure: bool) -> dict[str, A
         label = network_label(network_type)
     if network is not None and network.get("airplane") is True:
         label = f"{label} · 飞行模式" if label != "—" else "飞行模式"
+    app_package = str(app.get("package") or "").strip() if app else ""
+    pss_kb = as_number(app.get("pss_kb")) if app else None
+    rss_kb = as_number(app.get("rss_kb")) if app else None
+    fps = fps_override if fps_override is not None else (as_number(app.get("fps")) if app else None)
+    frames = as_number(app.get("frames")) if app else None
+    janky_pct = as_number(app.get("janky_pct")) if app else None
+    memory_text = format_kb(pss_kb) if pss_kb is not None else "—"
+    fps_text = "—"
+    if fps is not None:
+        fps_text = f"{float(fps):.1f}".rstrip("0").rstrip(".") + " fps"
+    battery_level = as_number(battery.get("level")) if battery else None
+    battery_charging = bool(battery.get("charging")) if battery else False
+    battery_text = "—"
+    if battery_level is not None:
+        battery_text = f"{int(battery_level)}%" + (" · 充电中" if battery_charging else "")
+    battery_temp = as_number(battery.get("temperature_c")) if battery else None
+    if battery_temp is not None:
+        battery_text = ("" if battery_level is None else f"{battery_text} · ") + f"{float(battery_temp):.1f}℃"
     return {
         "ts": item.get("ts"),
         "ts_short": _clock_text(item.get("ts")),
@@ -522,6 +544,18 @@ def _device_state_view(item: dict[str, Any], *, is_failure: bool) -> dict[str, A
         "network_type": network_type or "unknown",
         "network_label": label,
         "battery": battery,
+        "battery_level": battery_level,
+        "battery_charging": battery_charging,
+        "battery_text": battery_text,
+        "app": app,
+        "app_package": app_package or None,
+        "pss_kb": pss_kb,
+        "rss_kb": rss_kb,
+        "memory_text": memory_text,
+        "fps": fps,
+        "fps_text": fps_text,
+        "frames": frames,
+        "janky_pct": janky_pct,
         "is_failure": bool(is_failure),
     }
 
@@ -589,7 +623,9 @@ def _device_state_fingerprint(item: dict[str, Any]) -> tuple[Any, ...]:
     )
 
 
-def _step_device_states(entries: list[dict[str, Any]], *, failed: bool) -> list[dict[str, Any]]:
+def _step_device_states(
+    entries: list[dict[str, Any]], *, failed: bool, fps_override: float | None = None
+) -> list[dict[str, Any]]:
     """节点内设备状态：相邻去重（仅保留变化点与最后一条），失败节点保留失败快照，最多 50 条。"""
     items = [item for item in entries or [] if isinstance(item, dict)]
     if not items:
@@ -606,7 +642,9 @@ def _step_device_states(entries: list[dict[str, Any]], *, failed: bool) -> list[
             is_failure = bool(trigger_fail or failure_row)
             selected.append(
                 {
-                    "view": _device_state_view(item, is_failure=is_failure),
+                    "view": _device_state_view(
+                        item, is_failure=is_failure, fps_override=fps_override
+                    ),
                     "is_failure": is_failure,
                     "is_last": is_last,
                 }
@@ -637,6 +675,7 @@ def _environment_summary(
     device_state_entries: list[dict[str, Any]] | None,
     run: Run,
     artifacts: list[Artifact] | None,
+    metrics_summary: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """聚合运行环境摘要；没有任何设备状态样本时返回 None。
 
@@ -791,6 +830,91 @@ def _environment_summary(
         "disconnected_samples": disconnected_samples,
     }
 
+    app_entries = [item["app"] for item in entries if isinstance(item.get("app"), dict)]
+
+    def _latest_app_value(key: str) -> Any:
+        for app in reversed(app_entries):
+            value = app.get(key)
+            if value is not None and value != "":
+                return value
+        return None
+
+    app_pss_values = [
+        value
+        for value in (as_number(app.get("pss_kb")) for app in app_entries)
+        if value is not None
+    ]
+    app_fps_values = [
+        float(value)
+        for value in (as_number(app.get("fps")) for app in app_entries)
+        if value is not None
+    ]
+    # v0.5.1：新运行帧率/卡顿率与运行报表同源（metrics 汇总）；旧运行回退 device_state。
+    if metrics_summary is None:
+        metrics_summary = report_query.metrics_summary_from_artifacts(artifacts or [])
+    metric_app = metrics_summary.get("app_fps") if isinstance(metrics_summary, dict) else None
+    app_summary: dict[str, Any] = {
+        "package": _latest_app_value("package"),
+        "pss_kb": app_pss_values[-1] if app_pss_values else None,
+        "pss_max_kb": max(app_pss_values) if app_pss_values else None,
+        "rss_kb": as_number(_latest_app_value("rss_kb")),
+        "fps": (metric_app["fps"] if isinstance(metric_app, dict) and "fps" in metric_app
+                else (app_fps_values[-1] if app_fps_values else None)),
+        "fps_avg": (metric_app["fps_avg"] if isinstance(metric_app, dict) and "fps_avg" in metric_app
+                    else (round(sum(app_fps_values) / len(app_fps_values), 1)
+                          if app_fps_values else None)),
+        "janky_pct": (
+            metrics_summary.get("app_janky_pct")
+            if isinstance(metrics_summary, dict) and metrics_summary.get("app_janky_pct") is not None
+            else as_number(_latest_app_value("janky_pct"))
+        ),
+        "samples": sum(
+            1
+            for app in app_entries
+            if any(
+                app.get(key) not in (None, "")
+                for key in ("package", "pss_kb", "rss_kb", "fps", "frames")
+            )
+        ),
+    }
+
+    battery_entries = [
+        item for item in entries if isinstance(item.get("battery"), dict)
+        and as_number(item["battery"].get("level")) is not None
+    ]
+    battery_summary: dict[str, Any] = {
+        "start_level": None,
+        "end_level": None,
+        "min_level": None,
+        "min_at": None,
+        "charging_samples": 0,
+        "charging": False,
+        "samples": len(battery_entries),
+    }
+    temps = [
+        float(t) for item in entries
+        if isinstance(item.get("battery"), dict)
+        and (t := as_number(item["battery"].get("temperature_c"))) is not None
+    ]
+    if temps:
+        battery_summary["max_temp_c"] = round(max(temps), 1)
+    if battery_entries:
+        levels = [int(as_number(item["battery"].get("level")) or 0) for item in battery_entries]
+        min_level = min(levels)
+        min_entry = battery_entries[levels.index(min_level)]
+        battery_summary.update(
+            {
+                "start_level": levels[0],
+                "end_level": levels[-1],
+                "min_level": min_level,
+                "min_at": _utc_iso_ms(min_entry.get("ts")),
+                "charging_samples": sum(
+                    1 for item in battery_entries if item["battery"].get("charging") is True
+                ),
+                "charging": battery_entries[-1]["battery"].get("charging") is True,
+            }
+        )
+
     interval_s = 10
     for artifact in artifacts or []:
         if _field(artifact, "kind") != "device_state":
@@ -809,6 +933,8 @@ def _environment_summary(
         "device": device_info,
         "storage": storage_summary,
         "network": network_summary,
+        "app": app_summary,
+        "battery": battery_summary,
         "samples": len(entries),
         "interval_s": interval_s,
         "started_at": started_at,
@@ -816,58 +942,118 @@ def _environment_summary(
     }
 
 
-def _storage_curve(device_state_entries: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
-    """存储剩余空间曲线点集（SVG viewBox 0 0 420 80 坐标）；仅变化点、失败样本与最后一条。"""
-    items: list[tuple[dict[str, Any], int | float]] = []
+def _memory_curve(device_state_entries: list[dict[str, Any]] | None) -> dict[str, Any] | None:
+    """应用内存 PSS/RSS 内联 SVG 曲线点集（viewBox 0 0 420 92），缺失断开。"""
+    items: list[tuple[float, str, int | float | None, int | float | None]] = []
     for item in device_state_entries or []:
-        if not isinstance(item, dict):
+        at = _entry_at(item)
+        if at is None:
             continue
-        storage = item.get("storage")
-        if not isinstance(storage, dict):
-            continue
-        free = as_number(storage.get("free_kb"))
-        if free is None:
-            continue
-        items.append((item, free))
+        app = item.get("app") if isinstance(item.get("app"), dict) else {}
+        pss = as_number(app.get("pss_kb"))
+        rss = as_number(app.get("rss_kb"))
+        # 两者都缺失时保留为断点标记，避免把缺口两侧连成一条线。
+        items.append((at, str(item.get("ts") or ""), pss, rss))
     if not items:
-        return []
-    items.sort(key=lambda pair: _entry_at(pair[0]))
-    deduped: list[tuple[dict[str, Any], int | float, bool]] = []
-    prev_free: int | float | object = object()
-    last_index = len(items) - 1
-    for index, (item, free) in enumerate(items):
-        is_failure = item.get("trigger") == "step_fail"
-        if index == 0 or free != prev_free or is_failure or index == last_index:
-            deduped.append((item, free, is_failure))
-        prev_free = free
-    times = [_entry_at(item) for item, _free, _fail in deduped]
-    time_min, time_max = min(times), max(times)
-    frees = [float(free) for _item, free, _fail in deduped]
-    free_min, free_max = min(frees), max(frees)
+        return None
+    items.sort(key=lambda row: row[0])
+    t0, t1 = items[0][0], items[-1][0]
+    span = max(t1 - t0, 0.001)
+    peak = max(max(float(row[2] or 0), float(row[3] or 0)) for row in items)
+    y_max = max(1024.0, float(int(peak * 1.15 // 1024 + 1) * 1024))
     x_start, x_span = 8.0, 404.0
-    y_top, y_bottom = 8.0, 68.0
-    points: list[dict[str, Any]] = []
-    for (item, free, is_failure), at in zip(deduped, times, strict=True):
-        if time_max > time_min:
-            x = x_start + (at - time_min) / (time_max - time_min) * x_span
-        else:
-            x = x_start + x_span / 2
-        if free_max > free_min:
-            y = y_bottom - (float(free) - free_min) / (free_max - free_min) * (y_bottom - y_top)
-        else:
-            y = (y_top + y_bottom) / 2
-        points.append(
-            {
-                "ts": _utc_iso_ms(item.get("ts")),
-                "ts_short": _clock_text(item.get("ts")),
-                "free_kb": free,
-                "trigger": str(item.get("trigger") or ""),
-                "is_failure": is_failure,
-                "x": round(x, 1),
-                "y": round(y, 1),
-            }
-        )
-    return points
+    y_top, y_bottom = 12.0, 76.0
+    out: dict[str, Any] = {
+        "pss": [],
+        "rss": [],
+        "y_max": int(y_max),
+        "start": _clock_text(items[0][1]),
+        "end": _clock_text(items[-1][1]),
+    }
+    for field, index in (("pss", 2), ("rss", 3)):
+        current: list[dict[str, Any]] = []
+        for at, _ts, pss, rss in items:
+            value = pss if index == 2 else rss
+            if value is None:
+                if current:
+                    out[field].append(current)
+                    current = []
+                continue
+            x = x_start + (at - t0) / span * x_span if t1 > t0 else 210.0
+            y = y_bottom - min(float(value), y_max) / y_max * (y_bottom - y_top)
+            current.append({"x": round(x, 1), "y": round(y, 1), "value": value})
+        if current:
+            out[field].append(current)
+    if not out["pss"] and not out["rss"]:
+        return None
+    return out
+
+
+def _fps_curve(
+    metrics_points: list[dict[str, Any]],
+    run_start: datetime | None,
+    run_end: datetime | None,
+) -> dict[str, Any] | None:
+    """应用/镜像双帧率内联 SVG 曲线点集（viewBox 0 0 420 92），按缺口切段、不插值。"""
+    if not metrics_points or run_start is None or run_end is None:
+        return None
+    start_s = run_start.timestamp()
+    end_s = max(run_end.timestamp(), start_s + 0.001)
+    x_start, x_span = 8.0, 404.0
+    y_top, y_bottom = 12.0, 76.0
+
+    segments: dict[str, list[list[dict[str, Any]]]] = {"app_fps": [], "mirror_fps": []}
+    max_value = 0.0
+    for metric in ("app_fps", "mirror_fps"):
+        series = report_query.build_series(metrics_points, metric, interval_s=5)
+        gaps = [
+            (report_query.parse_iso(gap["start"]), report_query.parse_iso(gap["end"]))
+            for gap in series["gaps"]
+        ]
+        gaps = [
+            (start.timestamp(), end.timestamp())
+            for start, end in gaps
+            if start is not None and end is not None
+        ]
+        current: list[dict[str, Any]] = []
+        prev_at: float | None = None
+        for point in series["points"]:
+            parsed = report_query.parse_iso(point["ts"])
+            at = parsed.timestamp() if parsed else None
+            value = point["value"]
+            if at is None or value is None:
+                if current:
+                    segments[metric].append(current)
+                    current = []
+                prev_at = None
+                continue
+            if (
+                prev_at is not None
+                and any(lo is not None and hi is not None and lo < hi and prev_at <= lo and at >= hi for lo, hi in gaps)
+            ):
+                segments[metric].append(current)
+                current = []
+            x = x_start + (at - start_s) / (end_s - start_s) * x_span
+            max_value = max(max_value, float(value))
+            current.append({"x": round(x, 1), "y": 0.0, "value": float(value)})
+            prev_at = at
+        if current:
+            segments[metric].append(current)
+
+    if not segments["app_fps"] and not segments["mirror_fps"]:
+        return None
+    y_max = max(60.0, float(int(max_value // 10 + 1) * 10))
+    for metric_segments in segments.values():
+        for segment in metric_segments:
+            for point in segment:
+                point["y"] = round(y_bottom - min(point["value"], y_max) / y_max * (y_bottom - y_top), 1)
+    return {
+        "app_fps": segments["app_fps"],
+        "mirror_fps": segments["mirror_fps"],
+        "y_max": int(y_max),
+        "start": _clock_text(run_start.isoformat()),
+        "end": _clock_text(run_end.isoformat()),
+    }
 
 
 # ================================================================ junit.xml
@@ -952,6 +1138,7 @@ def _steps_payload(
     evidence_map: dict[int, list[dict[str, Any]]],
     timeline_map: dict[int, dict[str, list[dict[str, Any]]]] | None = None,
     environment: dict[str, Any] | None = None,
+    metrics_summary: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     timeline_map = timeline_map or {}
     address_by_id = {
@@ -991,7 +1178,7 @@ def _steps_payload(
                 },
             }
         )
-    return {"environment": environment, "steps": payload}
+    return {"environment": environment, "steps": payload, "metrics": metrics_summary}
 
 
 # ================================================================ 报告主流程
@@ -1016,6 +1203,7 @@ def build_report(run_id: int, include_video: bool = False) -> dict[str, Any]:
 
     duration_ms = _run_duration_ms(run, steps)
     summary = _step_summary(steps, duration_ms)
+    summary["include_video"] = bool(include_video)
     # 运行级 summary 只统计 root 节点结果（子脚本内部节点不重复计入），
     # handled 计数以它为准，避免报告把容器和内部失败节点各数一次。
     if isinstance(run.summary, dict):
@@ -1113,8 +1301,11 @@ def build_report(run_id: int, include_video: bool = False) -> dict[str, Any]:
     device_state_entries = [
         item for item in timeline["timeline"] if item.get("kind") == "device_state"
     ]
-    environment = _environment_summary(device_state_entries, run, artifacts)
-    storage_curve = _storage_curve(device_state_entries)
+    metrics_points = report_query.metrics_points_from_artifacts(artifacts)
+    metrics_summary = report_query.metrics_summary_from_artifacts(artifacts)
+    environment = _environment_summary(device_state_entries, run, artifacts, metrics_summary)
+    memory_curve = _memory_curve(device_state_entries)
+    fps_curve = _fps_curve(metrics_points, _parse_dt(run.started_at), _parse_dt(run.ended_at))
     network_transitions = (
         list(environment["network"]["transitions"])[:_NETWORK_TRANSITIONS_PREVIEW]
         if environment
@@ -1129,8 +1320,13 @@ def build_report(run_id: int, include_video: bool = False) -> dict[str, Any]:
         step_network = step_timeline.get("network", [])
         step_device_state_raw = step_timeline.get("device_state", [])
         device_state_map[int(step.id)] = step_device_state_raw
+        step_fps = report_query.app_fps_for_window(
+            metrics_points, step.started_at, step.ended_at
+        )
         step_device_states = _step_device_states(
-            step_device_state_raw, failed=step.status in _FAILED_STATUSES
+            step_device_state_raw,
+            failed=step.status in _FAILED_STATUSES,
+            fps_override=step_fps,
         )
         node_events = [
             item
@@ -1251,7 +1447,8 @@ def build_report(run_id: int, include_video: bool = False) -> dict[str, Any]:
         network_result_meta=network_result_meta,
         network_domain_mode=network_domain_mode,
         environment=environment,
-        storage_curve=storage_curve,
+        memory_curve=memory_curve,
+        fps_curve=fps_curve,
         network_transitions=network_transitions,
         unassigned=[_unassigned_view(item) for item in unassigned_entries[:300]],
         unassigned_total=len(unassigned_entries),
@@ -1259,7 +1456,13 @@ def build_report(run_id: int, include_video: bool = False) -> dict[str, Any]:
     junit = _junit_xml(run, steps, summary, evidence_map, device_state_map)
     steps_json = json.dumps(
         _steps_payload(
-            run, steps, screenshot_map, evidence_map, timeline_steps, environment
+            run,
+            steps,
+            screenshot_map,
+            evidence_map,
+            timeline_steps,
+            environment,
+            metrics_summary=metrics_summary,
         ),
         ensure_ascii=False,
         indent=2,
@@ -1297,7 +1500,12 @@ def build_report(run_id: int, include_video: bool = False) -> dict[str, Any]:
             {"size": size, "max_bytes": max_bytes, "report_max_mb": max_mb},
         )
 
+    # 同一 run 只保留一份离线导出：新报告落库后删除旧 Report 行与 zip 文件。
     with session_scope() as db:
+        stale = list(db.scalars(select(Report).where(Report.run_id == run_id)))
+        stale_paths = [Path(row.path) for row in stale if row.path]
+        for row in stale:
+            db.delete(row)
         db.add(
             Report(
                 id=report_id,
@@ -1309,6 +1517,9 @@ def build_report(run_id: int, include_video: bool = False) -> dict[str, Any]:
                 created_at=generated_at,
             )
         )
+    for stale_path in stale_paths:
+        if stale_path != path:
+            stale_path.unlink(missing_ok=True)
     logger.info("report built: run=%s id=%s size=%s path=%s", run_id, report_id, size, path)
     return {
         "report_id": report_id,

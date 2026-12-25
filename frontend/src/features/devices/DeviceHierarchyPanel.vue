@@ -1,7 +1,9 @@
 <script setup lang="ts">
-// 设备层级面板：标题/刷新耗时 + 顶部「当前截图 + 画框」+ 搜索筛选 + 可折叠树 + 节点信息卡 + 复制选择器 / 原始 XML。
+// 设备层级面板：标题/刷新耗时 + 顶部「当前截图 + 画框」+ 搜索筛选 + 可折叠树 + 底部节点详情。
 // - drawer（默认）：控制台右侧抽屉。顶部展示真实截图与层级框，镜像本身不再叠框，操作镜像不受干扰；
 // - embedded：嵌进「从截图选择」弹窗（截图舞台在弹窗外），这里不渲染预览。
+// 底部详情区用切换按钮在「简介 / 原始 XML」之间切换：简介是选中节点的属性卡；原始 XML 是
+// 选中元素在原始 dump 里的 <node> 片段（选中最顶部根节点时展示整份文档），取不到时按层级树重建。
 // 画框/悬停信息由 devices/HierarchyOverlay 与 HierarchyNodeTooltip 渲染（控制台与拾取共用）。
 import { computed, nextTick, ref, watch } from 'vue'
 
@@ -9,6 +11,7 @@ import type { InspectorNode, InspectorTree } from './lib/hierarchy'
 import {
   boundsOf,
   boundsText,
+  flagsOf,
   labelOf,
   nodeKind,
   nodeSubLabel,
@@ -16,6 +19,9 @@ import {
   selectorText,
   shortClass,
 } from './lib/hierarchy'
+import { selectedXmlForNode, xmlHighlightHtml } from './lib/rawXml'
+import AppTabs from '@/components/AppTabs.vue'
+import type { AppTabItem } from '@/components/appTabs'
 import CopyButton from '@/components/CopyButton.vue'
 import HierarchyOverlay, { type HierarchyOverlayBox } from './HierarchyOverlay.vue'
 import SignalIcon from '@/components/SignalIcon.vue'
@@ -35,6 +41,8 @@ const props = withDefaults(
     loading?: boolean
     error?: string | null
     rawXml?: string | null
+    /** 驱动不提供原始 XML 时的原因（后端 raw_unavailable），用于详情区提示。 */
+    rawUnavailable?: string | null
     maxVisible?: number
     elapsedMs?: number | null
   }>(),
@@ -48,6 +56,7 @@ const props = withDefaults(
     loading: false,
     error: null,
     rawXml: null,
+    rawUnavailable: null,
     maxVisible: 3000,
     elapsedMs: null,
   },
@@ -68,10 +77,15 @@ const TREE_BASE_PADDING = 8
 const TREE_CHEVRON_WIDTH = 14
 // 竖线对齐祖先行的折叠按钮中心：内容起点 = depth*18 + 8，按钮中心再 + 7。
 const TREE_GUIDE_START = TREE_BASE_PADDING + TREE_CHEVRON_WIDTH / 2
+const DETAIL_TABS: readonly AppTabItem[] = [
+  { key: 'info', label: '简介' },
+  { key: 'raw', label: '原始 XML' },
+]
 
 const search = ref('')
 const collapsedKeys = ref<string[]>([])
-const rawOpen = ref(false)
+const detailTab = ref<'info' | 'raw'>('info')
+const detailCollapsed = ref(false)
 const rowsRef = ref<HTMLElement | null>(null)
 
 const maxDepth = computed(() => Math.max(0, props.tree.maxDepth))
@@ -154,9 +168,33 @@ const infoRows = computed<Array<{ label: string; value: string }>>(() => {
   rows.push({ label: 'resource-id', value: String(node.resource_id ?? '').trim() || '—' })
   if (node.package) rows.push({ label: 'package', value: node.package })
   rows.push({ label: 'bounds', value: boundsText(node) })
+  rows.push({ label: '状态', value: flagsOf(node) })
+  rows.push({ label: '选择器', value: selectorText(node) })
   return rows
 })
 const bestSelector = computed(() => (selected.value ? selectorText(selected.value.node) : ''))
+const selectedLabel = computed(() => (selected.value ? labelOf(selected.value.node, 40) : ''))
+/** 选中元素的 XML：根节点为整份原始文档，其余节点为对应 <node> 片段；取不到原始 XML 时按树重建。 */
+const selectedXml = computed(() => selectedXmlForNode(props.rawXml, props.tree, selected.value))
+/** 语法着色后的 HTML（内部已转义全部文本；超长文档退化为纯文本）。 */
+const selectedXmlHtml = computed(() => (selectedXml.value ? xmlHighlightHtml(selectedXml.value.xml) : ''))
+const rawNote = computed(() => {
+  if (!selectedXml.value || selectedXml.value.source !== 'rebuilt') return ''
+  if (!props.rawXml) {
+    return `${props.rawUnavailable || '当前驱动不提供原始 XML'}，以下为按层级树重建的 XML`
+  }
+  return '原始 XML 与当前层级不同步，以下为按层级树重建的 XML'
+})
+
+function setDetailTab(key: string): void {
+  detailTab.value = key === 'raw' ? 'raw' : 'info'
+  // 折叠状态下点页签 = 展开并切到对应视图。
+  detailCollapsed.value = false
+}
+
+function toggleDetail(): void {
+  detailCollapsed.value = !detailCollapsed.value
+}
 
 
 function rowIndent(item: InspectorNode): string {
@@ -258,7 +296,6 @@ watch(
   () => props.tree,
   () => {
     collapsedKeys.value = []
-    rawOpen.value = false
   },
 )
 
@@ -455,26 +492,57 @@ function rowTitle(item: InspectorNode): string {
       </div>
     </div>
 
-    <div v-if="selected" class="hierarchy-info" aria-label="节点信息">
-      <div v-for="row in infoRows" :key="row.label" class="hierarchy-ir">
-        <span>{{ row.label }}</span>
-        <strong :title="row.value">{{ row.value }}</strong>
+    <section
+      class="hierarchy-detail"
+      :class="{ 'is-collapsed': detailCollapsed }"
+      aria-label="节点详情"
+    >
+      <div class="hierarchy-detail-head">
+        <AppTabs
+          :model-value="detailTab"
+          :items="DETAIL_TABS"
+          variant="segmented"
+          aria-label="节点详情视图"
+          @update:model-value="setDetailTab"
+        />
+        <div class="hierarchy-detail-tools">
+          <span v-if="selected" class="hierarchy-detail-target" :title="selectedLabel">
+            {{ selectedLabel }}
+          </span>
+          <button
+            type="button"
+            class="hierarchy-icon-btn hierarchy-detail-toggle"
+            :title="detailCollapsed ? '展开节点详情' : '收起节点详情'"
+            :aria-label="detailCollapsed ? '展开节点详情' : '收起节点详情'"
+            :aria-expanded="!detailCollapsed"
+            @click="toggleDetail"
+          >
+            <SignalIcon :name="detailCollapsed ? 'chev-right' : 'chev-down'" :size="12" />
+          </button>
+        </div>
       </div>
-    </div>
-    <div v-else class="hierarchy-empty-detail">选择树节点查看属性</div>
-
-    <pre v-if="variant === 'drawer' && rawOpen && props.rawXml" class="hierarchy-raw">{{ props.rawXml }}</pre>
+      <template v-if="!detailCollapsed">
+        <div v-if="detailTab === 'info'" class="hierarchy-detail-body">
+          <div v-if="selected" class="hierarchy-info" aria-label="节点信息">
+            <div v-for="row in infoRows" :key="row.label" class="hierarchy-ir">
+              <span>{{ row.label }}</span>
+              <strong :title="row.value">{{ row.value }}</strong>
+            </div>
+          </div>
+          <div v-else class="hierarchy-empty-detail">选择树节点查看简介</div>
+        </div>
+        <div v-else class="hierarchy-detail-body">
+          <template v-if="selectedXml">
+            <div v-if="selectedXml.source === 'rebuilt'" class="hierarchy-raw-note">{{ rawNote }}</div>
+            <!-- eslint-disable-next-line vue/no-v-html -- xmlHighlightHtml 已转义全部文本 -->
+            <pre class="hierarchy-raw" v-html="selectedXmlHtml"></pre>
+          </template>
+          <div v-else class="hierarchy-empty-detail">选择树节点查看原始 XML</div>
+        </div>
+      </template>
+    </section>
 
     <footer v-if="variant === 'drawer'" class="hierarchy-foot">
-      <button
-        v-if="props.rawXml"
-        type="button"
-        class="hierarchy-btn"
-        :aria-pressed="rawOpen"
-        @click="rawOpen = !rawOpen"
-      >
-        {{ rawOpen ? '隐藏 XML' : '原始 XML' }}
-      </button>
       <CopyButton
         :value="bestSelector"
         text="复制选择器"
@@ -753,11 +821,66 @@ function rowTitle(item: InspectorNode): string {
   color: var(--accent);
 }
 
-.hierarchy-info {
+.hierarchy-detail {
+  display: flex;
+  flex-direction: column;
   flex: none;
-  max-height: 42%;
-  margin: 8px 12px;
+  height: clamp(176px, 34%, 280px);
+  min-height: 0;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.hierarchy-detail.is-collapsed {
+  height: auto;
+}
+
+.hierarchy-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: none;
+  padding: 8px 12px 6px;
+}
+
+.hierarchy-detail.is-collapsed .hierarchy-detail-head {
+  padding-bottom: 8px;
+}
+
+.hierarchy-detail-tools {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+
+.hierarchy-detail-target {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted-2);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hierarchy-detail-toggle {
+  width: 22px;
+  height: 22px;
+}
+
+.hierarchy-detail-body {
+  flex: 1;
+  min-height: 0;
+  padding: 0 12px 10px;
   overflow-y: auto;
+}
+
+.hierarchy-info {
+  overflow: hidden;
   border: 1px solid var(--line);
   border-radius: 8px;
 }
@@ -793,25 +916,55 @@ function rowTitle(item: InspectorNode): string {
 }
 
 .hierarchy-empty-detail {
-  flex: none;
-  padding: 8px 12px;
+  padding: 14px 0;
   color: var(--muted-2);
   font-size: 10.5px;
+  text-align: center;
+}
+
+.hierarchy-raw-note {
+  margin-bottom: 6px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 10px;
 }
 
 .hierarchy-raw {
-  flex: none;
-  max-height: 160px;
-  margin: 0 12px 8px;
-  padding: 8px;
-  overflow: auto;
+  margin: 0;
+  padding: 10px;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--panel-2);
-  color: var(--muted);
+  color: var(--ink-2);
   font-family: var(--mono);
-  font-size: 9px;
+  font-size: 10.5px;
+  font-variant-ligatures: none;
+  font-feature-settings: 'liga' 0, 'calt' 0;
+  font-weight: 400;
+  line-height: 1.5;
+  tab-size: 2;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.hierarchy-raw :deep(.xml-tag) {
+  color: var(--accent);
+}
+
+.hierarchy-raw :deep(.xml-attr) {
+  color: var(--muted);
+}
+
+.hierarchy-raw :deep(.xml-val) {
+  color: var(--ink);
+}
+
+.hierarchy-raw :deep(.xml-punct),
+.hierarchy-raw :deep(.xml-decl) {
+  color: var(--muted-2);
 }
 
 .hierarchy-foot {
@@ -822,38 +975,20 @@ function rowTitle(item: InspectorNode): string {
   border-top: 1px solid var(--line);
 }
 
-.hierarchy-btn {
+.hierarchy-foot :deep(.hierarchy-copy) {
   flex: 1;
-  min-width: 0;
+  width: auto;
   height: 30px;
-  padding: 0 10px;
+  gap: 5px;
   border: 1px solid var(--line);
   border-radius: 6px;
-  background: transparent;
   color: var(--ink-2);
   font-size: 11px;
-  cursor: pointer;
 }
 
-.hierarchy-btn:hover:not(:disabled) {
+.hierarchy-foot :deep(.hierarchy-copy:hover:not(:disabled)) {
   background: var(--panel-2);
   color: var(--ink);
-}
-
-.hierarchy-btn-primary {
-  border-color: transparent;
-  background: var(--accent-fill);
-  color: #fff;
-}
-
-.hierarchy-btn-primary:hover:not(:disabled) {
-  background: var(--accent-fill-hover);
-  color: #fff;
-}
-
-.hierarchy-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
 }
 
 .hierarchy-error {

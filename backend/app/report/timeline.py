@@ -272,6 +272,7 @@ def read_device_state(path: Path) -> list[dict[str, Any]]:
         storage = record.get("storage")
         network = record.get("network")
         battery = record.get("battery")
+        app = record.get("app")
         entry: dict[str, Any] = {
             "at": parsed.timestamp(),
             "kind": "device_state",
@@ -280,6 +281,7 @@ def read_device_state(path: Path) -> list[dict[str, Any]]:
             "storage": storage if isinstance(storage, dict) else None,
             "network": network if isinstance(network, dict) else None,
             "battery": battery if isinstance(battery, dict) else None,
+            "app": app if isinstance(app, dict) else None,
             "text": device_state_text(record),
             "raw": record,
         }

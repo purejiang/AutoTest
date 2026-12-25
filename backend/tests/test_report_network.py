@@ -269,22 +269,28 @@ def test_attach_if_needed_links_run(net_env, monkeypatch) -> None:
 
 
 def test_attach_if_needed_requires_global_and_script_switch(net_env, monkeypatch) -> None:
-    """全局总开关 + 脚本 network_capture 必须同时打开；缺一不可。"""
+    """follow 跟随全局默认；on/off 覆盖全局默认；mode!=domain 仍强制不可用。"""
     monkeypatch.setattr(network, "_adb_module", lambda: _StubAdb())
     with session_scope() as db:
         db.add(Run(id=9, script_name="network", device_serial="fake-run", status="running"))
 
     _enable(enabled=False)
-    assert network.wants_run_capture({"network_capture": True}) is False
-    assert network.attach_if_needed(9, {"network_capture": True}) is None
+    assert network.wants_run_capture({"network_capture": "follow"}) is False
+    assert network.attach_if_needed(9, {"network_capture": "follow"}) is None
+    assert network.wants_run_capture({"network_capture": "on"}) is True
+    assert network.attach_if_needed(9, {"network_capture": "off"}) is None
+    network.stop_run_capture(9)
 
     _enable(enabled=True)
-    assert network.wants_run_capture(None) is False
+    assert network.wants_run_capture(None) is True
     assert network.wants_run_capture({"network_capture": False}) is False
     capture = network.attach_if_needed(9, {"network_capture": True})
     assert capture is not None
     assert capture.started_by_run is True
     network.stop_run_capture(9, "fake-run")
+
+    config.set_file_layer({"capture.network.mode": "http"})
+    assert network.wants_run_capture({"network_capture": "on"}) is False
 
 
 def test_attach_if_needed_skips_manual_capture(net_env, monkeypatch) -> None:

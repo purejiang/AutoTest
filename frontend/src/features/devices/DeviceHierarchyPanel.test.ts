@@ -45,30 +45,38 @@ const root: HierarchyNode = {
 }
 const tree = buildInspectorTree(root)
 
+// 与测试树结构一致的原始 dump（节点数 3，先序对齐）；多带了精简树没有的 checkable 属性。
+const RAW_XML = [
+  '<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>',
+  '<hierarchy rotation="0">',
+  '<node index="0" text="" resource-id="" class="android.widget.FrameLayout" package="com.demo" content-desc="" checkable="false" clickable="false" enabled="true" visible-to-user="true" bounds="[0,0][1080,2400]">',
+  '<node index="0" text="" resource-id="form" class="android.widget.LinearLayout" package="com.demo" content-desc="" checkable="false" clickable="false" enabled="true" visible-to-user="true" bounds="[0,0][1080,1200]">',
+  '<node index="0" text="登录" resource-id="btn_login" class="android.widget.Button" package="com.demo" content-desc="" checkable="false" clickable="true" enabled="true" visible-to-user="true" bounds="[100,200][300,260]" />',
+  '</node>',
+  '</node>',
+  '</hierarchy>',
+].join('')
+
 const popoverStub = {
   name: 'ElPopover',
   template: '<div><slot name="reference" /><slot /></div>',
 }
+const stubs = {
+  'el-popover': popoverStub,
+  'el-icon': { template: '<i class="el-icon"><slot /></i>' },
+}
 
 function mountPanel(selectedKey: string | null = '0-0-0', extraProps: Record<string, unknown> = {}) {
   return mount(DeviceHierarchyPanel, {
-    props: { tree, selectedKey, rawXml: '<hierarchy />', elapsedMs: 420, ...extraProps },
-    global: {
-      stubs: {
-        'el-popover': popoverStub,
-      },
-    },
+    props: { tree, selectedKey, rawXml: RAW_XML, elapsedMs: 420, ...extraProps },
+    global: { stubs },
   })
 }
 
 function mountEmbedded(selectedKey: string | null = null) {
   return mount(DeviceHierarchyPanel, {
-    props: { tree, variant: 'embedded' as const, selectedKey, rawXml: '<hierarchy />', elapsedMs: 420 },
-    global: {
-      stubs: {
-        'el-popover': popoverStub,
-      },
-    },
+    props: { tree, variant: 'embedded' as const, selectedKey, rawXml: RAW_XML, elapsedMs: 420 },
+    global: { stubs },
   })
 }
 
@@ -89,7 +97,13 @@ describe('DeviceHierarchyPanel', () => {
     expect(wrapper.find('.hierarchy-info').text()).toContain('登录')
     expect(wrapper.find('.hierarchy-info').text()).toContain('btn_login')
     expect(wrapper.find('.hierarchy-info').text()).toContain('[100,200][300,260]')
+    expect(wrapper.find('.hierarchy-info').text()).toContain('可点击')
+    expect(wrapper.find('.hierarchy-info').text()).toContain('resource_id=btn_login')
     expect(wrapper.find('.hierarchy-foot').text()).toContain('复制选择器')
+    expect(wrapper.findAll('.hierarchy-detail .app-tabs__tab').map((tab) => tab.text())).toEqual([
+      '简介',
+      '原始 XML',
+    ])
   })
 
   it('collapses children and expands them again', async () => {
@@ -110,12 +124,79 @@ describe('DeviceHierarchyPanel', () => {
     expect(wrapper.findAll('.hierarchy-row')).toHaveLength(3)
   })
 
-  it('toggles raw XML and emits refresh/close from the header', async () => {
+  it('底部切换按钮在简介与原始 XML 之间切换，原始 XML 只展示选中元素', async () => {
+    const wrapper = mountPanel('0-0-0')
+    const tabs = wrapper.findAll('.hierarchy-detail .app-tabs__tab')
+    expect(tabs[0].classes()).toContain('active')
+    expect(wrapper.find('.hierarchy-info').exists()).toBe(true)
+
+    await tabs[1].trigger('click')
+    expect(tabs[1].classes()).toContain('active')
+    expect(wrapper.find('.hierarchy-info').exists()).toBe(false)
+    const raw = wrapper.find('.hierarchy-raw').text()
+    expect(raw).toContain('class="android.widget.Button"')
+    expect(raw).toContain('text="登录"')
+    // 保留原始 dump 里精简树没有的属性，说明取的是原始 XML 而不是重建结果。
+    expect(raw).toContain('checkable="false"')
+    expect(raw).toContain('bounds="[100,200][300,260]"')
+    expect(raw).not.toContain('LinearLayout')
+    expect(raw).not.toContain('<hierarchy')
+    expect(wrapper.find('.hierarchy-raw-note').exists()).toBe(false)
+  })
+
+  it('选中最顶部根节点时原始 XML 展示整份文档', async () => {
+    const wrapper = mountPanel('0')
+    await wrapper.findAll('.hierarchy-detail .app-tabs__tab')[1].trigger('click')
+    const raw = wrapper.find('.hierarchy-raw').text()
+    expect(raw).toContain('<hierarchy rotation="0">')
+    expect(raw).toContain('android.widget.FrameLayout')
+    expect(raw).toContain('android.widget.Button')
+  })
+
+  it('未选中节点时详情区显示占位提示', async () => {
     const wrapper = mountPanel(null)
-    const rawButton = wrapper.findAll('.hierarchy-btn').find((item) => item.text().includes('原始 XML'))
-    expect(rawButton).toBeTruthy()
-    await rawButton!.trigger('click')
-    expect(wrapper.find('.hierarchy-raw').text()).toContain('<hierarchy />')
+    expect(wrapper.find('.hierarchy-empty-detail').text()).toContain('选择树节点查看简介')
+    await wrapper.findAll('.hierarchy-detail .app-tabs__tab')[1].trigger('click')
+    expect(wrapper.find('.hierarchy-empty-detail').text()).toContain('选择树节点查看原始 XML')
+  })
+
+  it('原始 XML 不可用时按层级树重建并提示原因', async () => {
+    const wrapper = mountPanel('0-0-0', {
+      rawXml: null,
+      rawUnavailable: 'raw xml not supported by current driver',
+    })
+    await wrapper.findAll('.hierarchy-detail .app-tabs__tab')[1].trigger('click')
+    expect(wrapper.find('.hierarchy-raw-note').text()).toContain('raw xml not supported by current driver')
+    const raw = wrapper.find('.hierarchy-raw').text()
+    expect(raw).toContain('class="android.widget.Button"')
+    expect(raw).toContain('text="登录"')
+  })
+
+  it('节点详情区可折叠，点页签或折叠按钮都能再展开', async () => {
+    const wrapper = mountPanel('0-0-0')
+    const toggle = wrapper.find('.hierarchy-detail-toggle')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    expect(wrapper.find('.hierarchy-detail-body').exists()).toBe(true)
+
+    await toggle.trigger('click')
+    expect(wrapper.find('.hierarchy-detail').classes()).toContain('is-collapsed')
+    expect(wrapper.find('.hierarchy-detail-body').exists()).toBe(false)
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+
+    // 折叠时点页签 = 展开并切到对应视图。
+    await wrapper.findAll('.hierarchy-detail .app-tabs__tab')[1].trigger('click')
+    expect(wrapper.find('.hierarchy-detail').classes()).not.toContain('is-collapsed')
+    expect(wrapper.find('.hierarchy-raw').exists()).toBe(true)
+
+    // 再收起后点折叠按钮，回到之前的原始 XML 页签。
+    await toggle.trigger('click')
+    expect(wrapper.find('.hierarchy-detail-body').exists()).toBe(false)
+    await toggle.trigger('click')
+    expect(wrapper.find('.hierarchy-raw').exists()).toBe(true)
+  })
+
+  it('emits refresh/close from the header', async () => {
+    const wrapper = mountPanel(null)
     await wrapper.find('button[title="刷新层级"]').trigger('click')
     await wrapper.find('button[title="关闭层级"]').trigger('click')
     expect(wrapper.emitted('refresh')).toHaveLength(1)
@@ -199,7 +280,7 @@ describe('DeviceHierarchyPanel 顶部截图预览', () => {
   it('embedded 变体不渲染预览（截图舞台在弹窗外）', () => {
     const wrapper = mount(DeviceHierarchyPanel, {
       props: { tree, variant: 'embedded', imageUrl: 'blob:device-shot' },
-      global: { stubs: { 'el-popover': popoverStub } },
+      global: { stubs },
     })
     expect(wrapper.find('.hierarchy-preview').exists()).toBe(false)
   })

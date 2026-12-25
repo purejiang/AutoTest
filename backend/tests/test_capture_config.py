@@ -91,8 +91,33 @@ def test_new_network_mode_not_removed_as_legacy(tmp_path) -> None:
     assert migrated == {"capture.network.enabled": True}
 
 
-def test_script_settings_device_state_default_true_and_false_preserved() -> None:
-    assert ScriptSettings().device_state is True
-    assert ScriptSettings(device_state=None).device_state is True  # type: ignore[arg-type]
-    assert ScriptSettings(device_state=False).device_state is False
-    assert ScriptSettings(device_state=True).device_state is True
+def test_script_settings_tri_state_defaults_and_bool_compat() -> None:
+    settings = ScriptSettings()
+    for key in ("logcat", "network_capture", "device_state", "screenshot_on_fail", "screenshot_each_step"):
+        assert getattr(settings, key) == "follow"
+        assert getattr(ScriptSettings(**{key: None}), key) == "follow"  # type: ignore[arg-type]
+        assert getattr(ScriptSettings(**{key: True}), key) == "on"
+        assert getattr(ScriptSettings(**{key: False}), key) == "off"
+        assert getattr(ScriptSettings(**{key: "off"}), key) == "off"
+
+
+def test_screenshot_tri_state_defaults(temp_db) -> None:
+    from types import SimpleNamespace
+
+    from app.runner import engine
+
+    config.set_file_layer(
+        {"engine.screenshot_on_fail": False, "engine.screenshot_each_step": True}
+    )
+
+    def ctx(settings):
+        return SimpleNamespace(script=SimpleNamespace(parsed=SimpleNamespace(settings=settings)))
+
+    follow = ScriptSettings(screenshot_on_fail="follow", screenshot_each_step="follow")
+    assert engine._should_screenshot(ctx(follow), SimpleNamespace(screenshot_on_fail=True)) is False
+    assert engine._should_screenshot_each_step(ctx(follow), SimpleNamespace(type="click")) is True
+
+    force = ScriptSettings(screenshot_on_fail="on", screenshot_each_step="off")
+    assert engine._should_screenshot(ctx(force), SimpleNamespace(screenshot_on_fail=True)) is True
+    assert engine._should_screenshot(ctx(force), SimpleNamespace(screenshot_on_fail=False)) is False
+    assert engine._should_screenshot_each_step(ctx(force), SimpleNamespace(type="click")) is False

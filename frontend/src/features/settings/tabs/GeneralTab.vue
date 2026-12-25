@@ -1,9 +1,7 @@
 <script setup lang="ts">
-// 设置 → 通用：界面（主题/语言 + 本机界面偏好）、启动与连接、运行默认值。
+// 设置 → 通用：界面（主题 + 本机界面偏好）、启动与行为、访问安全。
 // 本机偏好统一走 localStorage（@/lib/localPrefs + usePersistentFlag），不写后端配置；
 // 紧凑表格 / 右栏默认展开由 AppLayout / console 消费同一组 key。
-import { ref } from 'vue'
-
 import { usePersistentFlag } from '@/composables/usePersistentFlag'
 import { useTheme, type ThemeChoice } from '@/composables/useTheme'
 import { LOCAL_PREF_DEFAULTS, LOCAL_PREF_KEYS } from '@/lib/localPrefs'
@@ -27,9 +25,6 @@ const THEME_TABS = [
 function onThemeChange(key: string): void {
   if (key === 'light' || key === 'dark' || key === 'system') setTheme(key as ThemeChoice)
 }
-
-const language = ref('zh-CN')
-const backendHost = typeof window === 'undefined' ? '—' : window.location.host
 
 const rightPanelExpanded = usePersistentFlag(
   LOCAL_PREF_KEYS.rightPanelExpanded,
@@ -59,13 +54,6 @@ const confirmBeforeLeave = usePersistentFlag(
         />
       </PrefRow>
 
-      <PrefRow label="界面语言" hint="当前版本仅提供简体中文。">
-        <el-select v-model="language" size="small" style="width: 180px" aria-label="界面语言">
-          <el-option label="简体中文" value="zh-CN" />
-          <el-option label="English（规划中）" value="en-US" disabled />
-        </el-select>
-      </PrefRow>
-
       <PrefRow label="右侧面板默认展开" hint="进入控制台时保持手动控制面板可见。">
         <el-switch v-model="rightPanelExpanded" size="small" aria-label="右侧面板默认展开" />
       </PrefRow>
@@ -75,7 +63,7 @@ const confirmBeforeLeave = usePersistentFlag(
       </PrefRow>
     </SettingsSection>
 
-    <SettingsSection title="启动与连接" desc="打开应用时的自动行为。">
+    <SettingsSection title="启动与行为" desc="打开应用与离开页面时的自动行为。">
       <PrefRow label="自动连接上次设备" hint="启动后自动选中上次使用的设备。">
         <el-switch v-model="autoConnectLast" size="small" aria-label="自动连接上次设备" />
       </PrefRow>
@@ -83,33 +71,11 @@ const confirmBeforeLeave = usePersistentFlag(
       <PrefRow label="关闭页面前确认" hint="运行中关闭页面先二次确认，避免误触中断执行。">
         <el-switch v-model="confirmBeforeLeave" size="small" aria-label="关闭页面前确认" />
       </PrefRow>
-
-      <PrefRow label="后端地址" hint="与前端同源，通常无需修改。">
-        <el-input
-          :model-value="backendHost"
-          readonly
-          size="small"
-          class="code-text"
-          aria-label="后端地址"
-        />
-      </PrefRow>
-
-      <SettingField
-        v-for="entry in entriesFor('security')"
-        :key="entry.key"
-        :entry="entry"
-        :model-value="values[entry.key]"
-        :source="sourceOf(entry)"
-        :readonly="entry.layer === 'bootstrap'"
-        :config-file="configFile"
-        @update:model-value="setValue(entry.key, $event)"
-        @clear="deleteOverride(entry)"
-      />
     </SettingsSection>
 
-    <SettingsSection title="运行默认值" desc="新建脚本与运行参数弹窗的初始值；已有脚本不受影响。">
+    <SettingsSection title="访问安全" desc="后端 API 的访问令牌；留空不校验。">
       <SettingField
-        v-for="entry in entriesFor('engine')"
+        v-for="entry in entriesFor('security')"
         :key="entry.key"
         :entry="entry"
         :model-value="values[entry.key]"

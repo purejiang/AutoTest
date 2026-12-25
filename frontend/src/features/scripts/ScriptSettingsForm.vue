@@ -16,14 +16,13 @@ import BoundarySettingsSection from './BoundarySettingsSection.vue'
 import FailureFlowNote from './FailureFlowNote.vue'
 import FailurePolicyField from './FailurePolicyField.vue'
 import RetryField, { type RetryTestIds } from './RetryField.vue'
-import ScreenshotOnFailField from './ScreenshotOnFailField.vue'
 import { describeFailureFlow } from './lib/failure'
 import { normalizeBoundary } from './lib/boundary'
 import { FAILURE_ACTION_OPTIONS } from './lib/options'
 import HelpTip from '@/components/HelpTip.vue'
 import Notice from '@/components/Notice.vue'
 import KeyValueEditor from './KeyValueEditor.vue'
-import { RERUN_SAFETY_OPTIONS } from './nodeDefaults'
+import { normalizeTriState, RERUN_SAFETY_OPTIONS, resolveTriState } from './nodeDefaults'
 
 const props = withDefaults(
   defineProps<{
@@ -101,10 +100,27 @@ const settingsQuery = useSettings()
 const effective = computed<Record<string, unknown>>(
   () => (settingsQuery.data.value?.effective ?? {}) as Record<string, unknown>,
 )
-const logcatAvailable = computed(() => effective.value['capture.logcat_auto_attach'] === true)
-const networkAvailable = computed(() => effective.value['capture.network.enabled'] === true)
-// 设备状态采样全局默认开启：接口未返回该 key 时按可用处理，只有显式 false 才置灰。
-const deviceStateAvailable = computed(() => effective.value['capture.device_state.enabled'] !== false)
+const logcatGlobal = computed(() => effective.value['capture.logcat_auto_attach'] === true)
+const networkModeAvailable = computed(() => (effective.value['capture.network.mode'] ?? 'domain') === 'domain')
+const networkGlobal = computed(() => networkModeAvailable.value && effective.value['capture.network.enabled'] === true)
+const deviceStateGlobal = computed(() => effective.value['capture.device_state.enabled'] !== false)
+const screenshotOnFailGlobal = computed(() => effective.value['engine.screenshot_on_fail'] !== false)
+const screenshotEachStepGlobal = computed(() => effective.value['engine.screenshot_each_step'] === true)
+const logcatEffective = computed(() => resolveTriState(settings.value.logcat, logcatGlobal.value))
+const networkEffective = computed(
+  () => networkModeAvailable.value && resolveTriState(settings.value.network_capture, networkGlobal.value),
+)
+const deviceStateEffective = computed(() => resolveTriState(settings.value.device_state, deviceStateGlobal.value))
+const screenshotOnFailEffective = computed(() =>
+  resolveTriState(settings.value.screenshot_on_fail, screenshotOnFailGlobal.value),
+)
+const screenshotEachStepEffective = computed(() =>
+  resolveTriState(settings.value.screenshot_each_step, screenshotEachStepGlobal.value),
+)
+
+function isFollow(value: unknown): boolean {
+  return normalizeTriState(value) === 'follow'
+}
 
 const flow = computed(() =>
   describeFailureFlow({
@@ -112,7 +128,7 @@ const flow = computed(() =>
     retryInherited: false,
     onFail: settings.value.on_fail,
     onFailInherited: false,
-    screenshot: settings.value.screenshot_on_fail,
+    screenshot: resolveTriState(settings.value.screenshot_on_fail, screenshotOnFailGlobal.value),
   }),
 )
 
@@ -241,23 +257,56 @@ function applyVariables(value: Record<string, string>, requiredKeys: string[]): 
             patchSettings({ on_fail: ($event?.action ?? 'abort') as 'abort' | 'continue' })
           "
         />
-        <ScreenshotOnFailField
-          class="full"
-          label="失败时自动截图"
-          hint="节点里单独开启才生效。"
-          test-id="script-screenshot"
-          :value="settings.screenshot_on_fail"
-          @update:value="patchSettings({ screenshot_on_fail: Boolean($event) })"
-        />
+        <ParamField label="失败时自动截图" hint="节点自身关闭失败截图的节点仍不截图。" full>
+          <div class="capture-field">
+            <span class="tri-switch-row">
+              <el-switch
+                data-test="script-screenshot"
+                :model-value="screenshotOnFailEffective"
+                size="small"
+                aria-label="失败时自动截图"
+                @update:model-value="patchSettings({ screenshot_on_fail: $event ? 'on' : 'off' })"
+              />
+              <span v-if="isFollow(settings.screenshot_on_fail)" class="default-tag" data-test="script-screenshot-default">系统默认</span>
+              <button
+                v-else
+                type="button"
+                class="restore-default"
+                data-test="script-screenshot-restore"
+                @click="patchSettings({ screenshot_on_fail: 'follow' })"
+              >
+                恢复默认
+              </button>
+            </span>
+          </div>
+        </ParamField>
         <ParamField label="每个节点执行后截图" :help="eachStepHelp" full>
-          <div class="row wrap">
-            <el-switch
-              data-test="script-screenshot-each-step"
-              :model-value="settings.screenshot_each_step"
-              size="small"
-              aria-label="是否每个节点执行后截图"
-              @update:model-value="patchSettings({ screenshot_each_step: Boolean($event) })"
-            />
+          <div class="capture-field">
+            <span class="tri-switch-row">
+              <el-switch
+                data-test="script-screenshot-each-step"
+                :model-value="screenshotEachStepEffective"
+                size="small"
+                aria-label="是否每个节点执行后截图"
+                @update:model-value="patchSettings({ screenshot_each_step: $event ? 'on' : 'off' })"
+              />
+              <span
+                v-if="isFollow(settings.screenshot_each_step)"
+                class="default-tag"
+                data-test="script-screenshot-each-step-default"
+              >
+                系统默认
+              </span>
+              <button
+                v-else
+                type="button"
+                class="restore-default"
+                data-test="script-screenshot-each-step-restore"
+                @click="patchSettings({ screenshot_each_step: 'follow' })"
+              >
+                恢复默认
+              </button>
+            </span>
           </div>
         </ParamField>
       </div>
@@ -291,19 +340,26 @@ function applyVariables(value: Record<string, string>, requiredKeys: string[]): 
       <div class="form-grid">
         <el-form-item label="运行采集 logcat">
           <div class="capture-field">
-            <el-switch
-              data-test="capture-logcat"
-              :model-value="logcatAvailable && settings.logcat"
-              :disabled="!logcatAvailable"
-              size="small"
-              @update:model-value="patchSettings({ logcat: Boolean($event) })"
-            />
-            <span v-if="!logcatAvailable" class="hint">
-              全局未开启：先到
-              <RouterLink to="/settings?tab=capture">设置 → 录制与采集 → 采集</RouterLink>
-              打开「允许采集 logcat」
+            <span class="tri-switch-row">
+              <el-switch
+                data-test="capture-logcat"
+                :model-value="logcatEffective"
+                size="small"
+                aria-label="运行采集 logcat"
+                @update:model-value="patchSettings({ logcat: $event ? 'on' : 'off' })"
+              />
+              <span v-if="isFollow(settings.logcat)" class="default-tag" data-test="capture-logcat-default">系统默认</span>
+              <button
+                v-else
+                type="button"
+                class="restore-default"
+                data-test="capture-logcat-restore"
+                @click="patchSettings({ logcat: 'follow' })"
+              >
+                恢复默认
+              </button>
             </span>
-            <span v-else class="hint">本次运行把 logcat 收进产物</span>
+            <span class="hint">{{ logcatEffective ? '本次运行把 logcat 收进产物' : '本次运行不采集 logcat' }}</span>
           </div>
         </el-form-item>
         <el-form-item>
@@ -315,8 +371,9 @@ function applyVariables(value: Record<string, string>, requiredKeys: string[]): 
           </template>
           <div class="capture-field">
             <el-select
+              data-test="capture-logcat-scope"
               :model-value="settings.logcat_scope"
-              :disabled="!logcatAvailable || !settings.logcat"
+              :disabled="!logcatEffective"
               size="small"
               style="width: 100%"
               @update:model-value="patchSettings({ logcat_scope: $event as 'device' | 'app' })"
@@ -330,7 +387,7 @@ function applyVariables(value: Record<string, string>, requiredKeys: string[]): 
           <div class="capture-field">
             <el-input
               :model-value="settings.logcat_package"
-              :disabled="!logcatAvailable || !settings.logcat"
+              :disabled="!logcatEffective"
               size="small"
               placeholder="例如 com.example.app"
               @update:model-value="patchSettings({ logcat_package: $event })"
@@ -340,37 +397,52 @@ function applyVariables(value: Record<string, string>, requiredKeys: string[]): 
         </el-form-item>
         <el-form-item label="抓取域名（本次运行）">
           <div class="capture-field">
-            <el-switch
-              data-test="capture-network"
-              :model-value="networkAvailable && settings.network_capture"
-              :disabled="!networkAvailable"
-              size="small"
-              @update:model-value="patchSettings({ network_capture: Boolean($event) })"
-            />
-            <span v-if="!networkAvailable" class="hint">
-              全局未开启：先到
-              <RouterLink to="/settings?tab=capture">设置 → 录制与采集 → 采集</RouterLink>
-              打开「允许网络域名抓包」
+            <span class="tri-switch-row">
+              <el-switch
+                data-test="capture-network"
+                :model-value="networkEffective"
+                :disabled="!networkModeAvailable"
+                size="small"
+                aria-label="抓取域名"
+                @update:model-value="patchSettings({ network_capture: $event ? 'on' : 'off' })"
+              />
+              <span v-if="isFollow(settings.network_capture)" class="default-tag" data-test="capture-network-default">系统默认</span>
+              <button
+                v-else
+                type="button"
+                class="restore-default"
+                data-test="capture-network-restore"
+                @click="patchSettings({ network_capture: 'follow' })"
+              >
+                恢复默认
+              </button>
             </span>
-            <span v-else class="hint">只记录 host/port，不含 Header 与正文</span>
+            <span v-if="!networkModeAvailable" class="hint">当前抓包模式非 domain，网络抓包不可用</span>
+            <span v-else class="hint">{{ networkEffective ? '只记录 host/port，不含 Header 与正文' : '本次运行不抓域名' }}</span>
           </div>
         </el-form-item>
-        <el-form-item label="设备状态采样（存储/网络，每 10s）">
+        <el-form-item label="设备状态采样（内存/电量/温度）">
           <div class="capture-field">
-            <el-switch
-              data-test="capture-device-state"
-              :model-value="deviceStateAvailable && settings.device_state"
-              :disabled="!deviceStateAvailable"
-              size="small"
-              aria-label="是否采样设备状态（存储/当前网络/电量）"
-              @update:model-value="patchSettings({ device_state: Boolean($event) })"
-            />
-            <span v-if="!deviceStateAvailable" class="hint">
-              全局未开启：先到
-              <RouterLink to="/settings?tab=capture">设置 → 录制与采集 → 采集</RouterLink>
-              打开「允许采集设备状态」
+            <span class="tri-switch-row">
+              <el-switch
+                data-test="capture-device-state"
+                :model-value="deviceStateEffective"
+                size="small"
+                aria-label="是否采样设备状态"
+                @update:model-value="patchSettings({ device_state: $event ? 'on' : 'off' })"
+              />
+              <span v-if="isFollow(settings.device_state)" class="default-tag" data-test="capture-device-state-default">系统默认</span>
+              <button
+                v-else
+                type="button"
+                class="restore-default"
+                data-test="capture-device-state-restore"
+                @click="patchSettings({ device_state: 'follow' })"
+              >
+                恢复默认
+              </button>
             </span>
-            <span v-else class="hint">本次运行只读采样存储、当前网络与电量，默认开启</span>
+            <span class="hint">{{ deviceStateEffective ? '本次运行采样应用内存、网络、电量与温度（存储仅开始采一次）' : '本次运行不采样设备状态' }}</span>
           </div>
         </el-form-item>
       </div>
@@ -476,6 +548,35 @@ function applyVariables(value: Record<string, string>, requiredKeys: string[]): 
 }
 
 .capture-field a:hover {
+  text-decoration: underline;
+}
+
+.tri-switch-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.default-tag {
+  padding: 0 5px;
+  border-radius: var(--r-xs);
+  background: var(--chip-neutral-bg);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.restore-default {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.restore-default:hover {
   text-decoration: underline;
 }
 

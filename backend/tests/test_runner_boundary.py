@@ -1016,7 +1016,9 @@ def test_assert_and_screenshot_read_actions_interrupted(runner_env, monkeypatch)
     assert get_steps(run_id2)[0]["status"] == "passed"
     assert clicks == [(250, 1350)]
     assert len([event for event in get_events(run_id2) if event["type"] == "popup_handled"]) == 1
-    assert len(get_artifacts(run_id2)) == 1
+    arts = get_artifacts(run_id2)
+    assert len([row for row in arts if row.kind == "screenshot"]) == 1
+    assert len([row for row in arts if row.kind == "metrics"]) == 1
 
 
 def test_verification_probe_failure_is_popup_unhandled_probe_failed(runner_env, monkeypatch) -> None:
@@ -1055,7 +1057,7 @@ def test_evidence_screenshot_failure_does_not_block_termination(runner_env, monk
     assert run["status"] == "failed"
     assert run["error"]["code"] == boundary.APP_ESCAPED
     assert "artifact_id" not in run["error"]["details"]
-    assert get_artifacts(run_id) == []
+    assert [row for row in get_artifacts(run_id) if row.kind != "metrics"] == []
     assert driver.calls_of("click") == []
 
 

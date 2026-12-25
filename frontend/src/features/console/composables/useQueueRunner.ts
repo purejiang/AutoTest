@@ -82,6 +82,9 @@ export interface ConsoleRunner {
   stepRows: ComputedRef<LiveStepRow[]>
   currentStepKey: ComputedRef<string>
   progressPercent: ComputedRef<number>
+  /** 当前运行已完成的可执行叶子节点数 / 总叶子节点数（队列项内进度用）。 */
+  doneSteps: ComputedRef<number>
+  totalSteps: ComputedRef<number>
   counts: ComputedRef<RunProgressCounts>
   terminalTitle: ComputedRef<string>
   progressTone: ComputedRef<string>
@@ -309,6 +312,9 @@ export function useQueueRunner(options: {
     const currentUid = queue.currentUid
     const item = currentQueueItem.value
     if (!currentUid || !item || item.status !== 'running') return
+    // 以本次运行实际叶子节点数校正队列项快照，后续队列总进度才能按各脚本真实节点数汇总。
+    const liveTotal = live.totalSteps.value
+    if (liveTotal > 0) queue.setItemStepCount(currentUid, liveTotal)
     const itemStatus = queueItemStatusFromRun(status)
     queue.setItem(currentUid, itemStatus)
     const advance = decideQueueAdvance(queue.items, itemStatus)
@@ -546,6 +552,8 @@ export function useQueueRunner(options: {
     stepRows: live.stepRows,
     currentStepKey: live.currentStepKey,
     progressPercent: live.percent,
+    doneSteps: live.currentIndex,
+    totalSteps: live.totalSteps,
     counts: live.counts,
     terminalTitle: live.terminalTitle,
     progressTone: live.progressTone,

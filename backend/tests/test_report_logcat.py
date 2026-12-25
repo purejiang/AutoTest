@@ -154,8 +154,13 @@ def test_attach_if_needed_respects_config_and_script_settings(logcat_env, monkey
         db.add(Run(id=1, script_name="x", device_serial="fake-1", status="running"))
 
     monkeypatch.setattr(logcat, "_spawn_logcat", lambda serial: _FakeProcess(["attached"]))
-    # 默认 capture.logcat_auto_attach=false -> 不采集
-    assert logcat.attach_if_needed(1, {"logcat": True}) is None
+    # 默认 capture.logcat_auto_attach=false -> follow 不采集；脚本选 off 也不采集；选 on 覆盖全局默认
+    assert logcat.attach_if_needed(1, {"logcat": "follow"}) is None
+    assert logcat.attach_if_needed(1, {"logcat": "off"}) is None
+    override = logcat.attach_if_needed(1, {"logcat": "on"})
+    assert override is not None
+    logcat.stop_capture("fake-1")
+    assert logcat._ACTIVE.get("fake-1") is None or not logcat._ACTIVE["fake-1"].running
 
     config.set_file_layer({"runtime.data_dir": data_dir, "capture.logcat_auto_attach": True})
     assert logcat.attach_if_needed(1, {"logcat": False}) is None

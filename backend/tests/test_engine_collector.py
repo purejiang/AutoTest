@@ -202,7 +202,7 @@ def test_run_with_device_state_creates_artifact_capture_summary_and_report(
         names = archive.namelist()
     assert "运行环境" in html
     assert "Xiaomi 15" in html
-    assert "<svg" in html and "<polyline" in html
+    assert "存储剩余空间曲线" not in html
     assert steps_payload["environment"]["samples"] == 2
     assert steps_payload["environment"]["storage"]["start_used_kb"] == 180000000
     assert steps_payload["environment"]["storage"]["end_used_kb"] == 180000000

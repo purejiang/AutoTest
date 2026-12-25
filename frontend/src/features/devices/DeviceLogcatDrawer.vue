@@ -167,7 +167,7 @@ function formatSize(size: number): string {
 
     <div v-if="logcatKnown && !logcatEnabled" class="hint" style="margin-bottom: 8px">
       全局未开启 logcat 采集：先到
-      <RouterLink to="/settings?tab=capture">设置 → 录制与采集 → 采集</RouterLink>
+      <RouterLink to="/settings?tab=capture">设置 → 录制与采集 → 日志与抓包</RouterLink>
       打开「允许采集 logcat」。最近日志仍可查看。
     </div>
 

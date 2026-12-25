@@ -6,6 +6,8 @@
 //     condition 支持 group(and/or) / not / target / app / time。
 //   - 运行事件新增 when_started / when_result。
 
+export type TriState = 'follow' | 'on' | 'off'
+
 export type RunStatus =
   | 'queued'
   | 'running'
@@ -242,22 +244,20 @@ export interface ScriptSettings {
    */
   timeline_mode: 'gaps' | 'anchored'
   on_fail: 'abort' | 'continue'
-  logcat: boolean
+  logcat: TriState
   /** logcat 范围：device=整机；app=只保留脚本涉及应用（运行时按 PID 过滤）。 */
   logcat_scope: 'device' | 'app'
   /** app 范围的显式包名；留空时从 app 节点推断。 */
   logcat_package: string
-  /** 本次运行是否抓取域名；还要求全局 `capture.network.enabled=true`，否则编辑器置灰。 */
-  network_capture: boolean
-  /**
-   * 本次运行是否采样设备存储/当前网络/电量；还要求全局 `capture.device_state.enabled=true`。
-   * 默认 true；旧脚本缺省/null 按 true 处理，显式 false 才关闭。
-   */
-  device_state: boolean
+  /** 域名抓包：follow 跟随全局默认（capture.network.enabled），on/off 覆盖。 */
+  network_capture: TriState
+  /** 设备状态采样：follow 跟随全局默认（capture.device_state.enabled），on/off 覆盖。 */
+  device_state: TriState
   retry: Retry | null
-  screenshot_on_fail: boolean
-  /** 运行监听：每个节点执行完补一张截图（自动圈出点击位置）。默认关，每步多一次 screencap。 */
-  screenshot_each_step: boolean
+  /** 失败截图脚本级三态：follow 取 engine.screenshot_on_fail；节点自身 screenshot_on_fail 仍需开启。 */
+  screenshot_on_fail: TriState
+  /** 每步截图：follow 取 engine.screenshot_each_step，on/off 覆盖。 */
+  screenshot_each_step: TriState
   /** 新建节点默认重跑安全性：只作为新节点初值，不参与运行时继承。 */
   default_rerun_safety: RerunSafety
   /** 运行边界（可选；缺省等价 mode=off）。 */

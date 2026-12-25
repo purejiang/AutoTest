@@ -10,6 +10,9 @@ import RecordingDetailPage from '@/features/recorder/RecordingDetailPage.vue'
 import SettingsPage from '@/features/settings/SettingsPage.vue'
 import NotFoundPage from '@/features/NotFoundPage.vue'
 
+// 报表页按需加载 ECharts，不拖累主包体积。
+const RunTimelinePage = () => import('@/features/runs/timeline/RunTimelinePage.vue')
+
 const routes: RouteRecordRaw[] = [
   {
     path: '/',
@@ -44,6 +47,12 @@ const routes: RouteRecordRaw[] = [
         name: 'run-detail',
         component: RunDetailPage,
         meta: { title: '运行详情', breadcrumb: ['脚本', '运行记录', '详情'] },
+      },
+      {
+        path: 'runs/:id/timeline',
+        name: 'run-timeline',
+        component: RunTimelinePage,
+        meta: { title: '运行报告', breadcrumb: ['脚本', '运行记录', '运行报告'] },
       },
       {
         path: 'recorder',
